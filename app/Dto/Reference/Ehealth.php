@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Dto\Reference;
 
 use App\Dto\Identifier\Ehealth as IdentifierEhealth;
-use App\Dto\Input\FormReference;
+use App\Dto\Input\FormCollection;
 use App\Enums\ResourceType;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 
@@ -13,7 +13,7 @@ use Symfony\Component\ObjectMapper\Attribute\Map;
  * Reference to another resource in the format expected by the eHealth API: `{"identifier": {...}}`.
  * A nested DTO like CodeableConcept and Coding: the identifier is mapped by Identifier\Ehealth.
  */
-#[Map(source: FormReference::class)]
+#[Map(source: FormCollection::class)]
 class Ehealth
 {
     #[Map(source: '[identifier]', transform: [IdentifierEhealth::class, 'map'])]
@@ -21,7 +21,7 @@ class Ehealth
 
     /**
      * Reference to a resource of the given type, e.g. a supporting info record whose type is known only at runtime.
-     * The array is wrapped as FormReference, since the mapper maps only objects.
+     * The array is wrapped as FormCollection, since the mapper maps only objects.
      *
      * @param  string  $uuid  UUID of the referenced resource
      * @param  ResourceType  $resourceType
@@ -29,7 +29,7 @@ class Ehealth
      */
     public static function reference(string $uuid, ResourceType $resourceType): self
     {
-        return objectMapper()->map(new FormReference(['identifier' => $resourceType->identifier($uuid)]), self::class);
+        return objectMapper()->map(new FormCollection(['identifier' => $resourceType->identifier($uuid)]), self::class);
     }
 
     /**

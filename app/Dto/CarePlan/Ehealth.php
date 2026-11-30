@@ -6,8 +6,7 @@ namespace App\Dto\CarePlan;
 
 use App\Dto\CodeableConcept\Ehealth as CodeableConceptEhealth;
 use App\Dto\EhealthMapping;
-use App\Dto\Identifier\Ehealth as IdentifierEhealth;
-use App\Dto\Transform\Ehealth\Reference;
+use App\Dto\Reference\Ehealth as ReferenceEhealth;
 use App\Enums\CarePlanStatus;
 use App\Enums\ResourceType;
 use App\Livewire\CarePlan\Forms\CarePlanForm;
@@ -93,23 +92,23 @@ class Ehealth
     /**
      * Reference to the encounter the care plan is based on.
      *
-     * @var array{identifier: IdentifierEhealth}
+     * @var ReferenceEhealth
      */
-    #[Map(source: 'encounter', transform: new Reference(ResourceType::ENCOUNTER))]
-    public array $encounter;
+    #[Map(source: 'encounter', transform: [ReferenceEhealth::class, 'encounter'])]
+    public ReferenceEhealth $encounter;
 
     /**
      * Reference to the employee who authors the care plan.
      *
-     * @var array{identifier: IdentifierEhealth}
+     * @var ReferenceEhealth
      */
-    #[Map(source: 'authorUuid', transform: new Reference(ResourceType::EMPLOYEE))]
-    public array $author;
+    #[Map(source: 'authorUuid', transform: [ReferenceEhealth::class, 'employee'])]
+    public ReferenceEhealth $author;
 
     /**
      * References to the co-author employees.
      *
-     * @var list<array{identifier: IdentifierEhealth}>
+     * @var list<ReferenceEhealth>
      */
     #[Map(source: 'coAuthors', transform: [self::class, 'contributor'])]
     public array $contributor = [];
@@ -117,7 +116,7 @@ class Ehealth
     /**
      * References to the attached episodes and medical records.
      *
-     * @var list<array{identifier: IdentifierEhealth}>
+     * @var list<ReferenceEhealth>
      */
     #[Map(source: 'episodes', transform: [self::class, 'supportingInfo'])]
     public array $supportingInfo = [];
@@ -170,43 +169,40 @@ class Ehealth
 
     /**
      * Co-author UUIDs from the form as references to employees, skipping the empty and repeated ones.
-     * The form is passed along with the mapped value, since a transform receives the source too.
      *
      * @param  list<string>  $coAuthors  UUIDs of the co-author employees
-     * @param  CarePlanForm  $form
-     * @return list<array{identifier: IdentifierEhealth}>
+     * @return list<ReferenceEhealth>
      */
-    public static function contributor(array $coAuthors, CarePlanForm $form): array
+    public static function contributor(array $coAuthors): array
     {
-        $reference = new Reference(ResourceType::EMPLOYEE);
-
         return array_map(
-            static fn (string $uuid): array => $reference($uuid, $form, null),
+            static fn (string $uuid): ReferenceEhealth => ReferenceEhealth::employee($uuid),
             array_values(array_unique(array_filter($coAuthors)))
         );
     }
 
     /**
      * Attached episodes and medical records from the form as references to them.
-     * The medical records are read from the form, and each of them names its own resource type.
+     * The medical records are read from the form, since a transform receives the source along with the mapped value,
+     * and each of them names its own resource type.
      *
      * @param  list<array{uuid: string, name: string, date: string}>  $episodes
      * @param  CarePlanForm  $form
-     * @return list<array{identifier: IdentifierEhealth}>
+     * @return list<ReferenceEhealth>
      */
     public static function supportingInfo(array $episodes, CarePlanForm $form): array
     {
         $episodeReferences = array_map(
-            static fn (array $episode): array => (new Reference(ResourceType::EPISODE_OF_CARE))($episode['uuid'], $form, null),
+            static fn (array $episode): ReferenceEhealth => ReferenceEhealth::reference($episode['uuid'], ResourceType::EPISODE_OF_CARE),
             array_values($episodes)
         );
 
         $recordReferences = collect($form->medicalRecords)
-            ->mapWithKeys(static function (array $record) use ($form): array {
+            ->mapWithKeys(static function (array $record): array {
                 $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code');
                 $uuid = $record['uuid'] ?? data_get($record, 'identifier.value');
 
-                return ["$type:$uuid" => (new Reference(ResourceType::from($type)))($uuid, $form, null)];
+                return ["$type:$uuid" => ReferenceEhealth::reference($uuid, ResourceType::from($type))];
             })
             ->values()
             ->all();

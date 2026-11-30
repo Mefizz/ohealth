@@ -6,9 +6,7 @@ namespace App\Dto\Episode;
 
 use App\Dto\Coding\Model as CodingModel;
 use App\Dto\Identifier\Model as IdentifierModel;
-use App\Dto\Transform\Model\Reference;
 use App\Enums\Episode\Status;
-use App\Enums\ResourceType;
 use App\Livewire\Episode\Forms\EpisodeForm;
 use App\Models\MedicalEvents\Sql\Episode;
 use Symfony\Component\ObjectMapper\Attribute\Map;
@@ -37,10 +35,10 @@ class Model
     #[Map(source: 'typeCode', if: new SourceClass(EpisodeForm::class), transform: [self::class, 'type'])]
     public CodingModel $type;
 
-    #[Map(source: 'managingOrganizationId', if: new SourceClass(EpisodeForm::class), transform: new Reference(ResourceType::LEGAL_ENTITY))]
+    #[Map(source: 'managingOrganizationId', if: new SourceClass(EpisodeForm::class), transform: [IdentifierModel::class, 'legalEntity'])]
     public IdentifierModel $managingOrganization;
 
-    #[Map(source: 'careManagerId', if: new SourceClass(EpisodeForm::class), transform: new Reference(ResourceType::EMPLOYEE))]
+    #[Map(source: 'careManagerId', if: new SourceClass(EpisodeForm::class), transform: [IdentifierModel::class, 'employee'])]
     public IdentifierModel $careManager;
 
     #[Map(source: 'startDate', if: new SourceClass(EpisodeForm::class), transform: [self::class, 'periodStart'])]

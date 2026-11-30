@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\Employee;
 
 use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Models\Employee\Employee;
@@ -136,12 +137,12 @@ class EmployeeShow extends EmployeeComponent
             }
         }
 
-        EHealth::employee()->deactivate($employee->uuid, $formattedEndDate, $status);
-        $employee->update([
-            'status' => $status,
-            'end_date' => $formattedEndDate,
-            'is_active' => false,
-        ]);
+        $response = EHealth::employee()->deactivate($employee->uuid, $formattedEndDate, $status);
+        $employee->applyDeactivation(
+            $status,
+            $formattedEndDate,
+            $response instanceof EHealthResponse ? $response->getData() : []
+        );
 
         $this->showDeactivateModal = false;
         $this->dispatch('flashMessage', ['message' => __('employees.dismissalSuccess'), 'type' => 'success']);

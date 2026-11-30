@@ -102,7 +102,7 @@ class EmployeeDetailsUpsert extends EHealthJob
             'inserted_at' => $employeeRequest?->appliedAt ?? $this->employee->insertedAt ?? Carbon::now(),
             'division_id' => $divisionId,
             'user_id' => $this->employee->userId ?? $userId
-        ]);
+        ] + Arr::only($validatedData['employee'], ['is_active']));
 
         Repository::party()->syncUserEmployeesAndRoles($this->employee->party, $this->legalEntity);
     }

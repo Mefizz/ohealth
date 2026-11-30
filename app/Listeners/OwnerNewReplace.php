@@ -86,7 +86,7 @@ class OwnerNewReplace
         if (($newOwnerDetails['uuid'] ?? null) !== $newOwner['uuid']
             || ($newOwnerDetails['employee_type'] ?? null) !== Role::OWNER->value
             || ($newOwnerDetails['status'] ?? null) !== Status::APPROVED->value
-            || empty($newOwnerDetails['is_active'])
+            || (array_key_exists('is_active', $newOwnerDetails) && empty($newOwnerDetails['is_active']))
             || empty($newOwnerDetails['party']['uuid'])
             || ($newOwnerDetails['legal_entity_uuid'] ?? $event->legalEntity->uuid) !== $event->legalEntity->uuid
             || Employee::whereUuid($newOwner['uuid'])->where(
@@ -137,6 +137,10 @@ class OwnerNewReplace
                             'user_id' => $user->id
                         ])
                     );
+
+            if ($newEmployee->wasRecentlyCreated && !array_key_exists('is_active', $newOwnerDetails)) {
+                $newEmployee->update(['is_active' => Employee::defaultIsActive($newEmployee->status)]);
+            }
 
             app(PermissionRegistrar::class)->forgetCachedPermissions();
 

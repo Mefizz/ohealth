@@ -144,6 +144,69 @@ class Employee extends BaseEmployee
     }
 
     /**
+     * Value of is_active for a record that has no local value yet and whose eHealth response omitted the field.
+     * According to the eHealth docs an APPROVED position is active. Deactivation changes the status and,
+     * only for OWNER and PHARMACY_OWNER, is_active, so the value is never guessed for a stored record.
+     *
+     * @param  Status|string|null  $status
+     */
+    public static function defaultIsActive(Status|string|null $status): bool
+    {
+        return ($status instanceof Status ? $status->value : $status) === Status::APPROVED->value;
+    }
+
+    /**
+     * Completes list items that came without is_active before Employee::upsert().
+     * A stored value is kept as is, a new record gets defaultIsActive(). This keeps the column set of all rows
+     * uniform and never overwrites a value synchronized from eHealth with a guess.
+     *
+     * @param  array<int, array<string, mixed>>  $employees  Validated list items with the app property names.
+     * @return array<int, array<string, mixed>>
+     */
+    public static function fillMissingIsActive(array $employees): array
+    {
+        $missing = array_filter($employees, static fn (array $item): bool => !array_key_exists('is_active', $item));
+
+        if ($missing === []) {
+            return $employees;
+        }
+
+        $stored = static::query()
+            ->whereIn('uuid', array_filter(array_column($missing, 'uuid')))
+            ->pluck('is_active', 'uuid');
+
+        foreach (array_keys($missing) as $index) {
+            $uuid = $employees[$index]['uuid'] ?? null;
+
+            $employees[$index]['is_active'] = $uuid !== null && $stored->has($uuid)
+                ? (bool) $stored->get($uuid)
+                : static::defaultIsActive($employees[$index]['status'] ?? null);
+        }
+
+        return $employees;
+    }
+
+    /**
+     * Stores the result of the Deactivate Employee call locally.
+     * is_active comes from the eHealth response. If the response omits it, only OWNER and PHARMACY_OWNER
+     * become inactive: for the other types eHealth changes the status and leaves is_active untouched.
+     *
+     * @param  array<string, mixed>  $remote  Data of the Deactivate Employee response.
+     */
+    public function applyDeactivation(string $status, ?string $endDate, array $remote = []): void
+    {
+        $attributes = ['status' => $status, 'end_date' => $endDate];
+
+        if (array_key_exists('is_active', $remote)) {
+            $attributes['is_active'] = (bool) $remote['is_active'];
+        } elseif (in_array($this->employeeType, [Role::OWNER->value, Role::PHARMACY_OWNER->value], true)) {
+            $attributes['is_active'] = false;
+        }
+
+        $this->update($attributes);
+    }
+
+    /**
      * Scope to employees with is_active = true and, by default, status APPROVED.
      *
      * Declaration listing and synchronization must also recognize a doctor's employee record

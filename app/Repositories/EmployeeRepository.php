@@ -197,7 +197,7 @@ readonly class EmployeeRepository
      * @param  array|null  $specialities
      * @param  array|null  $qualifications
      * @param  array|null  $scienceDegree
-     * @param  array{uuid: string, status: string, end_date?: string|null}|null  $employment  Selected position from Get Employee details.
+     * @param  array{uuid: string, status: string, end_date?: string|null, is_active?: bool}|null  $employment  Selected position from Get Employee details.
      * @return Employee|EmployeeRequest Updated employee
      * @throws Throwable
      */
@@ -230,7 +230,7 @@ readonly class EmployeeRepository
                     ->lockForUpdate()
                     ->firstOrFail();
 
-                $model->update(['status' => $status] + Arr::only($employment, ['end_date']));
+                $model->update(['status' => $status] + Arr::only($employment, ['end_date', 'is_active']));
             }
 
             $partyAttributes = array_diff_key($party, array_flip(['documents', 'phones']));

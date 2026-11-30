@@ -6,6 +6,7 @@ namespace App\Livewire\Employee;
 
 use AllowDynamicProperties;
 use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
@@ -461,11 +462,11 @@ class EmployeeIndex extends EmployeeComponent
 
             if (!empty($response)) {
                 // 3. Updates in the local database
-                $employee->update([
-                    'status' => $status,
-                    'end_date' => $formattedEndDate,
-                    'is_active' => false,
-                ]);
+                $employee->applyDeactivation(
+                    $status,
+                    $formattedEndDate,
+                    $response instanceof EHealthResponse ? $response->getData() : []
+                );
 
                 $this->deactivateEmployeeRole($employee);
 
@@ -590,6 +591,7 @@ class EmployeeIndex extends EmployeeComponent
         data_forget($employees, '*.doctor');
         data_fill($employees, '*.legal_entity_id', legalEntity()->id);
         data_fill($employees, '*.sync_status', JobStatus::PARTIAL->value);
+        $employees = Employee::fillMissingIsActive($employees);
 
         Employee::upsert($employees, uniqueBy: ['uuid']);
 

@@ -55,6 +55,7 @@ class EmployeeSync extends EHealthJob
         data_forget($employees, '*.doctor');
         data_fill($employees, '*.legal_entity_id', $this->legalEntity->id);
         data_fill($employees, '*.sync_status', JobStatus::PARTIAL->value);
+        $employees = Employee::fillMissingIsActive($employees);
 
         $divisionUuids = collect($employees)->pluck('division_id')->filter(fn ($id) => is_string($id) && strlen($id) === 36)->unique();
         if ($divisionUuids->isNotEmpty()) {

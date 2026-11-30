@@ -218,7 +218,7 @@ class EmployeeRequestProcessor
             // We prioritize eHealth status and dates, but use local ID for Division
             $systemOverrides = Arr::only(
                 $eHealthData,
-                ['status', 'start_date', 'end_date', 'position', 'employee_type']
+                ['status', 'start_date', 'end_date', 'position', 'employee_type', 'is_active']
             );
 
             // Handle Division: API returns UUID, we need local ID
@@ -249,6 +249,10 @@ class EmployeeRequestProcessor
                 $employee->legalEntityId = $request->legalEntityId;
                 $employee->userId = $request->userId;
                 $employee->status = $systemOverrides['status'] ?? Status::APPROVED->value;
+
+                if (!array_key_exists('is_active', $systemOverrides)) {
+                    $employee->is_active = Employee::defaultIsActive($employee->status);
+                }
 
                 if ($request->partyId) {
                     $employee->partyId = $request->partyId;

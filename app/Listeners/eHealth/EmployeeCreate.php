@@ -236,6 +236,10 @@ class EmployeeCreate
                     ])
                 );
 
+                if ($newEmployee->wasRecentlyCreated && !array_key_exists('is_active', $dataFromEHealth)) {
+                    $newEmployee->update(['is_active' => Employee::defaultIsActive($newEmployee->status)]);
+                }
+
                 $newEmployee->insertedAt ??= ($employeeRequest->appliedAt ?? Carbon::now());
                 $newEmployee->status ??= JobStatus::PARTIAL;
                 $newEmployee->divisionUuid ??= ($employeeRequest->divisionUuid ?? null);

@@ -263,7 +263,8 @@ class LegalEntityRepository
         $oldOwner->users()->detach();
 
         // Keep employees.user_id and set STOPPED regardless of employment in other legal entities.
-        $oldOwner->update(['status' => Status::STOPPED->value]);
+        // eHealth sets is_active = false for the previous owner when the new owner is approved.
+        $oldOwner->update(['status' => Status::STOPPED->value, 'is_active' => false]);
 
         Log::info(__('** OWNER CHANGED **', [], 'en'), ['old_owner_id' => $oldOwner->id, 'legal_entity_id' => $legalEntity->id]);
     }

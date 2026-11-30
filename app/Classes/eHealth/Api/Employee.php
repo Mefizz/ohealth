@@ -99,7 +99,7 @@ class Employee extends EHealthRequest
             '*.employee_type' => 'required|string',
             '*.start_date' => 'required|date_format:Y-m-d',
             '*.end_date' => 'nullable|date_format:Y-m-d',
-            '*.is_active' => 'required|boolean',
+            '*.is_active' => 'sometimes|boolean',
             '*.party' => 'required|array',
             '*.party.uuid' => 'required|uuid',
             '*.party.no_tax_id' => 'required|boolean',
@@ -157,7 +157,7 @@ class Employee extends EHealthRequest
             'employee_type' => 'required|string',
             'start_date' => ['required', $employmentDateFormat],
             'end_date' => ['nullable', $employmentDateFormat],
-            'is_active' => 'required|boolean',
+            'is_active' => 'sometimes|boolean',
 
             'division' => 'sometimes|nullable|array',
 

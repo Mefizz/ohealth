@@ -17,7 +17,7 @@ use Symfony\Component\ObjectMapper\Condition\SourceClass;
 use Symfony\Component\ObjectMapper\Condition\TargetClass;
 
 /**
- * Map the validated draft form to CarePlan attributes and relations.
+ * Map the validated care plan form to CarePlan attributes and relations.
  *
  * Persisted attributes need explicit target mappings because Eloquent exposes them
  * through attribute access instead of declared properties. The concepts, identifiers
@@ -36,7 +36,7 @@ class Model
     public string $uuid;
 
     /**
-     * Status of the stored record: a new record is always a local draft.
+     * Status of the stored record: a new care plan is stored with the draft status.
      *
      * @var string
      */
@@ -200,14 +200,6 @@ class Model
     public Collection $supportingInfoReferences;
 
     /**
-     * Display values of the attached medical records, keyed by "type:uuid".
-     *
-     * @var array<string, string>
-     */
-    #[Map(source: 'medicalRecordLabels', if: new SourceClass(CarePlanForm::class))]
-    public array $medicalRecordLabels = [];
-
-    /**
      * Identifiers of the co-author employees.
      *
      * @var Collection<int, IdentifierData>
@@ -291,7 +283,8 @@ class Model
 
     /**
      * Attached episodes and medical records from the form as identifiers of them.
-     * The medical records are read from the form, and each of them names its own resource type.
+     * The medical records are read from the form, since a transform receives the source along with the mapped value;
+     * each of them names its own resource type and carries the label it was chosen with as the display value.
      *
      * @param  list<array{uuid: string, name: string, date: string}>  $episodes
      * @param  CarePlanForm  $form
@@ -307,7 +300,10 @@ class Model
             $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code');
             $uuid = $record['uuid'] ?? data_get($record, 'identifier.value');
 
-            return ["$type:$uuid" => (new Reference(ResourceType::from($type)))($uuid, $form, null)];
+            $identifier = (new Reference(ResourceType::from($type)))($uuid, $form, null);
+            $identifier->displayValue = $form->medicalRecordLabels["$type:$uuid"] ?? null;
+
+            return ["$type:$uuid" => $identifier];
         });
 
         return $episodeReferences->values()->concat($recordReferences->values());

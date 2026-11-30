@@ -7,6 +7,7 @@ namespace App\Livewire\CarePlan\Forms;
 use App\Core\Arr;
 use App\Core\BaseForm;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -37,7 +38,7 @@ class CarePlanForm extends BaseForm
     public ?string $part_of = null;
 
     /**
-     * UUID of the care plan document, generated once so a retried signing keeps the same document.
+     * UUID of the care plan document, generated when the form is opened.
      *
      * @var string
      */
@@ -107,36 +108,39 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Validate the draft and its selections for the current patient and facility.
+     * Validate the care plan before it is stored locally.
+     * The selections are checked against the options of the current patient, encounter and facility,
+     * and the fields resolved by the component (author, patient, facility, addresses) must be present.
      *
-     * @param  list<string>  $authorUuids  Employees who may be co-authors
+     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
      * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @param  list<string>  $medicalRecordKeys  Medical records ("type:uuid") which may be attached
-     * @return void
+     * @param  list<string>  $categoryCodes  Categories allowed for the diagnoses of the encounter
+     * @return array
      * @throws ValidationException
      */
-    public function validateDraft(array $authorUuids, array $episodeUuids, array $medicalRecordKeys): void
+    public function validateForStorage(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
     {
-        $this->validate([
-            ...$this->rules(),
-            'context' => 'nullable|string|max:255',
-            'title' => 'required|string|max:255',
-            'periodStartTime' => 'nullable|date_format:H:i,H:i:s',
-            'periodEndTime' => 'nullable|date_format:H:i,H:i:s',
-            'coAuthors' => 'array|list',
-            'episodes' => 'array|list',
-            'medicalRecords' => 'array|list',
-            'coAuthors.*' => ['nullable', 'uuid', Rule::in($authorUuids)],
-            'episodes.*' => 'array',
-            'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($episodeUuids)],
-            'medicalRecords.*' => 'array',
-        ]);
+        return $this->validate(
+            $this->storageRules($coAuthorUuids, $episodeUuids, $categoryCodes),
+            $this->storageMessages()
+        );
+    }
 
-        if (array_diff($this->medicalRecordKeys(), $medicalRecordKeys) !== []) {
-            throw ValidationException::withMessages(['form.medicalRecords' => __('validation.exists', [
-                'attribute' => __('care-plan.medical_record'),
-            ])]);
-        }
+    /**
+     * Validate the care plan and the KEP fields before it is signed and sent to eHealth.
+     *
+     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
+     * @param  list<string>  $episodeUuids  Episodes which may be attached
+     * @param  list<string>  $categoryCodes  Categories allowed for the diagnoses of the encounter
+     * @return array
+     * @throws ValidationException
+     */
+    public function validateForSigning(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
+    {
+        return $this->validate(
+            [...$this->storageRules($coAuthorUuids, $episodeUuids, $categoryCodes), ...$this->signingRules()],
+            $this->storageMessages()
+        );
     }
 
     /**
@@ -145,6 +149,87 @@ class CarePlanForm extends BaseForm
     public function rulesForSigning(): array
     {
         return array_merge($this->rules(), $this->signingRules());
+    }
+
+    /**
+     * Rules of the care plan fields and of the selections allowed for the current patient, encounter and facility.
+     *
+     * @param  list<string>  $coAuthorUuids
+     * @param  list<string>  $episodeUuids
+     * @param  list<string>  $categoryCodes
+     * @return array<string, mixed>
+     */
+    protected function storageRules(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
+    {
+        return [
+            ...$this->rules(),
+            'category' => ['required', 'string', Rule::in($categoryCodes)],
+            'context' => 'nullable|string|max:255',
+            'title' => 'required|string|max:255',
+            'periodStartTime' => 'nullable|date_format:H:i,H:i:s',
+            'periodEnd' => [
+                'nullable',
+                'date_format:'.config('app.date_format'),
+                // The end may be earlier than the start on the same day, which a date rule does not see
+                fn (string $attribute, mixed $value, Closure $fail) => $this->periodEndsBeforeStart()
+                    ? $fail(__('care-plan.period_end_before_start'))
+                    : null,
+            ],
+            'periodEndTime' => 'nullable|date_format:H:i,H:i:s',
+            'coAuthors' => 'array|list',
+            'coAuthors.*' => ['nullable', 'uuid', Rule::in($coAuthorUuids)],
+            'episodes' => 'array|list',
+            'episodes.*' => 'array',
+            'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($episodeUuids)],
+            'medicalRecords' => [
+                'array',
+                'list',
+                fn (string $attribute, mixed $value, Closure $fail) => array_diff($this->medicalRecordKeys(), array_keys($this->medicalRecordLabels)) !== []
+                    ? $fail(__('validation.exists', ['attribute' => __('care-plan.medical_record')]))
+                    : null,
+            ],
+            'medicalRecords.*' => 'array',
+            'authorUuid' => 'required|uuid',
+            'patientUuid' => 'required|uuid',
+            'legalEntityUuid' => 'required|uuid',
+            'addresses' => 'required|array|min:1',
+        ];
+    }
+
+    /**
+     * Messages of the rules on the fields the component resolves, which the user cannot fix in the field itself.
+     *
+     * @return array<string, string>
+     */
+    protected function storageMessages(): array
+    {
+        return [
+            'authorUuid.required' => __('care-plan.referral_api_no_active_employee'),
+            'addresses.required' => __('care-plan.category_diagnosis_unavailable'),
+            'addresses.min' => __('care-plan.category_diagnosis_unavailable'),
+        ];
+    }
+
+    /**
+     * Whether the end of the period is earlier than its start, comparing the dates together with the times.
+     * A missing start time means the start of the day, a missing end time the end of the day.
+     *
+     * @return bool
+     */
+    protected function periodEndsBeforeStart(): bool
+    {
+        $moment = static fn (string $date, string $time): ?CarbonImmutable => rescue(
+            static fn (): CarbonImmutable => CarbonImmutable::createFromFormat(
+                '!'.config('app.date_format').' H:i:s',
+                $date.' '.(strlen($time) === 5 ? $time.':00' : $time)
+            ),
+            null,
+            false
+        );
+        $start = $moment($this->periodStart, $this->periodStartTime ?: '00:00:00');
+        $end = $this->periodEnd === '' ? null : $moment($this->periodEnd, $this->periodEndTime ?: '23:59:59');
+
+        return $start !== null && $end !== null && $end->lessThan($start);
     }
 
     /**

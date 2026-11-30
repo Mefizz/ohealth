@@ -36,23 +36,51 @@ class CarePlanForm extends BaseForm
     public ?string $based_on = null;
     public ?string $part_of = null;
 
+    /**
+     * UUID of the care plan document, generated once so a retried signing keeps the same document.
+     *
+     * @var string
+     */
     #[Locked]
     public string $uuid = '';
 
+    /**
+     * eHealth UUID of the employee who authors the care plan, resolved by the component before mapping.
+     *
+     * @var string
+     */
     #[Locked]
     public string $authorUuid = '';
 
+    /**
+     * eHealth UUID of the patient, resolved by the component before mapping.
+     *
+     * @var string
+     */
     #[Locked]
     public string $patientUuid = '';
 
+    /**
+     * eHealth UUID of the current legal entity, resolved by the component before mapping.
+     *
+     * @var string
+     */
     #[Locked]
     public string $legalEntityUuid = '';
 
-    /** @var list<array<string, mixed>> */
+    /**
+     * Conditions of the selected encounter the care plan addresses, as codeable concepts.
+     *
+     * @var list<array<string, mixed>>
+     */
     #[Locked]
     public array $addresses = [];
 
-    /** @var array<string, string> */
+    /**
+     * Display values of the medical records which may be attached, keyed by "type:uuid".
+     *
+     * @var array<string, string>
+     */
     #[Locked]
     public array $medicalRecordLabels = [];
 
@@ -84,6 +112,7 @@ class CarePlanForm extends BaseForm
      * @param  list<string>  $authorUuids  Employees who may be co-authors
      * @param  list<string>  $episodeUuids  Episodes which may be attached
      * @param  list<string>  $medicalRecordKeys  Medical records ("type:uuid") which may be attached
+     * @return void
      * @throws ValidationException
      */
     public function validateDraft(array $authorUuids, array $episodeUuids, array $medicalRecordKeys): void

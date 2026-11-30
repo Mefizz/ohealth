@@ -11,14 +11,18 @@ use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
 use App\Models\Preperson;
-use App\Repositories\CarePlanRepository;
-use App\Repositories\Repository as AppRepository;
+use App\Repositories\Repository;
 use Carbon\Carbon;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
+/**
+ * Care plan create page: the patient and encounter come from the route or are chosen on the form,
+ * and the care plan is stored locally as a new draft before it may be signed and sent to eHealth.
+ */
 class CarePlanCreate extends BaseCarePlanComponent
 {
     /**
@@ -47,9 +51,9 @@ class CarePlanCreate extends BaseCarePlanComponent
 
         if ($encounterRouteParam) {
             if (Str::isUuid((string) $encounterRouteParam)) {
-                $resolvedEncounter = app(CarePlanRepository::class)->findEncounter($encounterRouteParam);
+                $resolvedEncounter = Repository::carePlan()->findEncounter($encounterRouteParam);
             } elseif (is_numeric($encounterRouteParam)) {
-                $resolvedEncounter = app(CarePlanRepository::class)->findEncounter((int) $encounterRouteParam);
+                $resolvedEncounter = Repository::carePlan()->findEncounter((int) $encounterRouteParam);
             }
             if ($resolvedEncounter) {
                 $resolvedPersonId = $resolvedEncounter->person_id;
@@ -62,13 +66,13 @@ class CarePlanCreate extends BaseCarePlanComponent
         }
 
         // If personId was passed, use it, unless it was sequential mapping of encounter
-        if (!$resolvedPersonId && $personId && (!ctype_digit((string) $personId) || !app(CarePlanRepository::class)->findPatient((int) $personId))) {
+        if (!$resolvedPersonId && $personId && (!ctype_digit((string) $personId) || !Repository::carePlan()->findPatient((int) $personId))) {
             // Check if $personId is actually an encounter ID or UUID
             $possibleEncounter = null;
             if (Str::isUuid((string) $personId)) {
-                $possibleEncounter = app(CarePlanRepository::class)->findEncounter($personId);
+                $possibleEncounter = Repository::carePlan()->findEncounter($personId);
             } elseif (is_numeric($personId)) {
-                $possibleEncounter = app(CarePlanRepository::class)->findEncounter((int) $personId);
+                $possibleEncounter = Repository::carePlan()->findEncounter((int) $personId);
             }
 
             if ($possibleEncounter) {
@@ -91,17 +95,17 @@ class CarePlanCreate extends BaseCarePlanComponent
             $this->declarationNumber = null;
         }
 
-        $person = app(CarePlanRepository::class)->findPatient($this->personId);
+        $person = Repository::carePlan()->findPatient($this->personId);
         if ($person) {
             $name = $person->primary_name;
             $this->form->patient = $name ? trim($name->last_name . ' ' . $name->first_name . ' ' . ($name->second_name ?? '')) : '';
-            $this->form->medical_number = app(CarePlanRepository::class)->nextDisplayNumber();
+            $this->form->medical_number = Repository::carePlan()->nextDisplayNumber();
 
-            $this->availableEpisodes = app(CarePlanRepository::class)->activeEpisodes($person);
+            $this->availableEpisodes = Repository::carePlan()->activeEpisodes($person);
 
             $this->loadPatientAuthMethods($this->uuid);
         } else {
-            $this->form->medical_number = app(CarePlanRepository::class)->nextDisplayNumber();
+            $this->form->medical_number = Repository::carePlan()->nextDisplayNumber();
         }
 
         $this->loadAvailableEncounters();
@@ -115,12 +119,12 @@ class CarePlanCreate extends BaseCarePlanComponent
             // Pre-fill title if empty
             if (empty($this->form->title)) {
                 $date = $resolvedEncounter->period?->start ? Carbon::parse($resolvedEncounter->period->start)->format('d.m.Y') : now()->format('d.m.Y');
-                $this->form->title = __('План лікування від ') . $date;
+                $this->form->title = __('care-plan.default_title', ['date' => $date]);
             }
 
-            app(CarePlanRepository::class)->loadEncounter($resolvedEncounter);
+            Repository::carePlan()->loadEncounter($resolvedEncounter);
             if ($resolvedEncounter->episode?->value) {
-                $episode = app(CarePlanRepository::class)->findEpisode($resolvedEncounter->episode->value);
+                $episode = Repository::carePlan()->findEpisode($resolvedEncounter->episode->value);
                 if ($episode) {
                     $this->form->episodes = [
                         [
@@ -146,6 +150,8 @@ class CarePlanCreate extends BaseCarePlanComponent
 
     /**
      * Search for a patient in the local registry (same criteria as the patients page).
+     *
+     * @return void
      */
     public function searchForPatient(): void
     {
@@ -162,7 +168,7 @@ class CarePlanCreate extends BaseCarePlanComponent
         $lastName = $validated['lastName'];
         $birthDate = convertToYmd($validated['birthDate']);
 
-        $this->patientSearchResults = app(CarePlanRepository::class)->searchPatients($firstName, $lastName, $birthDate);
+        $this->patientSearchResults = Repository::carePlan()->searchPatients($firstName, $lastName, $birthDate);
 
         if ($this->patientSearchResults === []) {
             Session::flash('error', __('patients.nobody_found') . '. ' . __('patients.try_change_search_parameters'));
@@ -170,11 +176,14 @@ class CarePlanCreate extends BaseCarePlanComponent
     }
 
     /**
-     * Select a patient from the search results.
+     * Select a patient from the search results and reset the fields that depend on the previous patient.
+     *
+     * @param  int  $personId  Local ID of the selected patient
+     * @return void
      */
     public function selectPatient(int $personId): void
     {
-        $person = app(CarePlanRepository::class)->findPatient($personId) ?? abort(404);
+        $person = Repository::carePlan()->findPatient($personId) ?? abort(404);
 
         $this->personId = $person->id;
         $this->uuid = $person->uuid;
@@ -187,7 +196,7 @@ class CarePlanCreate extends BaseCarePlanComponent
             ? Carbon::parse($person->birth_date)->format(config('app.date_format'))
             : null;
         $this->form->patient = trim($person->fullName . ($birthDate ? ' · ' . $birthDate : ''));
-        $this->form->medical_number = app(CarePlanRepository::class)->nextDisplayNumber();
+        $this->form->medical_number = Repository::carePlan()->nextDisplayNumber();
         $this->form->encounter = '';
         $this->form->category = '';
         $this->allowedCategoryCodes = [];
@@ -200,6 +209,8 @@ class CarePlanCreate extends BaseCarePlanComponent
 
     /**
      * Reset patient selection and return to search mode.
+     *
+     * @return void
      */
     public function clearSelectedPatient(): void
     {
@@ -217,14 +228,20 @@ class CarePlanCreate extends BaseCarePlanComponent
         $this->authMethods = [];
         $this->diagnoses = [];
         $this->patientSearchResults = [];
-        $this->form->medical_number = app(CarePlanRepository::class)->nextDisplayNumber();
+        $this->form->medical_number = Repository::carePlan()->nextDisplayNumber();
     }
 
+    /**
+     * Leave the page without saving: return to the encounter, to the patient's care plans
+     * or to the care plan list, depending on what has been selected.
+     *
+     * @return void
+     */
     public function cancel(): void
     {
         $encounterUuid = $this->form->encounter;
         if ($encounterUuid) {
-            $encounter = app(CarePlanRepository::class)->findEncounter($encounterUuid, $this->personId);
+            $encounter = Repository::carePlan()->findEncounter($encounterUuid, $this->personId);
             if ($encounter) {
                 $this->redirectRoute('persons.encounters.package.show', [legalEntity(), $this->personId, $encounter->id], navigate: true);
 
@@ -269,17 +286,18 @@ class CarePlanCreate extends BaseCarePlanComponent
 
     /**
      * Keep the care plan the form describes as a new local record.
+     * A repeated call with the same form UUID returns the record stored before, so a retried signing does not duplicate it.
      *
-     * @param  array{personId: int, authorId: int, encounterId: int}  $ids
-     * @param  bool  $forSubmission
+     * @param  array{personId: int, authorId: int, encounterId: int}  $ids  Local IDs resolved while preparing the form
+     * @param  bool  $forSubmission  Whether the care plan is stored to be sent to eHealth right away
      * @return CarePlan
      * @throws ClinicalStorageException
      */
     protected function storeLocally(array $ids, bool $forSubmission = false): CarePlan
     {
-        AppRepository::carePlan()->assertFhirStorageReady(beforeSubmission: $forSubmission);
+        Repository::carePlan()->assertFhirStorageReady(beforeSubmission: $forSubmission);
 
-        return AppRepository::carePlan()->save(
+        return Repository::carePlan()->save(
             objectMapper()->map($this->form, CarePlanData::class),
             new CarePlan([
                 'uuid' => $this->form->uuid,
@@ -291,13 +309,22 @@ class CarePlanCreate extends BaseCarePlanComponent
         );
     }
 
+    /**
+     * Error to flash when the user may not create care plans, null when the action is allowed.
+     *
+     * @return string|null
+     */
     protected function permissionError(): ?string
     {
         return Auth::user()?->can('create', CarePlan::class) ? null : __('care-plan.no_permission_create');
     }
 
-
-    public function render()
+    /**
+     * Render the care plan form.
+     *
+     * @return View
+     */
+    public function render(): View
     {
         return view('livewire.care-plan.care-plan-create');
     }

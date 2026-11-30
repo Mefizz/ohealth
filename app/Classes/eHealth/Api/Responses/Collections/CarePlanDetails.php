@@ -13,8 +13,18 @@ use Illuminate\Support\Collection;
  */
 class CarePlanDetails extends Collection
 {
+    /**
+     * Fields that hold a codeable concept and are wrapped into EhealthCodeableConcept.
+     *
+     * @var list<string>
+     */
     protected const array CODEABLE_CONCEPTS = ['category', 'terms_of_service', 'status_reason'];
 
+    /**
+     * Wrap the codeable concept fields of the validated care plan into EhealthCodeableConcept.
+     *
+     * @param  iterable|null  $items  Validated care plan data with eHealth field names
+     */
     public function __construct(iterable|null $items = [])
     {
         parent::__construct($items);

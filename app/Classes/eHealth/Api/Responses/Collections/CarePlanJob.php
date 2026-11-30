@@ -21,7 +21,9 @@ use Illuminate\Support\Collection;
 class CarePlanJob extends Collection
 {
     /**
-     * @param  iterable|null  $items
+     * Put the link to the job first, so the job is followed by the first link as for other asynchronous requests.
+     *
+     * @param  iterable|null  $items  Validated job data with eHealth field names
      */
     public function __construct(iterable|null $items = [])
     {

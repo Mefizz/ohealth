@@ -205,9 +205,11 @@ class CarePlan extends Request
 
     /**
      * Validate the care plan eHealth returns when it has created it at once (201).
+     * A single care plan wrapped into a list is unwrapped before validation.
      *
      * @param  EHealthResponse  $response
      * @return CarePlanDetails
+     * @throws ValidationException
      */
     protected function validateResponse(EHealthResponse $response): CarePlanDetails
     {
@@ -263,6 +265,7 @@ class CarePlan extends Request
      *
      * @param  EHealthResponse  $response
      * @return CarePlanDetails|CarePlanJob
+     * @throws ValidationException
      */
     protected function validateSubmission(EHealthResponse $response): CarePlanDetails|CarePlanJob
     {
@@ -277,6 +280,7 @@ class CarePlan extends Request
      *
      * @param  EHealthResponse  $response
      * @return CarePlanJob
+     * @throws ValidationException
      */
     protected function validateJob(EHealthResponse $response): CarePlanJob
     {
@@ -292,10 +296,10 @@ class CarePlan extends Request
     }
 
     /**
-     * Validation rules of the care plan resource.
+     * Validation rules of the care plan resource fields shared by a single care plan and a list of them.
      *
      * @param  string  $prefix  Path of the care plan in the validated data, e.g. `data.` or `data.*.`
-     * @return array
+     * @return array<string, string>
      */
     protected function validationRules(string $prefix): array
     {
@@ -329,9 +333,10 @@ class CarePlan extends Request
 
     /**
      * Validation rules of a reference to another resource (identifier with a type and a display value).
+     * The identifier is required only when the reference itself is present.
      *
-     * @param  string  $field
-     * @return array
+     * @param  string  $field  Path of the reference in the validated data
+     * @return array<string, string>
      */
     protected function referenceRules(string $field): array
     {
@@ -349,10 +354,11 @@ class CarePlan extends Request
     }
 
     /**
-     * Validation rules of a codeable concept.
+     * Validation rules of a codeable concept: at least one coding with a system and a code.
+     * The codings are required only when the concept itself is present.
      *
-     * @param  string  $field
-     * @return array
+     * @param  string  $field  Path of the concept in the validated data
+     * @return array<string, string>
      */
     protected function conceptRules(string $field): array
     {
@@ -368,9 +374,10 @@ class CarePlan extends Request
     /**
      * Validate the response data, logging every failure before the validation exception is thrown.
      *
-     * @param  mixed  $data
-     * @param  array  $rules
-     * @return array
+     * @param  mixed  $data  Response data, wrapped as `data` so the rules use `data.` paths
+     * @param  array<string, string>  $rules
+     * @return array  Validated data without the `data` wrapper
+     * @throws ValidationException
      */
     protected function validateData(mixed $data, array $rules): array
     {

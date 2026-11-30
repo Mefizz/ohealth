@@ -526,6 +526,19 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             : parent::requiredScope();
     }
 
+    /**
+     * Send a clinical operation to eHealth and record its outcome on the local submission.
+     * The result is confirmed only when eHealth returns the resource at once; when it returns a job,
+     * the job is tracked and followed later, and the submission stays pending.
+     * A validated response may be a typed collection (e.g. CarePlanDetails or CarePlanJob), so it is read as an array here.
+     *
+     * @param  CarePlan|CarePlanActivity|ServiceRequestRequest  $record  Local record being submitted
+     * @param  array  $changes  Attributes stored with the submission and applied to the record when eHealth confirms it
+     * @param  callable  $send  Sends the request and returns the eHealth response
+     * @param  string|null  $requiredScope  Scope required to follow the job of a service request
+     * @param  array  $operationContext  Extra data stored with a service request submission
+     * @return array|null  Data of the confirmed result, null while the outcome is pending
+     */
     public static function submitOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null, array $operationContext = []): ?array
     {
         $link = $record instanceof ServiceRequestRequest

@@ -74,6 +74,13 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
     /**
      * Insert the mapped draft and its relations atomically. Retried submissions use the same UUID.
+     * A record that already has this UUID is returned as is when it belongs to the same patient, legal entity and author.
+     *
+     * @param  CarePlanData  $data  Draft mapped from the validated form
+     * @param  CarePlan  $draft  New model with the local IDs of the patient, legal entity, author and encounter
+     * @return CarePlan
+     * @throws ValidationException  When the UUID is already used by a care plan of another context
+     * @throws Throwable  When the draft is not stored; a query failure is rethrown as ClinicalStorageException
      */
     public function save(CarePlanData $data, CarePlan $draft): CarePlan
     {
@@ -110,25 +117,112 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 'effectivePeriod'
             );
 
-            $supportingIds = $data->supportingInfoReferences->map(function (IdentifierData $reference) use ($data, $identifiers): int {
-                $identifier = $identifiers->store($reference);
-                $key = $reference->type->coding[0]->code.':'.$reference->value;
-                if (isset($data->medicalRecordLabels[$key])) {
-                    $identifier->displayValue = $data->medicalRecordLabels[$key];
-                    $identifier->saveOrFail();
-                }
-
-                return $identifier->id;
-            });
-            $this->syncPivot($draft, 'supportingInfoReferences', $supportingIds->all());
-            $contributorIds = $data->contributors->map(fn (IdentifierData $reference): int => $identifiers->store($reference)->id);
-            $this->syncPivot($draft, 'contributors', $contributorIds->all());
+            $this->syncDraftReferences($draft, $data);
 
             return $draft;
         });
     }
 
-    /** Resolve a finished encounter in the current facility that the clinician may read. */
+    /**
+     * Update the local draft with the mapped form atomically, as Episode drafts are updated.
+     * The stored concepts and identifiers are updated in place, and the period and references are synchronized.
+     *
+     * @param  CarePlan  $draft  Stored draft with the local IDs of its author and encounter already filled
+     * @param  CarePlanData  $data  Draft mapped from the validated form
+     * @return CarePlan
+     * @throws ValidationException  When the care plan is being sent to eHealth or is no longer a draft
+     * @throws Throwable  When the draft is not stored; a query failure is rethrown as ClinicalStorageException
+     */
+    public function updateDraft(CarePlan $draft, CarePlanData $data): CarePlan
+    {
+        return $this->storageTransaction(function () use ($data, $draft): CarePlan {
+            // Lock the row, so the draft is not changed while it is being sent to eHealth.
+            $record = CarePlan::whereKey($draft->id)->lockForUpdate()->firstOrFail();
+            if ($this->hasPendingSubmission($record)) {
+                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+            }
+            // The mapped status is a draft one, so a care plan already known to eHealth must not be overwritten.
+            if (CarePlanStatus::fromStored($record->status) !== CarePlanStatus::DRAFT) {
+                throw ValidationException::withMessages(['submission' => __('care-plan.cannot_edit_non_draft')]);
+            }
+
+            objectMapper()->map($data, $draft);
+            $concepts = MedicalEventsRepository::codeableConcept();
+            $identifiers = MedicalEventsRepository::identifier();
+            foreach (['categoryConcept', 'termsOfServiceConcept'] as $relation) {
+                if ($draft->{$relation} === null) {
+                    $draft->{$relation}()->associate($concepts->store($data->{$relation}));
+                } else {
+                    $concepts->update($draft->{$relation}, $data->{$relation});
+                }
+            }
+            foreach (['authorReference', 'subjectReference', 'encounterIdentifier', 'managingOrganization'] as $relation) {
+                if ($draft->{$relation} === null) {
+                    $draft->{$relation}()->associate($identifiers->store($data->{$relation}));
+                } else {
+                    $identifiers->update($draft->{$relation}, $data->{$relation});
+                }
+            }
+
+            $draft->saveOrFail();
+            MedicalEventsRepository::period()->sync(
+                $draft,
+                ['start' => $data->periodStart, 'end' => $data->periodEnd ?: null],
+                'effectivePeriod'
+            );
+            $this->syncDraftReferences($draft, $data);
+
+            return $draft;
+        });
+    }
+
+    /**
+     * Store the supporting info and contributor references of the draft in the mapped order.
+     * The identifier rows already linked to the draft are reused by position, as the legacy FHIR storage does,
+     * so editing a draft does not create new rows for the references it keeps.
+     * Attached medical records keep the labels they were chosen with as display values.
+     *
+     * @param  CarePlan  $draft  Saved draft
+     * @param  CarePlanData  $data  Draft mapped from the validated form
+     * @return void
+     */
+    protected function syncDraftReferences(CarePlan $draft, CarePlanData $data): void
+    {
+        $identifiers = MedicalEventsRepository::identifier();
+
+        $current = $draft->supportingInfoReferences()->get()->sortBy('id')->values();
+        $supportingIds = $data->supportingInfoReferences->values()->map(function (IdentifierData $reference, int $index) use ($data, $identifiers, $current): int {
+            $existing = $current->get($index);
+            $identifier = $existing === null ? $identifiers->store($reference) : $identifiers->update($existing, $reference);
+            $key = $reference->type->coding[0]->code.':'.$reference->value;
+            if (isset($data->medicalRecordLabels[$key])) {
+                $identifier->displayValue = $data->medicalRecordLabels[$key];
+                $identifier->saveOrFail();
+            }
+
+            return $identifier->id;
+        });
+        $this->syncPivot($draft, 'supportingInfoReferences', $supportingIds->all());
+
+        $current = $draft->contributors()->get()->values();
+        $contributorIds = $data->contributors->values()->map(function (IdentifierData $reference, int $index) use ($identifiers, $current): int {
+            $existing = $current->get($index);
+
+            return ($existing === null ? $identifiers->store($reference) : $identifiers->update($existing, $reference))->id;
+        });
+        $this->syncPivot($draft, 'contributors', $contributorIds->all());
+    }
+
+    /**
+     * Resolve a finished encounter in the current facility that the clinician may read.
+     * The encounter belongs to the facility when its episode is managed by the legal entity.
+     *
+     * @param  string  $uuid  eHealth UUID of the encounter
+     * @param  Person  $person
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Encounter|null  Null when the encounter does not exist, is not finished or may not be used
+     */
     public function draftEncounter(string $uuid, Person $person, User $user, LegalEntity $legalEntity): ?Encounter
     {
         if (!Str::isUuid($uuid)) {
@@ -148,7 +242,15 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $episode ? $encounter : null;
     }
 
-    /** @return list<string> */
+    /**
+     * UUIDs of the episodes the user may attach to the draft: the active episodes of the patient
+     * and the episode of the encounter, including the records of merged patients.
+     *
+     * @param  Person  $person
+     * @param  Encounter  $encounter
+     * @param  User  $user
+     * @return list<string>
+     */
     public function draftEpisodeUuids(Person $person, Encounter $encounter, User $user): array
     {
         return $person->filterRecordsWithMerged(Episode::query())
@@ -158,7 +260,15 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->pluck('uuid')->values()->all();
     }
 
-    /** @return array<string, string> */
+    /**
+     * Labels of the medical records the user may attach to the draft: the completed procedures
+     * and final diagnostic reports of the encounter, keyed by "type:uuid".
+     *
+     * @param  Person  $person
+     * @param  Encounter  $encounter
+     * @param  User  $user
+     * @return array<string, string>
+     */
     public function draftMedicalRecordLabels(Person $person, Encounter $encounter, User $user): array
     {
         $procedures = $person->filterRecordsWithMerged(Procedure::forEncounter($encounter->uuid))

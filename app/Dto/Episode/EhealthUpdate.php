@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Dto\Episode;
 
 use App\Dto\EhealthMapping;
-use App\Dto\Reference\Ehealth as ReferenceEhealth;
+use App\Dto\Identifier\Ehealth as IdentifierEhealth;
+use App\Dto\Transform\Ehealth\Reference;
+use App\Enums\ResourceType;
 use App\Livewire\Episode\Forms\EpisodeForm;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 
@@ -20,6 +22,7 @@ class EhealthUpdate
 
     public string $name;
 
-    #[Map(source: 'careManagerId', transform: [ReferenceEhealth::class, 'employee'])]
-    public ReferenceEhealth $careManager;
+    /** @var array{identifier: IdentifierEhealth} */
+    #[Map(source: 'careManagerId', transform: new Reference(ResourceType::EMPLOYEE))]
+    public array $careManager;
 }

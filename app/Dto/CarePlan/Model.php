@@ -6,6 +6,7 @@ namespace App\Dto\CarePlan;
 
 use App\Dto\CodeableConcept\Model as CodeableConceptData;
 use App\Dto\Identifier\Model as IdentifierData;
+use App\Dto\Transform\Model\Reference;
 use App\Enums\CarePlanStatus;
 use App\Enums\ResourceType;
 use App\Livewire\CarePlan\Forms\CarePlanForm;
@@ -163,7 +164,7 @@ class Model
      *
      * @var IdentifierData
      */
-    #[Map(source: 'authorUuid', if: new SourceClass(CarePlanForm::class), transform: [IdentifierData::class, 'employee'])]
+    #[Map(source: 'authorUuid', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::EMPLOYEE))]
     public IdentifierData $authorReference;
 
     /**
@@ -171,7 +172,7 @@ class Model
      *
      * @var IdentifierData
      */
-    #[Map(source: 'patientUuid', if: new SourceClass(CarePlanForm::class), transform: [IdentifierData::class, 'patient'])]
+    #[Map(source: 'patientUuid', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::PATIENT))]
     public IdentifierData $subjectReference;
 
     /**
@@ -179,7 +180,7 @@ class Model
      *
      * @var IdentifierData
      */
-    #[Map(source: 'encounter', if: new SourceClass(CarePlanForm::class), transform: [IdentifierData::class, 'encounter'])]
+    #[Map(source: 'encounter', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::ENCOUNTER))]
     public IdentifierData $encounterIdentifier;
 
     /**
@@ -187,7 +188,7 @@ class Model
      *
      * @var IdentifierData
      */
-    #[Map(source: 'legalEntityUuid', if: new SourceClass(CarePlanForm::class), transform: [IdentifierData::class, 'legalEntity'])]
+    #[Map(source: 'legalEntityUuid', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::LEGAL_ENTITY))]
     public IdentifierData $managingOrganization;
 
     /**
@@ -273,21 +274,24 @@ class Model
 
     /**
      * Co-author UUIDs from the form as identifiers of employees, skipping the empty and repeated ones.
+     * The form is passed along with the mapped value, since a transform receives the source too.
      *
      * @param  list<string>  $coAuthors  UUIDs of the co-author employees
+     * @param  CarePlanForm  $form
      * @return Collection<int, IdentifierData>
      */
-    public static function contributors(array $coAuthors): Collection
+    public static function contributors(array $coAuthors, CarePlanForm $form): Collection
     {
+        $reference = new Reference(ResourceType::EMPLOYEE);
+
         return collect($coAuthors)->filter()->unique()->values()->map(
-            static fn (string $uuid): IdentifierData => IdentifierData::employee($uuid)
+            static fn (string $uuid): IdentifierData => $reference($uuid, $form, null)
         );
     }
 
     /**
      * Attached episodes and medical records from the form as identifiers of them.
-     * The medical records are read from the form, since a transform receives the source along with the mapped value,
-     * and each of them names its own resource type.
+     * The medical records are read from the form, and each of them names its own resource type.
      *
      * @param  list<array{uuid: string, name: string, date: string}>  $episodes
      * @param  CarePlanForm  $form
@@ -296,14 +300,14 @@ class Model
     public static function supportingInfo(array $episodes, CarePlanForm $form): Collection
     {
         $episodeReferences = collect($episodes)->map(
-            static fn (array $episode): IdentifierData => IdentifierData::reference($episode['uuid'], ResourceType::EPISODE_OF_CARE)
+            static fn (array $episode): IdentifierData => (new Reference(ResourceType::EPISODE_OF_CARE))($episode['uuid'], $form, null)
         );
 
-        $recordReferences = collect($form->medicalRecords)->mapWithKeys(static function (array $record): array {
+        $recordReferences = collect($form->medicalRecords)->mapWithKeys(static function (array $record) use ($form): array {
             $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code');
             $uuid = $record['uuid'] ?? data_get($record, 'identifier.value');
 
-            return ["$type:$uuid" => IdentifierData::reference($uuid, ResourceType::from($type))];
+            return ["$type:$uuid" => (new Reference(ResourceType::from($type)))($uuid, $form, null)];
         });
 
         return $episodeReferences->values()->concat($recordReferences->values());

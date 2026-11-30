@@ -6,8 +6,10 @@ namespace App\Dto\Episode;
 
 use App\Dto\Coding\Ehealth as CodingEhealth;
 use App\Dto\EhealthMapping;
-use App\Dto\Reference\Ehealth as ReferenceEhealth;
+use App\Dto\Identifier\Ehealth as IdentifierEhealth;
+use App\Dto\Transform\Ehealth\Reference;
 use App\Enums\Episode\Status;
+use App\Enums\ResourceType;
 use App\Livewire\Episode\Forms\EpisodeForm;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 
@@ -31,15 +33,17 @@ class Ehealth
 
     public string $status = Status::ACTIVE->value;
 
-    #[Map(source: 'managingOrganizationId', transform: [ReferenceEhealth::class, 'legalEntity'])]
-    public ReferenceEhealth $managingOrganization;
+    /** @var array{identifier: IdentifierEhealth} */
+    #[Map(source: 'managingOrganizationId', transform: new Reference(ResourceType::LEGAL_ENTITY))]
+    public array $managingOrganization;
 
     /** @var array{start: string} */
     #[Map(source: 'startDate', transform: [self::class, 'period'])]
     public array $period;
 
-    #[Map(source: 'careManagerId', transform: [ReferenceEhealth::class, 'employee'])]
-    public ReferenceEhealth $careManager;
+    /** @var array{identifier: IdentifierEhealth} */
+    #[Map(source: 'careManagerId', transform: new Reference(ResourceType::EMPLOYEE))]
+    public array $careManager;
 
     /**
      * Episode type code from the form as a coding of the episode types dictionary.

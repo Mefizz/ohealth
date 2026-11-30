@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
+use App\Dto\CarePlan\Form as FormData;
 use App\Dto\CarePlan\Model as CarePlanData;
 use App\Enums\CarePlanStatus;
 use App\Exceptions\MedicalEvents\ClinicalStorageException;
@@ -11,7 +12,6 @@ use App\Models\CarePlan;
 use App\Models\LegalEntity;
 use App\Models\Preperson;
 use App\Repositories\Repository;
-use App\Services\MedicalEvents\Fhir;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -89,18 +89,9 @@ class CarePlanEdit extends BaseCarePlanComponent
         $this->loadAvailableEncounters();
         $this->loadDoctorsAndDictionaries();
 
-        // TODO: the form is still filled by the legacy loop over Fhir::carePlan()->fromFhir(), not through a DTO.
-        //  A follow-up PR maps the model to App\Dto\CarePlan\Form and fills the form with it, as EpisodeEdit does.
-        $resource = $repository->getResource($this->carePlanId);
-        $fields = Fhir::carePlan()->fromFhir($resource, ['timezone' => config('app.timezone'), 'dateFormat' => config('app.date_format')]);
-        foreach ($fields as $field => $value) {
-            if (property_exists($this->form, $field)) {
-                $this->form->{$field} = $value ?? '';
-            }
-        }
-        $this->form->uuid = $resource['id'];
+        $this->form->fill(objectMapper()->map($this->carePlan(), FormData::class));
         $this->form->episodes = $repository->resolveEpisodeLabels($this->form->episodes, $this->personId);
-        $this->carePlanUuid = $resource['id'];
+        $this->carePlanUuid = $this->form->uuid;
         $this->form->patient = $this->carePlan()->person->fullName ?? '';
         $this->form->medical_number = (string) ($this->carePlan()->encounterId ?? '');
         $this->synchronizeSystemFields();

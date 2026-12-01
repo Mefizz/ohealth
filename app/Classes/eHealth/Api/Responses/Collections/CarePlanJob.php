@@ -8,7 +8,7 @@ use Illuminate\Support\Collection;
 
 /**
  * Validated data of the job eHealth has created to process a care plan request asynchronously (status 202).
- * It is returned instead of CarePlanDetails when the request is accepted but not processed yet:
+ * It is returned instead of the created care plan when the request is accepted but not processed yet:
  * the care plan itself is available only after the job has been completed successfully.
  *
  * Keys with snake_case names, as returned by eHealth:

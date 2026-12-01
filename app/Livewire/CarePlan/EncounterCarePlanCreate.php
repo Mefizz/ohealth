@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanJob;
 use App\Classes\eHealth\EHealth;
 use App\Dto\CarePlan\Ehealth as CarePlanEhealth;
 use App\Dto\CarePlan\Model as CarePlanData;
@@ -11,10 +12,9 @@ use App\Enums\CarePlanStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Exceptions\MedicalEvents\ClinicalStorageException;
 use App\Exceptions\Signature\SignatureException;
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Livewire\CarePlan\Forms\CarePlanForm;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Models\CarePlan;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -24,11 +24,13 @@ use App\Traits\FormTrait;
 use Carbon\Carbon;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Throwable;
 
 /**
  * Creates a care plan based on a finished encounter of the patient.
@@ -38,7 +40,6 @@ use Livewire\Component;
 class EncounterCarePlanCreate extends Component
 {
     use FormTrait;
-    use SubmitsClinicalOperations;
 
     /**
      * Fields of the care plan.
@@ -223,8 +224,8 @@ class EncounterCarePlanCreate extends Component
                     'encounter_id' => $this->encounterId,
                 ])
             );
-        } catch (ClinicalStorageException $exception) {
-            Session::flash('error', $exception->getMessage());
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors($exception, 'Failed to store care plan');
 
             return;
         }
@@ -271,6 +272,8 @@ class EncounterCarePlanCreate extends Component
             return;
         }
 
+        $this->showSignatureModal = false;
+
         try {
             $carePlan = Repository::carePlan()->save(
                 objectMapper()->map($this->form, CarePlanData::class),
@@ -282,30 +285,61 @@ class EncounterCarePlanCreate extends Component
                     'encounter_id' => $this->encounterId,
                 ])
             );
-        } catch (ClinicalStorageException $exception) {
-            Session::flash('error', $exception->getMessage());
-            $this->showSignatureModal = false;
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors($exception, 'Failed to store care plan');
+
+            return;
+        }
+
+        // The care plan is marked as submitted before it is sent, so it is not signed again while the result is unknown
+        try {
+            $submission = Repository::carePlan()->beginSubmission($carePlan, ['status' => CarePlanStatus::PENDING->value]);
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors($exception, 'Error while starting care plan submission');
+            $this->redirectRoute('care-plans.show', [legalEntity(), $carePlan->id], navigate: true);
 
             return;
         }
 
         try {
-            $result = $this->submitClinicalOperation(
-                $carePlan,
-                ['status' => CarePlanStatus::PENDING->value],
-                fn () => EHealth::carePlan()->create($this->form->patientUuid, [
-                    'signed_data' => $signedContent,
-                    'signed_data_encoding' => 'base64'
-                ])
-            );
-            if ($result !== null) {
+            $response = EHealth::carePlan()->create($this->form->patientUuid, [
+                'signed_data' => $signedContent,
+                'signed_data_encoding' => 'base64'
+            ]);
+        } catch (EHealthValidationException|EHealthResponseException|EHealthConnectionException $exception) {
+            $exception->handle('Error while creating care plan');
+            RemoteEHealthLinksProcessing::markSubmissionFailed($submission);
+            $this->redirectRoute('care-plans.show', [legalEntity(), $carePlan->id], navigate: true);
+
+            return;
+        }
+
+        // The request is received already, so the care plan stays submitted even if following its result fails
+        try {
+            $result = $response->validate();
+
+            if ($result instanceof CarePlanJob) {
+                // 202, the default: eHealth processes the request in a job, which is followed in the queue
+                RemoteEHealthLinksProcessing::track($submission, $result->all());
+                Session::flash('info', __('care-plan.submission_pending'));
+            } else {
+                // 201: eHealth has created the care plan at once, so it is confirmed with the returned one
+                RemoteEHealthLinksProcessing::finishSubmission(
+                    $submission,
+                    ['status' => 'processed', 'response_data' => $result],
+                    Auth::user(),
+                    legalEntity(),
+                    Session::get(config('ehealth.api.oauth.bearer_token'))
+                );
                 Session::flash('success', __('care-plan.submission_confirmed'));
             }
-        } catch (EHealthValidationException|EHealthResponseException|EHealthConnectionException $exception) {
-            $exception->handle('Error while sending care plan to eHealth');
-        } catch (ValidationException) {
-            // eHealth has accepted the request, but its answer does not match the contract: the result is reconciled later
-            Session::flash('warning', __('care-plan.submission_unconfirmed'));
+        } catch (Throwable $exception) {
+            Log::channel('e_health_errors')->error('Submitted care plan is not tracked', [
+                'carePlanId' => $carePlan->id,
+                'statusCode' => $response->getStatusCode(),
+                'exception' => $exception->getMessage()
+            ]);
+            Session::flash('error', __('errors.ehealth.messages.submission_not_tracked'));
         }
 
         $this->redirectRoute('care-plans.show', [legalEntity(), $carePlan->id], navigate: true);

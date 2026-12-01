@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api;
 
-use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanJob;
-use App\Core\Arr;
-
 use App\Classes\eHealth\EHealthRequest as Request;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\MedicalEventsErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
+use App\Core\Arr;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -26,7 +24,7 @@ class CarePlan extends Request
 
     /**
      * Create a new Care Plan in eHealth.
-     * The response is validated as CarePlanDetails when the care plan is created at once (201),
+     * The response is validated as the created care plan when eHealth processes the request at once (201),
      * or as CarePlanJob when eHealth has created a job to process the request (202).
      *
      * @param  string  $patientId
@@ -84,7 +82,7 @@ class CarePlan extends Request
      */
     public function cancel(string $personId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(\App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
+        $this->setValidator(Job::validateSubmissionResponse(...));
 
         return $this->patch("/api/patients/$personId/care_plans/$id/actions/cancel", $payload);
     }
@@ -102,7 +100,7 @@ class CarePlan extends Request
      */
     public function complete(string $personId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(\App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
+        $this->setValidator(Job::validateSubmissionResponse(...));
 
         return $this->patch("/api/patients/$personId/care_plans/$id/actions/complete", $payload);
     }
@@ -204,20 +202,44 @@ class CarePlan extends Request
     }
 
     /**
+     * Validate the response to the create request. The flow splits by the status of the response:
+     * - 201: eHealth has processed the request at once and returns the created care plan;
+     * - any other status (202): eHealth has created a job to process the request, validated as CarePlanJob.
+     *
+     * @param  EHealthResponse  $response
+     * @return array<string, mixed>|CarePlanJob
+     * @throws ValidationException
+     */
+    protected function validateSubmission(EHealthResponse $response): array|CarePlanJob
+    {
+        return $response->status() === 201 ? $this->validateCreatedCarePlan($response) : $this->validateJob($response);
+    }
+
+    /**
      * Validate the care plan eHealth returns when it has created it at once (201).
      * A single care plan wrapped into a list is unwrapped before validation.
      *
      * @param  EHealthResponse  $response
-     * @return CarePlanDetails
+     * @return array<string, mixed>  Validated care plan with eHealth field names
      * @throws ValidationException
      */
-    protected function validateResponse(EHealthResponse $response): CarePlanDetails
+    protected function validateCreatedCarePlan(EHealthResponse $response): array
     {
         $data = $response->json(EHealthResponse::DATA_PATH);
         if (is_array($data) && array_is_list($data) && count($data) === 1) {
             $data = $data[0];
         }
 
+        return $this->validateData($data, $this->createdCarePlanRules());
+    }
+
+    /**
+     * Validation rules of the care plan eHealth returns when it has created it at once (201).
+     *
+     * @return array<string, string>
+     */
+    protected function createdCarePlanRules(): array
+    {
         $rules = $this->validationRules('data.') + [
             'data' => 'required|array',
             'data.title' => 'required|string',
@@ -253,25 +275,7 @@ class CarePlan extends Request
             $rules += $this->referenceRules('data.' . $field);
         }
 
-        $validated = $this->validateData($data, $rules);
-
-        return new CarePlanDetails($validated);
-    }
-
-    /**
-     * Validate the response to the create request. The flow splits by the status of the response:
-     * - 201: eHealth has processed the request at once and returns the care plan, validated as CarePlanDetails;
-     * - any other status (202): eHealth has created a job to process the request, validated as CarePlanJob.
-     *
-     * @param  EHealthResponse  $response
-     * @return CarePlanDetails|CarePlanJob
-     * @throws ValidationException
-     */
-    protected function validateSubmission(EHealthResponse $response): CarePlanDetails|CarePlanJob
-    {
-        // TODO: the 201 branch is typed, but its result is not mapped to the Model DTO yet: it is handled
-        //  as an array by the legacy submitOperation(). It is finished in the next PR, see CarePlanDetails::toArray().
-        return $response->status() === 201 ? $this->validateResponse($response) : $this->validateJob($response);
+        return $rules;
     }
 
     /**

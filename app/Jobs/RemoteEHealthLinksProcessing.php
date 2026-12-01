@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
-use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SubmittedToEHealth;
 use App\Core\EHealthJob;
 use App\Enums\JobStatus;
 use App\Enums\ResponseStatus;
-use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\CarePlan;
@@ -27,14 +25,11 @@ use App\Models\MedicalEvents\Sql\Procedure;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\User;
 use App\Notifications\RemoteEHealthLinksNotification;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Repositories\Repository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
+use App\Repositories\MedicalEvents\Repository;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Queue\Middleware\RateLimited;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -151,11 +146,11 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         [$signedStatus, $processedMessage, $rejectedMessage] = self::submissionDetails($link, $record);
 
         if ($record instanceof CarePlan || $record instanceof CarePlanActivity || $record instanceof ServiceRequestRequest) {
-            $repository = $record instanceof ServiceRequestRequest ? MedicalEventsRepository::serviceRequest() : Repository::carePlan();
+            $repository = $record instanceof ServiceRequestRequest ? Repository::serviceRequest() : \App\Repositories\Repository::carePlan();
             $queueInpatientApproval = $status === 'processed' && $record instanceof CarePlan && $legalEntity !== null && filled($bearerToken)
                 && data_get($link->job->request_data, 'resource.status') === 'draft'
                 && data_get($link->job->request_data, 'changes.status') === 'new'
-                && app(CarePlanApprovalService::class)->skipsPatientOtp($record, $legalEntity);
+                && app(\App\Services\MedicalEvents\CarePlanApprovalService::class)->skipsPatientOtp($record, $legalEntity);
             $finished = $record instanceof CarePlan
                 ? $repository->finishSubmission($link, $jobData, $queueInpatientApproval)
                 : $repository->finishSubmission($link, $jobData);
@@ -334,13 +329,13 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                         ->getById($record->person->uuid, $record->uuid)->validate();
                 }
                 if ($status === 'processed' && $record instanceof ServiceRequestRequest && $this->legalEntity !== null) {
-                    $activity = MedicalEventsRepository::serviceRequest()->relatedCarePlanActivity($record, $this->legalEntity->id);
+                    $activity = Repository::serviceRequest()->relatedCarePlanActivity($record, $this->legalEntity->id);
                     if ($activity !== null) {
                         $responseData['carePlanActivityResource'] = EHealth::carePlanActivity()->withToken($this->token)
                             ->getDetails($activity->carePlan->person->uuid, $activity->carePlan->uuid, $activity->uuid)->validate();
                     }
                 }
-            } catch (EHealthConnectionException|EHealthResponseException $exception) {
+            } catch (\App\Exceptions\EHealth\EHealthConnectionException|EHealthResponseException $exception) {
                 $detailsPending = true;
                 $responseData['detailSyncPending'] = true;
                 Log::warning('Confirmed clinical operation details could not be refreshed', ['eHealthLinkId' => $this->eHealthLink->id, 'exceptionType' => $exception::class]);
@@ -357,7 +352,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             if ($status !== 'processed' || !in_array((int) $statusCode, [200, 201, 204], true)) {
                 $responseData['status'] = 'failed';
             }
-            MedicalEventsRepository::approval()->finishCarePlanSmsResend($this->eHealthLink, $responseData);
+            Repository::approval()->finishCarePlanSmsResend($this->eHealthLink, $responseData);
             if ($responseData['status'] === 'failed') {
                 $approval = $this->eHealthLink->linkable;
                 Cache::forget('care-plan-otp-resend:'.$approval->approvable->person->uuid.':'.$approval->uuid);
@@ -368,21 +363,21 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
         if ($status === 'processed' && in_array((int) $statusCode, [200, 201], true)) {
             if ($this->eHealthLink->linkableType === Approval::class) {
-                $approvalData = ApprovalApi::validateResourceData($responseData);
-                MedicalEventsRepository::approval()->completeCarePlanRequest($this->eHealthLink, $approvalData);
+                $approvalData = \App\Classes\eHealth\Api\Approval::validateResourceData($responseData);
+                Repository::approval()->completeCarePlanRequest($this->eHealthLink, $approvalData);
                 $approval = $this->eHealthLink->fresh()->linkable;
                 $plan = $approval->approvable;
                 if (!$approval->getAttribute('is_verified') && $plan instanceof CarePlan
                     && data_get($this->eHealthLink->job->request_data, 'confirmWithoutOtp') === true
-                    && app(CarePlanApprovalService::class)->skipsPatientOtp($plan, $this->legalEntity)) {
+                    && app(\App\Services\MedicalEvents\CarePlanApprovalService::class)->skipsPatientOtp($plan, $this->legalEntity)) {
                     try {
-                        app(CarePlanApprovalService::class)->confirmWithoutOtp(
+                        app(\App\Services\MedicalEvents\CarePlanApprovalService::class)->confirmWithoutOtp(
                             $plan->person->uuid,
                             $approval->uuid,
                             $this->token
                         );
                     } catch (Throwable $exception) {
-                        MedicalEventsRepository::approval()->recordConfirmationError($this->eHealthLink);
+                        Repository::approval()->recordConfirmationError($this->eHealthLink);
                         throw $exception;
                     }
                 }
@@ -427,7 +422,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     public function failed(?Throwable $exception): void
     {
         if (data_get($this->eHealthLink->job?->request_data, 'operation') === 'resendSms') {
-            MedicalEventsRepository::approval()->finishCarePlanSmsResend($this->eHealthLink, ['status' => 'failed']);
+            Repository::approval()->finishCarePlanSmsResend($this->eHealthLink, ['status' => 'failed']);
             $approval = $this->eHealthLink->linkable;
             Cache::forget('care-plan-otp-resend:'.$approval->approvable->person->uuid.':'.$approval->uuid);
 
@@ -530,24 +525,11 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             : parent::requiredScope();
     }
 
-    /**
-     * Send a clinical operation to eHealth and record its outcome on the local submission.
-     * The result is confirmed only when eHealth returns the resource at once; when it returns a job,
-     * the job is tracked and followed later, and the submission stays pending.
-     * A validated response may be a typed collection (e.g. CarePlanJob), so its items are read as an array here.
-     *
-     * @param  CarePlan|CarePlanActivity|ServiceRequestRequest  $record  Local record being submitted
-     * @param  array  $changes  Attributes stored with the submission and applied to the record when eHealth confirms it
-     * @param  callable  $send  Sends the request and returns the eHealth response
-     * @param  string|null  $requiredScope  Scope required to follow the job of a service request
-     * @param  array  $operationContext  Extra data stored with a service request submission
-     * @return array|null  Data of the confirmed result, null while the outcome is pending
-     */
     public static function submitOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null, array $operationContext = []): ?array
     {
         $link = $record instanceof ServiceRequestRequest
-            ? MedicalEventsRepository::serviceRequest()->beginSubmission($record, $changes, $requiredScope ?? 'service_request:write', $operationContext)
-            : Repository::carePlan()->beginSubmission($record, $changes);
+            ? Repository::serviceRequest()->beginSubmission($record, $changes, $requiredScope ?? 'service_request:write', $operationContext)
+            : \App\Repositories\Repository::carePlan()->beginSubmission($record, $changes);
         try {
             $response = $send();
         } catch (Throwable $exception) {
@@ -563,8 +545,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             }
             throw $exception;
         }
-        $result = $response->validate();
-        $data = $result instanceof Collection ? $result->all() : $result;
+        $data = $response->validate();
         $status = strtolower((string) ($data['status'] ?? ''));
         if (isset($data['error']) || in_array($status, ['failed', 'rejected', 'error'], true)) {
             self::markSubmissionFailed($link);

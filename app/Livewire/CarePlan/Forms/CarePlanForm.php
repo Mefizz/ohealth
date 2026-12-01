@@ -10,7 +10,6 @@ use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 
 class CarePlanForm extends BaseForm
@@ -108,86 +107,29 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Validate the care plan before it is stored locally.
-     * The selections are checked against the options of the current patient, encounter and facility,
-     * and the fields resolved by the component (author, patient, facility, addresses) must be present.
+     * Rules for a new care plan: its fields and the selections allowed for the patient, encounter and facility.
+     * The fields the component fills (author, patient, facility, addresses) must be present as well.
      *
      * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
      * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @param  list<string>  $categoryCodes  Categories allowed for the diagnoses of the encounter
-     * @return array
-     * @throws ValidationException
-     */
-    public function validateForStorage(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
-    {
-        return $this->validate(
-            $this->storageRules($coAuthorUuids, $episodeUuids, $categoryCodes),
-            $this->storageMessages()
-        );
-    }
-
-    /**
-     * Validate the care plan and the KEP fields before it is signed and sent to eHealth.
-     *
-     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
-     * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @param  list<string>  $categoryCodes  Categories allowed for the diagnoses of the encounter
-     * @return array
-     * @throws ValidationException
-     */
-    public function validateForSigning(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
-    {
-        return $this->validate(
-            [...$this->storageRules($coAuthorUuids, $episodeUuids, $categoryCodes), ...$this->signingRules()],
-            $this->storageMessages()
-        );
-    }
-
-    /**
-     * Validation rules for signing.
-     */
-    public function rulesForSigning(): array
-    {
-        return array_merge($this->rules(), $this->signingRules());
-    }
-
-    /**
-     * Rules of the care plan fields and of the selections allowed for the current patient, encounter and facility.
-     *
-     * @param  list<string>  $coAuthorUuids
-     * @param  list<string>  $episodeUuids
-     * @param  list<string>  $categoryCodes
      * @return array<string, mixed>
      */
-    protected function storageRules(array $coAuthorUuids, array $episodeUuids, array $categoryCodes): array
+    public function rulesForCreate(array $coAuthorUuids, array $episodeUuids): array
     {
         return [
             ...$this->rules(),
-            'category' => ['required', 'string', Rule::in($categoryCodes)],
+            'category' => ['required', 'string', Rule::in($this->categoryCodes())],
             'context' => 'nullable|string|max:255',
             'title' => 'required|string|max:255',
             'periodStartTime' => 'nullable|date_format:H:i,H:i:s',
-            'periodEnd' => [
-                'nullable',
-                'date_format:'.config('app.date_format'),
-                // The end may be earlier than the start on the same day, which a date rule does not see
-                fn (string $attribute, mixed $value, Closure $fail) => $this->periodEndsBeforeStart()
-                    ? $fail(__('care-plan.period_end_before_start'))
-                    : null,
-            ],
+            'periodEnd' => ['nullable', 'date_format:'.config('app.date_format'), $this->validatePeriodEnd(...)],
             'periodEndTime' => 'nullable|date_format:H:i,H:i:s',
             'coAuthors' => 'array|list',
             'coAuthors.*' => ['nullable', 'uuid', Rule::in($coAuthorUuids)],
             'episodes' => 'array|list',
             'episodes.*' => 'array',
             'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($episodeUuids)],
-            'medicalRecords' => [
-                'array',
-                'list',
-                fn (string $attribute, mixed $value, Closure $fail) => array_diff($this->medicalRecordKeys(), array_keys($this->medicalRecordLabels)) !== []
-                    ? $fail(__('validation.exists', ['attribute' => __('care-plan.medical_record')]))
-                    : null,
-            ],
+            'medicalRecords' => ['array', 'list', $this->validateMedicalRecords(...)],
             'medicalRecords.*' => 'array',
             'authorUuid' => 'required|uuid',
             'patientUuid' => 'required|uuid',
@@ -197,26 +139,49 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Messages of the rules on the fields the component resolves, which the user cannot fix in the field itself.
+     * Validation rules for signing.
      *
-     * @return array<string, string>
+     * @deprecated Used only by the legacy CarePlanCreate and CarePlanUpdate; the new components validate with
+     *  rulesForCreate() together with signingRules().
+     *  TODO: remove together with the legacy care plan components.
      */
-    protected function storageMessages(): array
+    public function rulesForSigning(): array
     {
-        return [
-            'authorUuid.required' => __('care-plan.referral_api_no_active_employee'),
-            'addresses.required' => __('care-plan.category_diagnosis_unavailable'),
-            'addresses.min' => __('care-plan.category_diagnosis_unavailable'),
-        ];
+        return array_merge($this->rules(), $this->signingRules());
     }
 
     /**
-     * Whether the end of the period is earlier than its start, comparing the dates together with the times.
-     * A missing start time means the start of the day, a missing end time the end of the day.
+     * Categories the care plan may have for the conditions it addresses, by the official allowlists
+     * of the care plan configuration: https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19626885125
      *
-     * @return bool
+     * @return list<string>
      */
-    protected function periodEndsBeforeStart(): bool
+    public function categoryCodes(): array
+    {
+        $allowlists = json_decode(file_get_contents(resource_path('care-plan-category-conditions.json')), true, 512, JSON_THROW_ON_ERROR);
+
+        return collect($this->addresses)
+            ->flatMap(static fn (array $address): array => $address['coding'] ?? [])
+            ->flatMap(static fn (array $coding): array => array_keys(array_filter(
+                $allowlists[$coding['system'] ?? ''] ?? [],
+                static fn (array $codes): bool => in_array($coding['code'] ?? null, $codes, true)
+            )))
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Ensure the period does not end before it starts, comparing the dates together with the times,
+     * since the end may be earlier than the start on the same day. A missing start time means the start of the day,
+     * a missing end time the end of the day.
+     *
+     * @param  string  $attribute
+     * @param  mixed  $value
+     * @param  Closure  $fail
+     * @return void
+     */
+    protected function validatePeriodEnd(string $attribute, mixed $value, Closure $fail): void
     {
         $moment = static fn (string $date, string $time): ?CarbonImmutable => rescue(
             static fn (): CarbonImmutable => CarbonImmutable::createFromFormat(
@@ -227,31 +192,49 @@ class CarePlanForm extends BaseForm
             false
         );
         $start = $moment($this->periodStart, $this->periodStartTime ?: '00:00:00');
-        $end = $this->periodEnd === '' ? null : $moment($this->periodEnd, $this->periodEndTime ?: '23:59:59');
+        $end = $moment((string) $value, $this->periodEndTime ?: '23:59:59');
 
-        return $start !== null && $end !== null && $end->lessThan($start);
+        if ($start !== null && $end !== null && $end->lessThan($start)) {
+            $fail(__('care-plan.period_end_before_start'));
+        }
     }
 
     /**
-     * Attached medical records as "type:uuid" keys, the same keys their labels are stored under.
+     * Ensure only the medical records offered for the encounter are attached: each of them has a label,
+     * stored under the same "type:uuid" key.
      *
-     * @return list<string>
+     * @param  string  $attribute
+     * @param  mixed  $value
+     * @param  Closure  $fail
+     * @return void
      */
-    protected function medicalRecordKeys(): array
+    protected function validateMedicalRecords(string $attribute, mixed $value, Closure $fail): void
     {
-        return collect($this->medicalRecords)->map(static function (array $record): string {
+        $keys = collect($this->medicalRecords)->map(static function (array $record): string {
             $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code', '');
             $uuid = $record['uuid'] ?? data_get($record, 'identifier.value', '');
 
             return is_string($type) && is_string($uuid) ? $type.':'.$uuid : '';
-        })->unique()->values()->all();
+        });
+
+        if ($keys->diff(array_keys($this->medicalRecordLabels))->isNotEmpty()) {
+            $fail(__('validation.exists', ['attribute' => __('care-plan.medical_record')]));
+        }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components; the Model DTO maps the period of a new care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function periodStartIsoDate(): string
     {
         return CarbonImmutable::createFromFormat('!'.config('app.date_format'), $this->periodStart)->format('Y-m-d');
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components; the Model DTO maps the period of a new care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function periodEndIsoDate(): ?string
     {
         return $this->periodEnd !== ''
@@ -288,15 +271,23 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Custom validation messages.
+     * Custom validation messages. The fields the component fills cannot be fixed by the user,
+     * so their messages tell what is missing for the care plan.
      */
     public function messages(): array
     {
         return [
             'periodEnd.after_or_equal' => __('care-plan.period_end_before_start'),
+            'authorUuid.required' => __('care-plan.referral_api_no_active_employee'),
+            'addresses.required' => __('care-plan.category_diagnosis_unavailable'),
+            'addresses.min' => __('care-plan.category_diagnosis_unavailable'),
         ];
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components; the Ehealth DTO maps the payload of a new care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public static function buildCreateContent(array $resource): array
     {
         Validator::make($resource, [
@@ -315,6 +306,10 @@ class CarePlanForm extends BaseForm
         return self::resourcePayload($content);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components; the Ehealth DTO maps the payload of a new care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public static function buildCancelContent(array $snapshot, array $statusReason): array
     {
         Validator::make($snapshot, ['id' => ['required', 'uuid']])->validate();
@@ -324,6 +319,10 @@ class CarePlanForm extends BaseForm
         return $snapshot;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components; the Ehealth DTO maps the payload of a new care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private static function resourcePayload(array $data): array
     {
         $result = [];

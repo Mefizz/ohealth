@@ -7,9 +7,6 @@ namespace App\Repositories;
 use App\Repositories\Repository;
 use App\Dto\CarePlan\Model as CarePlanData;
 use App\Dto\Identifier\Model as IdentifierData;
-use App\Enums\Episode\Status as EpisodeStatus;
-use App\Enums\Person\ProcedureStatus;
-use App\Models\MedicalEvents\Sql\Procedure;
 use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanCompletenessFilter;
 use Illuminate\Validation\ValidationException;
@@ -67,6 +64,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
     private const array FHIR_RELATIONS = ['subjectReference.type.coding', 'statusReasonConcept.coding', 'categoryConcept.coding', 'termsOfServiceConcept.coding', 'authorReference.type.coding', 'basedOn.type.coding', 'partOf.type.coding', 'encounterIdentifier.type.coding', 'careManager.type.coding', 'managingOrganization.type.coding', 'effectivePeriod', 'supportingInfoReferences.type.coding', 'contributors.type.coding'];
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function uiRelations(): array
     {
         return [...self::FHIR_RELATIONS, 'person.names', 'author.party', 'encounter.episode', 'encounter.diagnoses.condition.type.coding', 'approvals.grantedTo.type.coding', ...array_map(static fn (string $relation): string => 'activities.'.$relation, CarePlanActivityRepository::FHIR_RELATIONS), 'activities.author.party'];
@@ -113,76 +114,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /**
-     * Episodes the user may attach to a care plan of the encounter, as options of the episode picker:
-     * the active episodes of the patient and the episode of the encounter, including the records of merged patients.
-     *
-     * @param  Person  $person
-     * @param  Encounter  $encounter
-     * @param  User  $user
-     * @return list<array{uuid: string, name: string, date: string}>
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
      */
-    public function attachableEpisodes(Person $person, Encounter $encounter, User $user): array
-    {
-        return $person->filterRecordsWithMerged(Episode::query())
-            ->where(fn (Builder $query) => $query->whereStatus(EpisodeStatus::ACTIVE)->orWhere('uuid', $encounter->episode?->value))
-            ->with('period')
-            ->get()
-            ->filter(fn (Episode $episode): bool => $user->can('view', [$episode, $person]))
-            ->map(fn (Episode $episode): array => [
-                'uuid' => $episode->uuid,
-                'name' => $episode->name,
-                'date' => $episode->period?->start ? Carbon::parse($episode->period->start)->format('d.m.Y') : '',
-            ])
-            ->values()->all();
-    }
-
-    /**
-     * Labels of the medical records the user may attach to a care plan of the encounter:
-     * the completed procedures and final diagnostic reports of the encounter, keyed by "type:uuid".
-     *
-     * @param  Person  $person
-     * @param  Encounter  $encounter
-     * @param  User  $user
-     * @return array<string, string>
-     */
-    public function attachableMedicalRecordLabels(Person $person, Encounter $encounter, User $user): array
-    {
-        $procedures = $person->filterRecordsWithMerged(Procedure::forEncounter($encounter->uuid))
-            ->whereStatus(ProcedureStatus::COMPLETED)
-            ->with('code')->get()->toBase();
-        $reports = $person->filterRecordsWithMerged(DiagnosticReport::forEncounter($encounter->uuid))
-            ->final()
-            ->with('code')->get()->toBase();
-
-        return $procedures->concat($reports)
-            ->filter(fn (Procedure|DiagnosticReport $record): bool => $user->can('view', [$record, $person]))
-            ->mapWithKeys(function (Procedure|DiagnosticReport $record): array {
-                $type = $record instanceof Procedure ? 'procedure' : 'diagnostic_report';
-                $label = $record->code?->displayValue ?: ($record->code?->value ?: $record->uuid);
-
-                return [$type.':'.$record->uuid => __('care-plan.emz_type.'.$type).' — '.$label];
-            })->all();
-    }
-
-    /**
-     * Diagnoses of the encounter for display: the asserted date and the name of each stored condition.
-     *
-     * @param  Encounter  $encounter
-     * @param  int  $personId
-     * @return list<array{date: string, name: string}>
-     */
-    public function encounterDiagnoses(Encounter $encounter, int $personId): array
-    {
-        return $encounter->diagnoses->map(function ($diagnosis) use ($personId): array {
-            $condition = $diagnosis->condition?->value ? $this->findCondition($diagnosis->condition->value, $personId) : null;
-
-            return [
-                'date' => $condition?->asserted_date ? Carbon::parse($condition->asserted_date)->format('d.m.Y') : '-',
-                'name' => ($condition?->code?->text ?: null) ?? ($condition?->code?->coding?->first()?->code ?: null) ?? '-',
-            ];
-        })->values()->all();
-    }
-
     public function formContext(array $form, ?int $localId = null): array
     {
         unset($form['keyContainer'], $form['key_container'], $form['password'], $form['knedp']);
@@ -227,6 +161,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return ['data' => $data, 'context' => ['resource' => $resource, 'timezone' => config('app.timezone'), 'dateFormat' => config('app.date_format')]];
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function saveForm(array $form, int $personId, int $legalEntityId, ?int $localId = null): CarePlan
     {
         return $this->storageTransaction(function () use ($form, $personId, $legalEntityId, $localId): CarePlan {
@@ -244,7 +182,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
-    /** Compatibility projection for the existing UI; the historical columns are not written. */
+    /**
+     * Compatibility projection for the existing UI; the historical columns are not written.
+     *
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function present(CarePlan $plan, bool $forListing = false): CarePlan
     {
         if ($plan->detailsSyncedAt === null) {
@@ -268,7 +211,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $plan;
     }
 
-    /** Display data only: keep the canonical supporting references unchanged. */
+    /**
+     * Display data only: keep the canonical supporting references unchanged.
+     *
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function resolveEpisodeLabels(array $references, int $personId): array
     {
         $episodes = Episode::wherePersonId($personId)
@@ -284,6 +232,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }, $references);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function addressConditions(CarePlan $plan): Collection
     {
         $uuids = collect($plan->addresses ?? [])->map(static function (array $address): ?string {
@@ -296,6 +248,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->whereIn('uuid', $uuids)->with('code.coding')->get()->keyBy('uuid');
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function resolvePatientContext(?int $personId, ?string $patientUuid): array
     {
         $query = Person::query();
@@ -307,7 +263,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return ['id' => $person->id, 'uuid' => $person->uuid];
     }
 
-    /** Save list entries without treating a summary as a complete clinical resource. */
+    /**
+     * Save list entries without treating a summary as a complete clinical resource.
+     *
+     * @deprecated Used only by the legacy care plan components. Synchronization of the care plans with eHealth does not belong to the storage of a care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function storeSummaries(array $summaries, int $personId, int $legalEntityId): void
     {
         foreach ($summaries as $summary) {
@@ -331,6 +292,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Synchronization of the care plans with eHealth does not belong to the storage of a care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function storeAggregate(array $resource, array $activities, int $personId, int $legalEntityId): CarePlan
     {
         return $this->storageTransaction(function () use ($resource, $activities, $personId, $legalEntityId): CarePlan {
@@ -346,7 +311,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
-    /** Registered legacy resources require a full remote sync, not a guess from lossy columns. */
+    /**
+     * Registered legacy resources require a full remote sync, not a guess from lossy columns.
+     *
+     * @deprecated Used only by the legacy care plan components. Synchronization of the care plans with eHealth does not belong to the storage of a care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function backfillResources(int $legalEntityId, bool $write = false): array
     {
         $report = ['plans' => 0, 'activities' => 0, 'converted' => 0, 'needsRemoteSync' => [], 'errors' => []];
@@ -408,6 +378,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $report;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function legacyDraftResource(CarePlan $plan): array
     {
         $plan->loadMissing(['author', 'encounter', 'effectivePeriod', 'categoryConcept.coding', 'basedOn.type.coding', 'partOf.type.coding', 'encounterIdentifier.type.coding', 'supportingInfoReferences.type.coding']);
@@ -439,6 +413,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return Fhir::carePlan()->toFhir($data, ['timezone' => config('app.timezone')]);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertFhirStorageReady(bool $beforeSubmission = false): void
     {
         $this->assertStorageSchema([
@@ -452,7 +430,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ], $beforeSubmission ? 'clinical-storage.submission_update_required' : 'clinical-storage.update_required');
     }
 
-    /** Store a complete, normalized resource. This method performs no remote requests. */
+    /**
+     * Store a complete, normalized resource. This method performs no remote requests.
+     *
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function storeResource(array $resource, int $personId, int $legalEntityId, ?int $localId = null): CarePlan
     {
         if (!isset($resource['id'], $resource['title'], $resource['status'], $resource['period']['start'])) {
@@ -501,6 +484,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function getResource(int|CarePlan $id): array
     {
         $plan = $id instanceof CarePlan ? $id->loadMissing(self::FHIR_RELATIONS) : CarePlan::with(self::FHIR_RELATIONS)->findOrFail($id);
@@ -533,6 +520,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return array_filter($resource, static fn (mixed $value): bool => $value !== null);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function getByLegalEntity(int $legalEntityId): Collection
     {
         return CarePlan::whereLegalEntityId($legalEntityId)
@@ -541,6 +532,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function getByPersonId(int $personId, array $filters = [], ?int $legalEntityId = null): Collection
     {
         $query = CarePlan::wherePersonId($personId)
@@ -573,6 +568,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $this->orderForDisplay($query)->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findById(int $id): ?CarePlan
     {
         $plan = CarePlan::with($this->uiRelations())->find($id);
@@ -580,6 +579,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $plan ? $this->present($plan) : null;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function submissionForDisplay(int $id): array
     {
         $record = new CarePlan();
@@ -594,7 +597,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ];
     }
 
-    /** Persist display values in Livewire without rehydrating Eloquent records on each poll. */
+    /**
+     * Persist display values in Livewire without rehydrating Eloquent records on each poll.
+     *
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function patientListing(int $personId, array $filters, int $legalEntityId): array
     {
         return $this->getByPersonId($personId, $filters, $legalEntityId)->map(fn (CarePlan $plan): array => [
@@ -616,6 +624,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ])->all();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findByUuid(string $uuid, ?int $legalEntityId = null, ?int $personId = null): ?CarePlan
     {
         $query = CarePlan::with($this->uiRelations())->whereUuid($uuid);
@@ -630,6 +642,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $plan ? $this->present($plan) : null;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function create(array $data): CarePlan
     {
         $input = Arr::toCamelCase($data);
@@ -637,6 +653,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $this->saveForm($input, (int) $input['personId'], (int) $input['legalEntityId']);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function update(CarePlan $carePlan, array $data): bool
     {
         $this->saveForm($data, $carePlan->personId, $carePlan->legalEntityId, $carePlan->id);
@@ -644,6 +664,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return true;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function updateById(int $id, array $data): bool
     {
         $carePlan = CarePlan::find($id);
@@ -654,6 +678,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $this->update($carePlan, $data);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function resolveEHealthPeriodBounds(CarePlan $carePlan): array
     {
         $period = $this->getResource($carePlan->id)['period'] ?? [];
@@ -661,6 +689,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return ['start' => isset($period['start']) ? CarbonImmutable::parse($period['start'], 'UTC') : null, 'end' => isset($period['end']) ? CarbonImmutable::parse($period['end'], 'UTC') : null];
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function availableGrounds(int $personId): array
     {
         // Fetch patient conditions for outcomeReference selection
@@ -710,6 +742,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return compact('conditions', 'reports', 'observations');
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function deleteDraft(int $id): bool
     {
         return $this->storageTransaction(function () use ($id): bool {
@@ -732,6 +768,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findEncounter(int|string $key, ?int $personId = null): ?Encounter
     {
         $query = Encounter::with(['period', 'episode', 'diagnoses.condition']);
@@ -755,6 +795,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $encounter;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function encounterTermsOfService(string $uuid, int $personId): string
     {
         $encounter = $this->findEncounter($uuid, $personId);
@@ -766,6 +810,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $encounter->class?->code === 'INPATIENT' ? 'INPATIENT' : 'OUTPATIENT';
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function hasRehabilitationObservation(CarePlan $plan, array $references): bool
     {
         $episodeUuid = $this->episodeUuid($plan);
@@ -797,27 +845,47 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->exists();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findPatient(int $id): ?Person
     {
         return Person::with(['names', 'declarations' => fn ($query) => $query->active()->latest()->take(1)])->find($id);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function nextDisplayNumber(): string
     {
         return (string) ((CarePlan::max('id') ?? 0) + 1);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findEpisode(string $uuid): ?Episode
     {
         return Episode::with('period')->whereUuid($uuid)->first();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function activeEpisodes(Person $person): array
     {
         return Episode::forPatient($person)->whereStatus('active')->with('period')->get()
             ->map(fn ($episode): array => ['uuid' => $episode->uuid, 'name' => $episode->name, 'date' => $episode->period?->start ? Carbon::parse($episode->period->start)->format('d.m.Y') : ''])->all();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function findCondition(string $uuid, ?int $personId = null): ?Condition
     {
         $query = Condition::with('code.coding')->whereUuid($uuid);
@@ -838,6 +906,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $condition;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function encounterChoices(int $personId): array
     {
         $person = Person::find($personId);
@@ -884,6 +956,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         })->all();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function mergedEncounterIsEligible(Encounter $encounter, Person $person): bool
     {
         return legalEntity()?->uuid !== null
@@ -895,6 +971,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 ->exists();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function doctors(int $legalEntityId): array
     {
         return Employee::whereLegalEntityId($legalEntityId)->whereIn('employee_type', [Role::DOCTOR, Role::SPECIALIST])->whereStatus(Status::APPROVED)->whereIsActive(true)->with('party')->get()
@@ -906,6 +986,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
      * https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19626885125
      *
      * @return list<string>
+     *
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
      */
     public function categoryCodesForEncounter(string $uuid, int $personId): array
     {
@@ -925,6 +1008,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return array_values(array_unique($categories));
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertCategoryForEncounter(string $category, string $encounterUuid, int $personId): void
     {
         $allowedCategories = $this->categoryCodesForEncounter($encounterUuid, $personId);
@@ -936,6 +1023,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertDraftSubmissionAllowed(CarePlan $plan): void
     {
         $current = CarePlan::whereKey($plan->id)->firstOrFail();
@@ -947,6 +1038,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertDraftSigningReady(CarePlan $plan): void
     {
         $this->assertDraftSubmissionAllowed($plan);
@@ -958,6 +1053,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         );
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function encounterData(string $uuid, int $personId, ?string $conditionUuid = null): array
     {
         $encounter = $this->findEncounter($uuid, $personId);
@@ -980,11 +1079,19 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $data;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function loadEncounter(Encounter $encounter): void
     {
         $encounter->loadMissing(['period', 'episode', 'diagnoses.condition']);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function searchPatients(string $firstName, string $lastName, string $birthDate): array
     {
         $firstName = trim($firstName);
@@ -1020,6 +1127,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
      * whose healthcare_service.providing_condition matches care_plan.terms_of_service.
      *
      * @see https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19686719489/AR+Create+Care+Plan
+     *
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
      */
     public function authorHasActiveRoleForTermsOfService(Employee $author, string $termsOfService): bool
     {
@@ -1036,6 +1146,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->exists();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Synchronization of the care plans with eHealth does not belong to the storage of a care plan.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function patientsForSync(int $legalEntityId, User $user): Collection
     {
         $query = Declaration::active()->filterByLegalEntityId($legalEntityId);
@@ -1048,6 +1162,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return Person::whereIn('id', $ids)->get();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function listing(int $legalEntityId, array $filters): Collection
     {
         $query = CarePlan::whereLegalEntityId($legalEntityId)->with($this->uiRelations());
@@ -1073,6 +1191,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $this->orderForDisplay($query)->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function filterStatus(Builder $query, string $status): void
     {
         if ($status === CarePlanStatusFilter::CURRENT->value) {
@@ -1087,11 +1209,19 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function approvalQuery(int $personId, int $legalEntityId): Builder
     {
         return CarePlan::wherePersonId($personId)->whereLegalEntityId($legalEntityId)->whereNotNull('uuid');
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function incompleteApprovalUuids(int $personId, int $legalEntityId): array
     {
         $query = $this->approvalQuery($personId, $legalEntityId);
@@ -1100,6 +1230,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $query->pluck('uuid')->unique()->values()->all();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function filterCompleteness(Builder $query, string $completeness): void
     {
         if ($completeness === CarePlanCompletenessFilter::COMPLETE->value) {
@@ -1114,6 +1248,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     private function orderForDisplay(Builder $query): Builder
     {
         return $query->orderByRaw("CASE
@@ -1129,6 +1267,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ->orderByDesc('care_plans.created_at')->orderByDesc('care_plans.id');
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function episodeUuid(CarePlan $plan): ?string
     {
         $plan->loadMissing('encounter.episode');
@@ -1136,6 +1278,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $plan->encounter?->episode?->value;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function hasGrantedApproval(CarePlan $plan, ?string $employeeUuid): bool
     {
         if (!$employeeUuid) {
@@ -1150,6 +1296,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             && ApprovalStatus::resolve($approval->status)?->isGranted() === true);
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function displayedDetails(CarePlan $plan, array $dictionaries): array
     {
         $resource = $this->getResource($plan);
@@ -1211,17 +1361,29 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ];
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function removeApproval(CarePlan $plan, string $uuid): void
     {
         $plan->approvals()->whereUuid($uuid)->delete();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function approvalEmployees(int $legalEntityId): array
     {
         return Employee::whereLegalEntityId($legalEntityId)->whereStatus('APPROVED')->whereIsActive(true)->whereIn('employee_type', [Role::DOCTOR->value, Role::SPECIALIST->value])->with('party')->get()
             ->map(fn ($employee): array => ['uuid' => $employee->uuid, 'label' => trim($employee->fullName).' ('.$employee->positionLabel().')'])->all();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertApprovalCreationReady(CarePlan $plan): void
     {
         $plan = CarePlan::whereKey($plan->id)->firstOrFail();
@@ -1233,6 +1395,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Validation belongs to CarePlanForm and access checks to the policies.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function assertApprovalRecipient(string $employeeUuid, int $legalEntityId): void
     {
         if (!Employee::whereUuid($employeeUuid)->whereLegalEntityId($legalEntityId)->whereStatus('APPROVED')->whereIsActive(true)->exists()) {
@@ -1245,6 +1411,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $record->ehealthLinks()->where('status', JobStatus::PENDING->value)->exists();
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function setInpatientApprovalProgress(EhealthLink $submission, string $status, ?int $linkId = null): void
     {
         $this->storageTransaction(function () use ($submission, $status, $linkId): void {
@@ -1255,6 +1425,10 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function inpatientApprovalProgress(CarePlan $plan): array
     {
         $submission = $this->latestSubmissionLink($plan);
@@ -1276,12 +1450,21 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $progress;
     }
 
+    /**
+     * @deprecated Used only by the legacy care plan components. Data selection belongs to model scopes and relations, and preparing the form to the component.
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function latestSubmissionLink(CarePlan $plan): ?EhealthLink
     {
         return $plan->ehealthLinks()->with('job')->latest('id')->first();
     }
 
-    /** Persist the queue receipt and its batch together, so the page never waits for an untracked job. */
+    /**
+     * Persist the queue receipt and its batch together, so the page never waits for an untracked job.
+     *
+     * @deprecated Used only by the legacy care plan components. Storage of the legacy components; a care plan is stored with save().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function queueInpatientApproval(EhealthLink $submission, LegalEntity $legalEntity, User $user, string $bearerToken, ?string $employeeUuid = null): void
     {
         $this->storageTransaction(function () use ($submission, $legalEntity, $user, $bearerToken, $employeeUuid): void {
@@ -1319,7 +1502,12 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
-    /** Apply only a confirmed response; the request is never evidence that eHealth accepted it. */
+    /**
+     * Apply only a confirmed response; the request is never evidence that eHealth accepted it.
+     *
+     * @deprecated Used only by the legacy care plan components. Transformations belong to the DTOs mapped with objectMapper().
+     *  TODO: remove together with the legacy care plan components.
+     */
     public function applySubmissionResult(EhealthLink $link, array $jobData): void
     {
         $record = $link->linkable;

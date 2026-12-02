@@ -6,7 +6,7 @@ namespace App\Classes\eHealth\Api;
 
 use App\Core\Arr;
 
-use App\Classes\eHealth\Api\Patient\PatientApiBase;
+use App\Classes\eHealth\EHealthRequest as Request;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\MedicalEventsErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
-class CarePlan extends PatientApiBase
+class CarePlan extends Request
 {
     protected const string URL = '/api/care_plans';
 
@@ -166,7 +166,7 @@ class CarePlan extends PatientApiBase
      * Validate the response to a request that changes a care plan: create, cancel or complete.
      * eHealth decides how to process such a request, and the response is validated by the way it has chosen:
      * - 201: the request is processed at once and the care plan is returned, so it is validated as its details;
-     * - 202, the default: a job is created to process the request, so it is validated as a submitted job.
+     * - 202, the default: a job is created to process the request, so it is validated as the response of a job.
      *
      * @param  EHealthResponse  $response
      * @return array
@@ -174,7 +174,7 @@ class CarePlan extends PatientApiBase
      */
     protected function validateSubmission(EHealthResponse $response): array
     {
-        return $response->status() === 201 ? $this->validateDetails($response) : $this->validateSubmittedJob($response);
+        return $response->status() === 201 ? $this->validateDetails($response) : Job::validateSubmissionResponse($response);
     }
 
     protected function validateMany(EHealthResponse $response): array

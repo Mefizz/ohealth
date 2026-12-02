@@ -26,14 +26,4 @@ enum ResourceType: string
      * Episode of care, attached to a care plan as supporting info.
      */
     case EPISODE_OF_CARE = 'episode_of_care';
-
-    /**
-     * Procedure, attached to a care plan as a supporting medical record.
-     */
-    case PROCEDURE = 'procedure';
-
-    /**
-     * Diagnostic report, attached to a care plan as a supporting medical record.
-     */
-    case DIAGNOSTIC_REPORT = 'diagnostic_report';
 }

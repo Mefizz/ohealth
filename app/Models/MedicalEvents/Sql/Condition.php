@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 class Condition extends Model
 {
@@ -336,16 +337,26 @@ class Condition extends Model
     }
 
     /**
-     * Filter the conditions the diagnoses of the encounter refer to.
+     * Filter the conditions the diagnoses of the encounter refer to, with the code shown for each of them.
+     * A diagnosis references its condition by an identifier, whose value is the UUID of the condition.
+     * The value is a string, while the UUID of the condition is not, so the UUID is compared as text.
      *
      * @param  Builder  $query
-     * @param  Encounter  $encounter  Encounter with its diagnoses loaded
+     * @param  int  $encounterId
      * @return Builder
      */
     #[Scope]
-    protected function diagnosedInEncounter(Builder $query, Encounter $encounter): Builder
+    protected function diagnosedInEncounter(Builder $query, int $encounterId): Builder
     {
-        return $query->whereIn('uuid', $encounter->diagnoses->pluck('condition.value')->filter()->values()->all());
+        $identifierIds = EncounterDiagnose::query()
+            ->select('condition_id')
+            ->where('encounter_id', $encounterId);
+
+        $conditionUuids = Identifier::query()
+            ->select('value')
+            ->whereIn('id', $identifierIds);
+
+        return $query->whereIn(DB::raw($query->qualifyColumn('uuid').'::text'), $conditionUuids)->with('code.coding');
     }
 
     /**

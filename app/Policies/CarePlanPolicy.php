@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace App\Policies;
 
 use App\Enums\CarePlanStatus;
+use App\Enums\Person\EncounterStatus;
 use App\Models\CarePlan;
+use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\Person\Person;
 use App\Models\User;
 use Illuminate\Auth\Access\Response;
 
@@ -75,14 +79,30 @@ class CarePlanPolicy
 
     /**
      * Determine whether the user can create care plan.
+     * A care plan based on an encounter needs the finished encounter of the patient in the current legal entity,
+     * which the user may view.
+     *
+     * @param  User  $user
+     * @param  Encounter|null  $encounter  Encounter the care plan is based on
+     * @param  Person|null  $patient
+     * @param  LegalEntity|null  $legalEntity  Legal entity of the route
+     * @return Response
      */
-    public function create(User $user): Response
+    public function create(User $user, ?Encounter $encounter = null, ?Person $patient = null, ?LegalEntity $legalEntity = null): Response
     {
         if ($user->cannot('care_plan:write')) {
             return Response::deny(__('care-plan.no_permission_create'));
         }
 
-        return Response::allow();
+        if ($encounter === null) {
+            return Response::allow();
+        }
+
+        if ($legalEntity?->id !== legalEntity()->id || $encounter->status !== EncounterStatus::FINISHED) {
+            return Response::denyWithStatus(404);
+        }
+
+        return $user->can('view', [$encounter, $patient]) ? Response::allow() : Response::denyWithStatus(404);
     }
 
     /**

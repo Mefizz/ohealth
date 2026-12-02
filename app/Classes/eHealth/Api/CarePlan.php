@@ -6,7 +6,7 @@ namespace App\Classes\eHealth\Api;
 
 use App\Core\Arr;
 
-use App\Classes\eHealth\EHealthRequest as Request;
+use App\Classes\eHealth\Api\Patient\PatientApiBase;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\MedicalEventsErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
@@ -18,15 +18,12 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
-class CarePlan extends Request
+class CarePlan extends PatientApiBase
 {
     protected const string URL = '/api/care_plans';
 
     /**
-     * Create a new Care Plan in eHealth.
-     * eHealth decides how to process the request, and the response is validated by the way it has chosen:
-     * - 201: the care plan is created at once and returned, so it is validated as the details of a care plan;
-     * - 202, the default: a job is created to process the request, so it is validated as a submitted job.
+     * Create a new Care Plan in eHealth. The response is validated by validateSubmission().
      *
      * @param  string  $patientId
      * @param  array  $payload
@@ -35,9 +32,7 @@ class CarePlan extends Request
      */
     public function create(string $patientId, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(fn (EHealthResponse $response): array => $response->status() === 201
-            ? $this->validateDetails($response)
-            : Job::validateSubmissionResponse($response));
+        $this->setValidator($this->validateSubmission(...));
 
         return $this->post("/api/patients/{$patientId}/care_plans", $payload);
     }
@@ -74,7 +69,7 @@ class CarePlan extends Request
 
     /**
      * Cancel a Care Plan.
-     * Note: This requires a Digital Signature (DS).
+     * Note: This requires a Digital Signature (DS). The response is validated by validateSubmission().
      * The payload must contain 'signed_content' which is the Care Plan object (without activities) + status_reason, signed by KEП.
      *
      * @param  string  $personId
@@ -85,14 +80,14 @@ class CarePlan extends Request
      */
     public function cancel(string $personId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(Job::validateSubmissionResponse(...));
+        $this->setValidator($this->validateSubmission(...));
 
         return $this->patch("/api/patients/$personId/care_plans/$id/actions/cancel", $payload);
     }
 
     /**
      * Complete a Care Plan.
-     * Note: This does NOT require a Digital Signature (DS).
+     * Note: This does NOT require a Digital Signature (DS). The response is validated by validateSubmission().
      * The payload just needs to contain 'status_reason'.
      *
      * @param  string  $personId
@@ -103,7 +98,7 @@ class CarePlan extends Request
      */
     public function complete(string $personId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(Job::validateSubmissionResponse(...));
+        $this->setValidator($this->validateSubmission(...));
 
         return $this->patch("/api/patients/$personId/care_plans/$id/actions/complete", $payload);
     }
@@ -165,6 +160,21 @@ class CarePlan extends Request
 
         // Signed snapshots retain the API's keys; both forms pass the same validator.
         return $preserveApiKeys ? $native : $data;
+    }
+
+    /**
+     * Validate the response to a request that changes a care plan: create, cancel or complete.
+     * eHealth decides how to process such a request, and the response is validated by the way it has chosen:
+     * - 201: the request is processed at once and the care plan is returned, so it is validated as its details;
+     * - 202, the default: a job is created to process the request, so it is validated as a submitted job.
+     *
+     * @param  EHealthResponse  $response
+     * @return array
+     * @throws ValidationException
+     */
+    protected function validateSubmission(EHealthResponse $response): array
+    {
+        return $response->status() === 201 ? $this->validateDetails($response) : $this->validateSubmittedJob($response);
     }
 
     protected function validateMany(EHealthResponse $response): array

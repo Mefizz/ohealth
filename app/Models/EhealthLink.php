@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\JobStatus;
 use Illuminate\Database\Eloquent\Model;
 use Eloquence\Behaviours\HasCamelCasing;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -42,5 +43,18 @@ class EhealthLink extends Model
     public function processingData(): HasMany
     {
         return $this->hasMany(EhealthRequestProcessing::class, 'ehealth_link_id');
+    }
+
+    /**
+     * Set the status of the link together with the job it follows,
+     * e.g. to release a submission eHealth has not accepted, so the record can be signed again.
+     *
+     * @param  JobStatus  $status
+     * @return void
+     */
+    public function setStatus(JobStatus $status): void
+    {
+        $this->job()->update(['status' => $status->value]);
+        $this->update(['status' => $status->value]);
     }
 }

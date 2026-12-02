@@ -102,12 +102,14 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 'effectivePeriod'
             );
 
-            $this->syncPivot($carePlan, 'supportingInfoReferences', $data->supportingInfoReferences->map(
-                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id
-            )->all());
-            $this->syncPivot($carePlan, 'contributors', $data->contributors->map(
-                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id
-            )->all());
+            $this->syncPivot($carePlan, 'supportingInfoReferences', array_map(
+                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id,
+                $data->supportingInfoReferences
+            ));
+            $this->syncPivot($carePlan, 'contributors', array_map(
+                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id,
+                $data->contributors
+            ));
 
             return $carePlan;
         });

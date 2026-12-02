@@ -111,15 +111,15 @@ class Ehealth
      *
      * @var list<array{identifier: IdentifierEhealth}>
      */
-    #[Map(source: 'coAuthors', transform: [self::class, 'contributor'])]
+    #[Map(source: 'coAuthors', transform: new Reference(ResourceType::EMPLOYEE))]
     public array $contributor = [];
 
     /**
-     * References to the attached episodes and medical records.
+     * References to the attached episodes.
      *
      * @var list<array{identifier: IdentifierEhealth}>
      */
-    #[Map(source: 'episodes', transform: [self::class, 'supportingInfo'])]
+    #[Map(source: 'episodes', transform: new Reference(ResourceType::EPISODE_OF_CARE))]
     public array $supportingInfo = [];
 
     /**
@@ -166,51 +166,5 @@ class Ehealth
         $end = Model::periodEnd($form->periodEnd, $form);
 
         return $end === null ? $start : $start + ['end' => $end];
-    }
-
-    /**
-     * Co-author UUIDs from the form as references to employees, skipping the empty and repeated ones.
-     * The form is passed along with the mapped value, since a transform receives the source too.
-     *
-     * @param  list<string>  $coAuthors  UUIDs of the co-author employees
-     * @param  CarePlanForm  $form
-     * @return list<array{identifier: IdentifierEhealth}>
-     */
-    public static function contributor(array $coAuthors, CarePlanForm $form): array
-    {
-        $reference = new Reference(ResourceType::EMPLOYEE);
-
-        return array_map(
-            static fn (string $uuid): array => $reference($uuid, $form, null),
-            array_values(array_unique(array_filter($coAuthors)))
-        );
-    }
-
-    /**
-     * Attached episodes and medical records from the form as references to them.
-     * The medical records are read from the form, and each of them names its own resource type.
-     *
-     * @param  list<array{uuid: string, name: string, date: string}>  $episodes
-     * @param  CarePlanForm  $form
-     * @return list<array{identifier: IdentifierEhealth}>
-     */
-    public static function supportingInfo(array $episodes, CarePlanForm $form): array
-    {
-        $episodeReferences = array_map(
-            static fn (array $episode): array => (new Reference(ResourceType::EPISODE_OF_CARE))($episode['uuid'], $form, null),
-            array_values($episodes)
-        );
-
-        $recordReferences = collect($form->medicalRecords)
-            ->mapWithKeys(static function (array $record) use ($form): array {
-                $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code');
-                $uuid = $record['uuid'] ?? data_get($record, 'identifier.value');
-
-                return ["$type:$uuid" => (new Reference(ResourceType::from($type)))($uuid, $form, null)];
-            })
-            ->values()
-            ->all();
-
-        return [...$episodeReferences, ...$recordReferences];
     }
 }

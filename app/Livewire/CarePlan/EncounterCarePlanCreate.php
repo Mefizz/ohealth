@@ -8,8 +8,7 @@ use App\Classes\eHealth\EHealth;
 use App\Dto\CarePlan\Ehealth as CarePlanEhealth;
 use App\Dto\CarePlan\Model as CarePlanData;
 use App\Enums\CarePlanStatus;
-use App\Enums\Person\ProcedureStatus;
-use App\Enums\User\Role;
+use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -20,10 +19,8 @@ use App\Models\CarePlan;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Condition;
-use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
-use App\Models\MedicalEvents\Sql\Procedure;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
@@ -41,7 +38,7 @@ use Throwable;
 
 /**
  * Creates a care plan based on a finished encounter of the patient.
- * The route checks access with EncounterPolicy::createCarePlan(), CarePlanForm validates the fields,
+ * The route checks access with CarePlanPolicy::create(), CarePlanForm validates the fields,
  * the DTOs map the form and the repository stores the care plan.
  */
 class EncounterCarePlanCreate extends Component
@@ -163,7 +160,7 @@ class EncounterCarePlanCreate extends Component
     public function mount(LegalEntity $legalEntity, Person $person, Encounter $encounter): void
     {
         $user = Auth::user();
-        $encounter->loadMissing(['period', 'episode', 'class', 'diagnoses.condition']);
+        $encounter->loadMissing(['period', 'episode', 'class']);
 
         $this->personId = $person->id;
         $this->uuid = $person->uuid;
@@ -198,21 +195,16 @@ class EncounterCarePlanCreate extends Component
         $this->form->authorUuid = (string) $author?->uuid;
         $this->form->author = (string) $author?->party?->fullName;
 
-        $this->doctors = Employee::active()
-            ->whereLegalEntityId($legalEntity->id)
-            ->whereIn('employee_type', [Role::DOCTOR, Role::SPECIALIST])
-            ->with('party')
+        $this->doctors = Employee::carePlanContributors($legalEntity->id)
             ->get()
-            ->filter(static fn (Employee $employee): bool => $employee->party !== null)
             ->map(static fn (Employee $employee): array => [
                 'uuid' => $employee->uuid,
                 'name' => $employee->party->fullName.' ('.($employee->position ?? '').')',
             ])
-            ->values()
             ->all();
 
-        $this->availableEpisodes = $person->filterRecordsWithMerged(Episode::attachableToCarePlan($encounter))
-            ->with('period')
+        // The episode of the encounter is attached by default
+        $this->availableEpisodes = $person->filterRecordsWithMerged(Episode::attachableToCarePlan($encounter->episode?->value))
             ->get()
             ->filter(static fn (Episode $episode): bool => $user->can('view', [$episode, $person]))
             ->map(static fn (Episode $episode): array => [
@@ -227,30 +219,8 @@ class EncounterCarePlanCreate extends Component
             static fn (array $episode): bool => $episode['uuid'] === $encounter->episode?->value
         ));
 
-        // Completed procedures and final diagnostic reports of the encounter may be attached, keyed by "type:uuid"
-        $procedures = $person->filterRecordsWithMerged(Procedure::forEncounter($encounter->uuid))
-            ->whereStatus(ProcedureStatus::COMPLETED)
-            ->with('code')
-            ->get()
-            ->toBase();
-        $reports = $person->filterRecordsWithMerged(DiagnosticReport::forEncounter($encounter->uuid))
-            ->final()
-            ->with('code')
-            ->get()
-            ->toBase();
-        $this->form->medicalRecordLabels = $procedures->concat($reports)
-            ->filter(static fn (Procedure|DiagnosticReport $record): bool => $user->can('view', [$record, $person]))
-            ->mapWithKeys(static function (Procedure|DiagnosticReport $record): array {
-                $type = $record instanceof Procedure ? 'procedure' : 'diagnostic_report';
-                $label = $record->code?->displayValue ?: ($record->code?->value ?: $record->uuid);
-
-                return [$type.':'.$record->uuid => __('care-plan.emz_type.'.$type).' — '.$label];
-            })
-            ->all();
-
         // A condition of a merged patient is shown only when the user may view it
-        $this->diagnoses = $person->filterRecordsWithMerged(Condition::diagnosedInEncounter($encounter))
-            ->with('code.coding')
+        $this->diagnoses = $person->filterRecordsWithMerged(Condition::diagnosedInEncounter($encounter->id))
             ->get()
             ->filter(static fn (Condition $condition): bool => (int) $condition->personId === $person->id
                 || $user->can('view', [$condition, $person]))
@@ -272,7 +242,7 @@ class EncounterCarePlanCreate extends Component
     public function save(): void
     {
         try {
-            $this->form->validate($this->form->rulesForCreate(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid')));
+            $this->form->doValidation(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid'));
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());
@@ -315,10 +285,7 @@ class EncounterCarePlanCreate extends Component
         $this->form->useSigningSecrets($keyContainer, $password);
 
         try {
-            $validated = $this->form->validate([
-                ...$this->form->rulesForCreate(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid')),
-                ...$this->form->signingRules(),
-            ]);
+            $validated = $this->form->doSigningValidation(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid'));
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());
@@ -378,7 +345,8 @@ class EncounterCarePlanCreate extends Component
             ]);
         } catch (EHealthValidationException|EHealthResponseException|EHealthConnectionException $exception) {
             $exception->handle('Error while creating care plan');
-            RemoteEHealthLinksProcessing::markSubmissionFailed($submission);
+            // eHealth has not accepted the request, so the submission is released and the care plan may be signed again
+            $submission->setStatus(JobStatus::FAILED);
             $this->redirectRoute('care-plans.show', [legalEntity(), $carePlan->id], navigate: true);
 
             return;

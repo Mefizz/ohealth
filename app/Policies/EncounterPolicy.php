@@ -10,7 +10,6 @@ use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Models\Declaration;
 use App\Models\Employee\Employee;
-use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
@@ -184,32 +183,23 @@ class EncounterPolicy
             ->exists();
     }
 
-    public function createMedicationRequest(User $user, Encounter $encounter, Person $patient, int|LegalEntity $legalEntity): Response
+    public function createMedicationRequest(User $user, Encounter $encounter, Person $patient, int|\App\Models\LegalEntity $legalEntityId): Response
     {
-        return $this->standaloneDocumentResponse($user, $encounter, $patient, $legalEntity, 'medication_request_request:write');
+        $legalEntityId = $legalEntityId instanceof \App\Models\LegalEntity ? $legalEntityId->id : $legalEntityId;
+
+        return $this->standaloneDocumentResponse($user, $encounter, $patient, $legalEntityId, 'medication_request_request:write');
     }
 
-    public function createServiceRequest(User $user, Encounter $encounter, Person $patient, int|LegalEntity $legalEntity): Response
+    public function createServiceRequest(User $user, Encounter $encounter, Person $patient, int|\App\Models\LegalEntity $legalEntityId): Response
     {
-        return $this->standaloneDocumentResponse($user, $encounter, $patient, $legalEntity, 'service_request:write');
+        $legalEntityId = $legalEntityId instanceof \App\Models\LegalEntity ? $legalEntityId->id : $legalEntityId;
+
+        return $this->standaloneDocumentResponse($user, $encounter, $patient, $legalEntityId, 'service_request:write');
     }
 
-    /**
-     * Determine whether the user can create a document based on the finished encounter of the patient
-     * in the current legal entity. The checks without queries go first, so the encounter access is queried last.
-     *
-     * @param  User  $user
-     * @param  Encounter  $encounter
-     * @param  Person  $patient
-     * @param  int|LegalEntity  $legalEntity  Legal entity of the route, or its ID
-     * @param  string  $permission  Permission to write the document
-     * @return Response
-     */
-    private function standaloneDocumentResponse(User $user, Encounter $encounter, Person $patient, int|LegalEntity $legalEntity, string $permission): Response
+    private function standaloneDocumentResponse(User $user, Encounter $encounter, Person $patient, int $legalEntityId, string $permission): Response
     {
-        $legalEntityId = $legalEntity instanceof LegalEntity ? $legalEntity->id : $legalEntity;
-
-        if ($user->cannot($permission) || $encounter->status !== EncounterStatus::FINISHED || $legalEntityId !== (int) legalEntity()->id) {
+        if ($legalEntityId !== (int) legalEntity()->id || $encounter->status !== EncounterStatus::FINISHED || !$user->can($permission)) {
             return Response::denyWithStatus(404);
         }
 

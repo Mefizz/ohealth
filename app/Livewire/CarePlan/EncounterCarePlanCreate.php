@@ -202,6 +202,7 @@ class EncounterCarePlanCreate extends Component
                 'name' => $employee->party->fullName.' ('.($employee->position ?? '').')',
             ])
             ->all();
+        $this->form->allowedCoAuthors = array_column($this->doctors, 'uuid');
 
         // The episode of the encounter is attached by default
         $this->availableEpisodes = $person->filterRecordsWithMerged(Episode::attachableToCarePlan($encounter->episode?->value))
@@ -214,6 +215,7 @@ class EncounterCarePlanCreate extends Component
             ])
             ->values()
             ->all();
+        $this->form->allowedEpisodes = array_column($this->availableEpisodes, 'uuid');
         $this->form->episodes = array_values(array_filter(
             $this->availableEpisodes,
             static fn (array $episode): bool => $episode['uuid'] === $encounter->episode?->value
@@ -242,7 +244,7 @@ class EncounterCarePlanCreate extends Component
     public function save(): void
     {
         try {
-            $this->form->doValidation(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid'));
+            $this->form->validate();
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());
@@ -285,7 +287,7 @@ class EncounterCarePlanCreate extends Component
         $this->form->useSigningSecrets($keyContainer, $password);
 
         try {
-            $validated = $this->form->doSigningValidation(array_column($this->doctors, 'uuid'), array_column($this->availableEpisodes, 'uuid'));
+            $validated = $this->form->validate($this->form->rulesForSigning());
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());

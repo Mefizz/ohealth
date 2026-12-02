@@ -10,7 +10,6 @@ use App\Rules\MedicalEvents\CarePlanPeriodEnd;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 
 class CarePlanForm extends BaseForm
@@ -78,82 +77,55 @@ class CarePlanForm extends BaseForm
     public array $addresses = [];
 
     /**
-     * Get the default validation rules.
+     * UUIDs of the employees who may be co-authors, filled by the component.
+     *
+     * @var list<string>
+     */
+    #[Locked]
+    public array $allowedCoAuthors = [];
+
+    /**
+     * UUIDs of the episodes which may be attached, filled by the component.
+     *
+     * @var list<string>
+     */
+    #[Locked]
+    public array $allowedEpisodes = [];
+
+    /**
+     * Rules of a care plan: its fields and the selections allowed for the patient, encounter and facility.
+     * The fields the component fills (author, patient, facility, addresses) must be present as well.
+     * The period must not end before it starts: the dates are compared by `after_or_equal`,
+     * and the times by CarePlanPeriodEnd when both of them are given.
+     * Medical records cannot be attached yet, since the picker does not select a record of eHealth.
+     *
+     * @return array<string, mixed>
      */
     public function rules(): array
     {
         return [
-            'category' => 'required|string',
-            'context' => 'nullable|string',
-            'title' => 'required|string',
-            'intent' => 'required|in:order',
-            'periodStart' => 'required|date_format:'.config('app.date_format'),
-            'periodEnd' => 'nullable|date_format:'.config('app.date_format').'|after_or_equal:periodStart',
-            'encounter' => 'required|uuid',
-            'description' => 'nullable|string',
-            'note' => 'nullable|string',
-            'informWith' => 'nullable|string',
-            'termsOfService' => 'required|in:INPATIENT,OUTPATIENT',
-            'episodes' => 'nullable|array',
-            'medicalRecords' => 'nullable|array',
-        ];
-    }
-
-    /**
-     * Validate a new care plan before it is stored as a draft.
-     *
-     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
-     * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @return void
-     * @throws ValidationException
-     */
-    public function doValidation(array $coAuthorUuids, array $episodeUuids): void
-    {
-        $this->validate($this->rulesForCreate($coAuthorUuids, $episodeUuids));
-    }
-
-    /**
-     * Validate a new care plan together with the KEP fields before it is signed.
-     *
-     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
-     * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @return array<string, mixed>  The validated fields, the KEP ones among them
-     * @throws ValidationException
-     */
-    public function doSigningValidation(array $coAuthorUuids, array $episodeUuids): array
-    {
-        return $this->validate([...$this->rulesForCreate($coAuthorUuids, $episodeUuids), ...$this->signingRules()]);
-    }
-
-    /**
-     * Rules for a new care plan: its fields and the selections allowed for the patient, encounter and facility.
-     * The fields the component fills (author, patient, facility, addresses) must be present as well.
-     * The period must not end before it starts: the dates are compared by the base rules,
-     * and the times by CarePlanPeriodEnd when both of them are given.
-     * Medical records cannot be attached yet, since the picker does not select a record of eHealth.
-     *
-     * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
-     * @param  list<string>  $episodeUuids  Episodes which may be attached
-     * @return array<string, mixed>
-     */
-    protected function rulesForCreate(array $coAuthorUuids, array $episodeUuids): array
-    {
-        return [
-            ...$this->rules(),
             'category' => ['required', 'string', Rule::in($this->categoryCodes())],
             'context' => 'nullable|string|max:255',
             'title' => 'required|string|max:255',
+            'intent' => 'required|in:order',
+            'periodStart' => 'required|date_format:'.config('app.date_format'),
             'periodStartTime' => 'nullable|date_format:H:i',
+            'periodEnd' => 'nullable|date_format:'.config('app.date_format').'|after_or_equal:periodStart',
             'periodEndTime' => [
                 'nullable',
                 'date_format:H:i',
                 new CarePlanPeriodEnd($this->periodEnd, $this->periodStart, $this->periodStartTime)
             ],
+            'encounter' => 'required|uuid',
+            'description' => 'nullable|string',
+            'note' => 'nullable|string',
+            'informWith' => 'nullable|string',
+            'termsOfService' => 'required|in:INPATIENT,OUTPATIENT',
             'coAuthors' => 'array|list',
-            'coAuthors.*' => ['nullable', 'uuid', Rule::in($coAuthorUuids)],
+            'coAuthors.*' => ['nullable', 'uuid', Rule::in($this->allowedCoAuthors)],
             'episodes' => 'array|list',
             'episodes.*' => 'array',
-            'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($episodeUuids)],
+            'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($this->allowedEpisodes)],
             'medicalRecords' => 'prohibited',
             'authorUuid' => 'required|uuid',
             'patientUuid' => 'required|uuid',
@@ -163,15 +135,13 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Validation rules for signing.
+     * Rules of a care plan together with the KEP fields, to validate it before it is signed.
      *
-     * @deprecated Used only by the legacy CarePlanCreate and CarePlanUpdate; the new components validate with
-     *  doValidation() and doSigningValidation().
-     *  TODO: remove together with the legacy care plan components.
+     * @return array<string, mixed>
      */
     public function rulesForSigning(): array
     {
-        return array_merge($this->rules(), $this->signingRules());
+        return [...$this->rules(), ...$this->signingRules()];
     }
 
     /**

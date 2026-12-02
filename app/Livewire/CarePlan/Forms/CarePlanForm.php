@@ -6,7 +6,7 @@ namespace App\Livewire\CarePlan\Forms;
 
 use App\Core\Arr;
 use App\Core\BaseForm;
-use App\Rules\AfterOrEqualDateTime;
+use App\Rules\MedicalEvents\CarePlanPeriodEnd;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -129,7 +129,7 @@ class CarePlanForm extends BaseForm
      * Rules for a new care plan: its fields and the selections allowed for the patient, encounter and facility.
      * The fields the component fills (author, patient, facility, addresses) must be present as well.
      * The period must not end before it starts: the dates are compared by the base rules,
-     * and the times as well when both of them are given.
+     * and the times by CarePlanPeriodEnd when both of them are given.
      * Medical records cannot be attached yet, since the picker does not select a record of eHealth.
      *
      * @param  list<string>  $coAuthorUuids  Employees who may be co-authors
@@ -147,7 +147,7 @@ class CarePlanForm extends BaseForm
             'periodEndTime' => [
                 'nullable',
                 'date_format:H:i',
-                new AfterOrEqualDateTime($this->periodEnd, $this->periodStart, $this->periodStartTime, 'care_plan_period_start')
+                new CarePlanPeriodEnd($this->periodEnd, $this->periodStart, $this->periodStartTime)
             ],
             'coAuthors' => 'array|list',
             'coAuthors.*' => ['nullable', 'uuid', Rule::in($coAuthorUuids)],

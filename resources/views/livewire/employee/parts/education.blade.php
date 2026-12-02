@@ -11,7 +11,6 @@
                   modalEducation: new Education(),
                   newEducation: false,
                   item: null,
-                  specDict: @js($this->dictionaries['SPECIALITY_TYPE']),
                   degreeDict: @js($this->dictionaries['EDUCATION_DEGREE']),
                   countryDict: @js($this->dictionaries['COUNTRY']),
                   isModalValid() {
@@ -61,7 +60,7 @@
                         <td class="td-input" x-text="countryDict[education.country]"></td>
                         <td class="td-input" x-text="education.city"></td>
                         <td class="td-input" x-text="education.institutionName"></td>
-                        <td class="td-input" x-text="specDict[education.speciality] ?? education.speciality"></td>
+                        <td class="td-input" x-text="education.speciality"></td>
                         <td class="td-input" x-text="degreeDict[education.degree] ?? education.degree"></td>
                         <td class="td-input" x-text="education.issuedDate"></td>
                         <td class="td-input" x-text="education.diplomaNumber"></td>

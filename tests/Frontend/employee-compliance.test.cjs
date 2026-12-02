@@ -27,7 +27,7 @@ test('speciality rows display the qualification type label and preserve unknown 
 test('qualification rows expose additional information without an edit action', () => {
     const context = {
         qualification: { additionalInfo: 'Перша частина\nДруга частина' },
-        qualTypeDict: {}, qualSpecDict: {},
+        qualTypeDict: {},
     };
     assert.ok(cellValues('qualifications', context).includes('Перша частина\nДруга частина'));
     context.qualification.additionalInfo = null;

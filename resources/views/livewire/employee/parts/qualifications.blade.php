@@ -12,7 +12,6 @@
                   newQualification: false,
                   item: null,
                   qualTypeDict: @js($this->dictionaries['QUALIFICATION_TYPE']),
-                  qualSpecDict: @js($this->dictionaries['SPECIALITY_TYPE']),
                   isModalValid() {
                       return this.modalQualification.type
                           && this.modalQualification.institutionName
@@ -61,7 +60,7 @@
                     <tr>
                         <td class="td-input" x-text="qualTypeDict[qualification.type] ?? qualification.type"></td>
                         <td class="td-input" x-text="qualification.institutionName"></td>
-                        <td class="td-input" x-text="qualSpecDict[qualification.speciality] ?? qualification.speciality"></td>
+                        <td class="td-input" x-text="qualification.speciality"></td>
                         <td class="td-input" x-text="qualification.certificateNumber"></td>
                         <td class="td-input" x-text="qualification.issuedDate"></td>
                         <td class="td-input" x-text="qualification.validTo"></td>

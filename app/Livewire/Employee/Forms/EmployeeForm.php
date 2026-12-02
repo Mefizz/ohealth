@@ -375,6 +375,42 @@ class EmployeeForm extends BaseForm
             EmployeeRequest::class => $this->hydrateFromEmployeeRequest($source),
             Party::class => $this->hydrateFromParty($source),
         };
+
+        $this->replaceLegacySpecialityCodes();
+    }
+
+    /**
+     * Education, qualification and science degree specialities are free text in eHealth.
+     * Records created while these fields were dictionary selects still hold SPECIALITY_TYPE
+     * codes; show their labels so the next signed request sends readable text instead.
+     */
+    protected function replaceLegacySpecialityCodes(): void
+    {
+        $catalogue = dictionary()->basics();
+
+        if (!$catalogue->contains('name', 'SPECIALITY_TYPE')) {
+            return;
+        }
+
+        $labels = $catalogue->getMultipleFormatted(['SPECIALITY_TYPE'], onlyActive: false)
+            ->get('SPECIALITY_TYPE')
+            ?->all() ?? [];
+
+        foreach (['educations', 'qualifications'] as $group) {
+            foreach ($this->doctor[$group] ?? [] as $index => $item) {
+                $speciality = is_array($item) ? ($item['speciality'] ?? null) : null;
+
+                if (is_string($speciality) && isset($labels[$speciality])) {
+                    $this->doctor[$group][$index]['speciality'] = $labels[$speciality];
+                }
+            }
+        }
+
+        $scienceDegreeSpeciality = $this->doctor['scienceDegree']['speciality'] ?? null;
+
+        if (is_string($scienceDegreeSpeciality) && isset($labels[$scienceDegreeSpeciality])) {
+            $this->doctor['scienceDegree']['speciality'] = $labels[$scienceDegreeSpeciality];
+        }
     }
 
     /**

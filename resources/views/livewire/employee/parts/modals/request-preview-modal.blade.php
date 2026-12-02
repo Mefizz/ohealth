@@ -162,7 +162,7 @@
                                 <ul class="list-inside list-disc space-y-1">
                                     @forelse (($this->form->doctor['educations'] ?? []) as $education)
                                         <li>
-                                            {{ $education['institutionName'] ?? '—' }} ({{ $this->dictionaries['EDUCATION_DEGREE'][$education['degree'] ?? ''] ?? ($education['degree'] ?? '—') }}, {{ $this->dictionaries['SPECIALITY_TYPE'][$education['speciality'] ?? ''] ?? ($education['speciality'] ?? '—') }})
+                                            {{ $education['institutionName'] ?? '—' }} ({{ $this->dictionaries['EDUCATION_DEGREE'][$education['degree'] ?? ''] ?? ($education['degree'] ?? '—') }}, {{ $education['speciality'] ?? '—' }})
                                             @if (!empty($education['country']))
                                                 — {{ $this->dictionaries['COUNTRY'][$education['country']] ?? $education['country'] }}
                                             @endif
@@ -223,7 +223,7 @@
                                         <li>
                                             {{ $this->dictionaries['QUALIFICATION_TYPE'][$qualification['type'] ?? ''] ?? ($qualification['type'] ?? '—') }} — {{ $qualification['institutionName'] ?? '—' }}
                                             @if (!empty($qualification['speciality']))
-                                                — {{ $this->dictionaries['SPECIALITY_TYPE'][$qualification['speciality']] ?? $qualification['speciality'] }}
+                                                — {{ $qualification['speciality'] }}
                                             @endif
                                             @if (!empty($qualification['issuedDate']))
                                                 — {{ $qualification['issuedDate'] }}
@@ -254,7 +254,7 @@
                                         <li>
                                             {{ $this->dictionaries['SCIENCE_DEGREE'][$scienceDegree['degree'] ?? ''] ?? ($scienceDegree['degree'] ?? '—') }}
                                             @if (!empty($scienceDegree['speciality']))
-                                                — {{ $this->dictionaries['SPECIALITY_TYPE'][$scienceDegree['speciality']] ?? $scienceDegree['speciality'] }}
+                                                — {{ $scienceDegree['speciality'] }}
                                             @endif
                                             @if (!empty($scienceDegree['institutionName']))
                                                 — {{ $scienceDegree['institutionName'] }}

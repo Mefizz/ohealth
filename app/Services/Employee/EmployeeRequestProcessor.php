@@ -31,6 +31,11 @@ class EmployeeRequestProcessor
     public const string OUTCOME_PENDING = 'pending';
     public const string OUTCOME_FAILED = 'failed';
 
+    /**
+     * Token of the batch being processed: a queued sync has no session to authenticate the Employee search.
+     */
+    protected ?string $token = null;
+
     public function __construct(private EmployeeRequestMatcher $matcher)
     {
     }
@@ -298,6 +303,8 @@ class EmployeeRequestProcessor
 
             $request->update([
                 'status' => LocalStatus::APPROVED,
+                // Step 8 runs before updateDetails() links a new employee to its party, so link the request here.
+                'party_id' => $employee->partyId ?? $request->partyId,
                 'applied_at' => $appliedAt,
                 'inserted_at' => $appliedAt,
             ]);
@@ -362,7 +369,9 @@ class EmployeeRequestProcessor
      */
     private function resolveEmployeeUuid(EmployeeRequest $request, string $taxId): ?string
     {
-        $remote = $this->matcher->findApprovedForRequest($request, $taxId, legalEntity()->uuid);
+        // The request's own legal entity: a queued sync has no legal entity bound to the container.
+        $legalEntityUuid = $request->loadMissing('legalEntity')->legalEntity->uuid;
+        $remote = $this->matcher->findApprovedForRequest($request, $taxId, $legalEntityUuid, $this->token);
 
         return $remote['uuid'] ?? null;
     }
@@ -407,9 +416,12 @@ class EmployeeRequestProcessor
 
     /**
      * Processes a batch of remote Employee Request data from eHealth.
+     * A queued sync passes its batch token; without it the session token is used.
      */
-    public function processBatch(array $eHealthData, LegalEntity $legalEntity): void
+    public function processBatch(array $eHealthData, LegalEntity $legalEntity, ?string $token = null): void
     {
+        $this->token = $token;
+
         // Fix for single object response vs array response
         // If eHealth returns a single associative array (has 'uuid' or 'id'), wrap it in a list.
         if (!empty($eHealthData) && (isset($eHealthData['uuid']) || isset($eHealthData['id']))) {

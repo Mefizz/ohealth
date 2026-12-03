@@ -104,7 +104,8 @@ class EmployeeRequestMatcher
     public function findApprovedForRequest(
         EmployeeRequest $request,
         string $taxId,
-        string $legalEntityUuid
+        string $legalEntityUuid,
+        ?string $token = null
     ): ?array {
         Log::info("[EmployeeRequestMatcher] Searching eHealth for Employee by TaxID: {$taxId}");
 
@@ -127,7 +128,13 @@ class EmployeeRequestMatcher
                 $params['employee_type'] = $employeeType;
             }
 
-            $employeesList = EHealth::employee()->getMany($params, withIdentity: true)->validate();
+            $client = EHealth::employee();
+            // Without a token the client falls back to the session one, which a queued sync does not have.
+            if ($token !== null) {
+                $client->withToken($token);
+            }
+
+            $employeesList = $client->getMany($params, withIdentity: true)->validate();
 
             if (empty($employeesList)) {
                 Log::warning(

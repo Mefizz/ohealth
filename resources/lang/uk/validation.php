@@ -404,7 +404,6 @@ return [
         'encounter_period_start' => 'час початку взаємодії',
         'encounter_period_end' => 'час завершення взаємодії',
         'performed_period_start' => 'час початку процедури',
-        'care_plan_period_start' => 'дата та час початку плану лікування',
         'password' => 'пароль',
         'keyContainer' => 'контейнер ключа',
         'knedp' => 'КНЕДП',

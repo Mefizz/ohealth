@@ -202,6 +202,7 @@ class CarePlanForm extends BaseForm
             'periodEndTime' => __('care-plan.date_and_time_end'),
             'coAuthors.*' => __('care-plan.co-author'),
             'episodes.*' => __('care-plan.episode'),
+            'episodes.*.uuid' => __('care-plan.episode'),
             'medicalRecords.*' => __('care-plan.medical_record'),
             'description' => __('care-plan.extended_description'),
             'note' => __('care-plan.notes'),

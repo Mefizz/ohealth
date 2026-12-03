@@ -14,7 +14,8 @@ use Illuminate\Translation\PotentiallyTranslatedString;
  * The parent rule compares the moments when both dates and times are given; without a time
  * the dates alone are compared by the `after_or_equal:periodStart` rule of the end date.
  * The parent rule cannot parse a date or time in a wrong format, so such a value is left
- * to its own format rule instead of being compared.
+ * to its own format rule instead of being compared. The error uses the message of the care plan module,
+ * the same as the end date gets.
  */
 readonly class CarePlanPeriodEnd extends AfterOrEqualDateTime
 {
@@ -25,7 +26,7 @@ readonly class CarePlanPeriodEnd extends AfterOrEqualDateTime
      */
     public function __construct(protected string $endDate, protected string $startDate, protected string $startTime)
     {
-        parent::__construct($endDate, $startDate, $startTime, 'care_plan_period_start');
+        parent::__construct($endDate, $startDate, $startTime);
     }
 
     /**
@@ -47,6 +48,6 @@ readonly class CarePlanPeriodEnd extends AfterOrEqualDateTime
             return;
         }
 
-        parent::validate($attribute, $value, $fail);
+        parent::validate($attribute, $value, static fn () => $fail(__('care-plan.period_end_before_start')));
     }
 }

@@ -7,6 +7,7 @@ namespace App\Dto\CarePlan;
 use App\Dto\CodeableConcept\Ehealth as CodeableConceptEhealth;
 use App\Dto\EhealthMapping;
 use App\Dto\Identifier\Ehealth as IdentifierEhealth;
+use App\Dto\Reference\Ehealth as ReferenceEhealth;
 use App\Dto\Transform\Ehealth\Reference;
 use App\Enums\CarePlanStatus;
 use App\Enums\ResourceType;
@@ -109,17 +110,17 @@ class Ehealth
     /**
      * References to the co-author employees.
      *
-     * @var list<array{identifier: IdentifierEhealth}>
+     * @var list<ReferenceEhealth>
      */
-    #[Map(source: 'coAuthors', transform: new Reference(ResourceType::EMPLOYEE))]
+    #[Map(source: 'coAuthors', transform: [ReferenceEhealth::class, 'employees'])]
     public array $contributor = [];
 
     /**
      * References to the attached episodes.
      *
-     * @var list<array{identifier: IdentifierEhealth}>
+     * @var list<ReferenceEhealth>
      */
-    #[Map(source: 'episodes', transform: new Reference(ResourceType::EPISODE_OF_CARE))]
+    #[Map(source: 'episodes', transform: [ReferenceEhealth::class, 'episodesOfCare'])]
     public array $supportingInfo = [];
 
     /**

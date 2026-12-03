@@ -157,7 +157,7 @@ class CarePlanForm extends BaseForm
         return collect($this->addresses)
             ->flatMap(static fn (array $address): array => $address['coding'] ?? [])
             ->flatMap(static fn (array $coding): array => array_keys(array_filter(
-                $allowlists[$coding['system'] ?? ''] ?? [],
+                ($allowlists[($coding['system'] ?? '')] ?? []),
                 static fn (array $codes): bool => in_array($coding['code'] ?? null, $codes, true)
             )))
             ->unique()

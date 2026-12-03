@@ -6,7 +6,7 @@ namespace App\Repositories;
 
 use App\Repositories\Repository;
 use App\Dto\CarePlan\Model as CarePlanData;
-use App\Dto\Identifier\Model as IdentifierData;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanCompletenessFilter;
 use Illuminate\Validation\ValidationException;
@@ -86,16 +86,16 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     {
         return $this->storageTransaction(function () use ($data, $carePlan): CarePlan {
             objectMapper()->map($data, $carePlan);
-            foreach (['categoryConcept', 'termsOfServiceConcept'] as $relation) {
-                $carePlan->{$relation}()->associate(MedicalEventsRepository::codeableConcept()->store($data->{$relation}));
-            }
-            foreach (['authorReference', 'subjectReference', 'encounterIdentifier', 'managingOrganization'] as $relation) {
-                $carePlan->{$relation}()->associate(MedicalEventsRepository::identifier()->store($data->{$relation}));
-            }
+            $carePlan->categoryConcept()->associate(MedicalEventsRepository::codeableConcept()->store($data->categoryConcept));
+            $carePlan->termsOfServiceConcept()->associate(MedicalEventsRepository::codeableConcept()->store($data->termsOfServiceConcept));
+            $carePlan->authorReference()->associate(MedicalEventsRepository::identifier()->store($data->authorReference));
+            $carePlan->subjectReference()->associate(MedicalEventsRepository::identifier()->store($data->subjectReference));
+            $carePlan->encounterIdentifier()->associate(MedicalEventsRepository::identifier()->store($data->encounterIdentifier));
+            $carePlan->managingOrganization()->associate(MedicalEventsRepository::identifier()->store($data->managingOrganization));
 
-            // Stored with all its details, unlike a summary imported from an eHealth list (see CarePlan::requiresFhirImport())
-            $carePlan->detailsSyncedAt = now();
-            $carePlan->saveOrFail();
+            // The care plan is stored with all its details, unlike a summary imported from an eHealth list,
+            // so it is marked as synced (see CarePlan::requiresFhirImport())
+            $carePlan->touch('details_synced_at');
             MedicalEventsRepository::period()->sync(
                 $carePlan,
                 ['start' => $data->periodStart, 'end' => $data->periodEnd ?: null],
@@ -103,11 +103,11 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             );
 
             $this->syncPivot($carePlan, 'supportingInfoReferences', array_map(
-                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id,
+                static fn (ReferenceData $reference): int => MedicalEventsRepository::identifier()->store($reference->identifier)->id,
                 $data->supportingInfoReferences
             ));
             $this->syncPivot($carePlan, 'contributors', array_map(
-                static fn (IdentifierData $reference): int => MedicalEventsRepository::identifier()->store($reference)->id,
+                static fn (ReferenceData $reference): int => MedicalEventsRepository::identifier()->store($reference->identifier)->id,
                 $data->contributors
             ));
 

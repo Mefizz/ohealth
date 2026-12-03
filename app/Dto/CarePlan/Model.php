@@ -6,6 +6,7 @@ namespace App\Dto\CarePlan;
 
 use App\Dto\CodeableConcept\Model as CodeableConceptData;
 use App\Dto\Identifier\Model as IdentifierData;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Dto\Transform\Model\Reference;
 use App\Enums\CarePlanStatus;
 use App\Enums\ResourceType;
@@ -193,17 +194,17 @@ class Model
     /**
      * Identifiers of the attached episodes.
      *
-     * @var list<IdentifierData>
+     * @var list<ReferenceData>
      */
-    #[Map(source: 'episodes', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::EPISODE_OF_CARE))]
+    #[Map(source: 'episodes', if: new SourceClass(CarePlanForm::class), transform: [ReferenceData::class, 'episodesOfCare'])]
     public array $supportingInfoReferences = [];
 
     /**
      * Identifiers of the co-author employees.
      *
-     * @var list<IdentifierData>
+     * @var list<ReferenceData>
      */
-    #[Map(source: 'coAuthors', if: new SourceClass(CarePlanForm::class), transform: new Reference(ResourceType::EMPLOYEE))]
+    #[Map(source: 'coAuthors', if: new SourceClass(CarePlanForm::class), transform: [ReferenceData::class, 'employees'])]
     public array $contributors = [];
 
     /**

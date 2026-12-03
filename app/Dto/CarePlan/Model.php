@@ -6,12 +6,12 @@ namespace App\Dto\CarePlan;
 
 use App\Dto\CodeableConcept\Model as CodeableConceptData;
 use App\Dto\Identifier\Model as IdentifierData;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Dto\Transform\Model\Reference;
 use App\Enums\CarePlanStatus;
 use App\Enums\ResourceType;
 use App\Livewire\CarePlan\Forms\CarePlanForm;
 use App\Models\CarePlan;
-use Illuminate\Support\Collection;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 use Symfony\Component\ObjectMapper\Condition\SourceClass;
 use Symfony\Component\ObjectMapper\Condition\TargetClass;
@@ -192,20 +192,20 @@ class Model
     public IdentifierData $managingOrganization;
 
     /**
-     * Identifiers of the attached episodes and medical records.
+     * Identifiers of the attached episodes.
      *
-     * @var Collection<int, IdentifierData>
+     * @var list<ReferenceData>
      */
-    #[Map(source: 'episodes', if: new SourceClass(CarePlanForm::class), transform: [self::class, 'supportingInfo'])]
-    public Collection $supportingInfoReferences;
+    #[Map(source: 'episodes', if: new SourceClass(CarePlanForm::class), transform: [ReferenceData::class, 'episodesOfCare'])]
+    public array $supportingInfoReferences = [];
 
     /**
      * Identifiers of the co-author employees.
      *
-     * @var Collection<int, IdentifierData>
+     * @var list<ReferenceData>
      */
-    #[Map(source: 'coAuthors', if: new SourceClass(CarePlanForm::class), transform: [self::class, 'contributors'])]
-    public Collection $contributors;
+    #[Map(source: 'coAuthors', if: new SourceClass(CarePlanForm::class), transform: [ReferenceData::class, 'employees'])]
+    public array $contributors = [];
 
     /**
      * Care plan category code from the form as a codeable concept of the care plan categories dictionary.
@@ -262,50 +262,5 @@ class Model
     public static function periodEnd(string $periodEnd, CarePlanForm $form): ?string
     {
         return $periodEnd === '' ? null : convertToEHealthISO8601($periodEnd.' '.($form->periodEndTime ?: '23:59:59'));
-    }
-
-    /**
-     * Co-author UUIDs from the form as identifiers of employees, skipping the empty and repeated ones.
-     * The form is passed along with the mapped value, since a transform receives the source too.
-     *
-     * @param  list<string>  $coAuthors  UUIDs of the co-author employees
-     * @param  CarePlanForm  $form
-     * @return Collection<int, IdentifierData>
-     */
-    public static function contributors(array $coAuthors, CarePlanForm $form): Collection
-    {
-        $reference = new Reference(ResourceType::EMPLOYEE);
-
-        return collect($coAuthors)->filter()->unique()->values()->map(
-            static fn (string $uuid): IdentifierData => $reference($uuid, $form, null)
-        );
-    }
-
-    /**
-     * Attached episodes and medical records from the form as identifiers of them.
-     * The medical records are read from the form, since a transform receives the source along with the mapped value;
-     * each of them names its own resource type and carries the label it was chosen with as the display value.
-     *
-     * @param  list<array{uuid: string, name: string, date: string}>  $episodes
-     * @param  CarePlanForm  $form
-     * @return Collection<int, IdentifierData>
-     */
-    public static function supportingInfo(array $episodes, CarePlanForm $form): Collection
-    {
-        $episodeReferences = collect($episodes)->map(
-            static fn (array $episode): IdentifierData => (new Reference(ResourceType::EPISODE_OF_CARE))($episode['uuid'], $form, null)
-        );
-
-        $recordReferences = collect($form->medicalRecords)->mapWithKeys(static function (array $record) use ($form): array {
-            $type = $record['type'] ?? data_get($record, 'identifier.type.coding.0.code');
-            $uuid = $record['uuid'] ?? data_get($record, 'identifier.value');
-
-            $identifier = (new Reference(ResourceType::from($type)))($uuid, $form, null);
-            $identifier->displayValue = $form->medicalRecordLabels["$type:$uuid"] ?? null;
-
-            return ["$type:$uuid" => $identifier];
-        });
-
-        return $episodeReferences->values()->concat($recordReferences->values());
     }
 }

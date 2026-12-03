@@ -28,12 +28,13 @@ enum ResourceType: string
     case EPISODE_OF_CARE = 'episode_of_care';
 
     /**
-     * Procedure, attached to a care plan as a supporting medical record.
+     * Identifier of the resource of this type with the given UUID, as the form value the Identifier DTOs map.
+     *
+     * @param  string  $uuid
+     * @return array{value: string, type: array{coding: list<array{system: string, code: string}>}}
      */
-    case PROCEDURE = 'procedure';
-
-    /**
-     * Diagnostic report, attached to a care plan as a supporting medical record.
-     */
-    case DIAGNOSTIC_REPORT = 'diagnostic_report';
+    public function identifier(string $uuid): array
+    {
+        return ['value' => $uuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $this->value]]]];
+    }
 }

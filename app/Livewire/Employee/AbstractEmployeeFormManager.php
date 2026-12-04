@@ -178,14 +178,7 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
             $signingData = $this->form->validate($this->form->signingRules());
             $signedContent = $this->signEmployeeRequest($requestToSign, $signingData);
 
-            $eHealthResponseAsArray = EHealth::employeeRequest()->create($signedContent);
-
-            if (isset($eHealthResponseAsArray['error'])) {
-                throw new EHealthValidationException($eHealthResponseAsArray);
-            }
-
-            $validatedData = $eHealthResponseAsArray;
-
+            $validatedData = EHealth::employeeRequest()->create($signedContent)->validate();
             $this->updateLocalRecords($requestToSign, $validatedData);
 
             $this->createLocalUserForEmployeeRequest($requestToSign);

@@ -6,6 +6,10 @@ namespace App\Livewire\Employee;
 
 use App\Classes\eHealth\EHealth;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
+use App\Enums\JobStatus;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\Status;
@@ -14,6 +18,7 @@ use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use App\Traits\FormTrait;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -22,6 +27,7 @@ use App\Livewire\Employee\Forms\EmployeeForm as Form;
 use Log;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\NotFoundExceptionInterface;
+use RuntimeException;
 use Throwable;
 
 abstract class EmployeeComponent extends Component
@@ -265,6 +271,9 @@ abstract class EmployeeComponent extends Component
                 );
             });
 
+            // 4. Without a local approved request the employee could not log in here (see importApprovedRequest()).
+            $this->importApprovedRequest($employee->refresh(), $token);
+
             $this->dispatch('flashMessage', [
                 'message' => 'Дані працівника успішно оновлено з ЕСОЗ',
                 'type' => 'success'
@@ -284,6 +293,97 @@ abstract class EmployeeComponent extends Component
             ]);
 
             return false;
+        }
+    }
+
+    /**
+     * Imports the approved eHealth employee request of a position that has none locally, e.g. one created by
+     * another MIS. MisLogin provisions the first user only from an approved request's email, and Get Employee
+     * details has no email, so without the request its employee could not log in here.
+     * The request list has no employee filter: candidates are narrowed by name, and the employee_id returned by
+     * Get Employee ID by Employee Request ID (the position created by the approval) confirms the match.
+     * A request already stored locally is relinked instead of imported again.
+     */
+    protected function importApprovedRequest(Employee $employee, string $token): void
+    {
+        $party = $employee->party;
+
+        if (!$party
+            || $party->users()->exists()
+            || EmployeeRequest::whereEmployeeId($employee->id)->whereNotNull('email')->exists()) {
+            return;
+        }
+
+        $legalEntity = $employee->legalEntity;
+        // The list filters only by id, edrpou, legal_entity_name, no_tax_id and status (page_size is 300 by config).
+        $filters = [
+            'edrpou' => $legalEntity->edrpou,
+            'status' => RequestStatus::APPROVED->value,
+            'no_tax_id' => $party->noTaxId ? 'true' : 'false',
+        ];
+        $page = 1;
+
+        try {
+            do {
+                $response = EHealth::employeeRequest()->withToken($token)->getMany($filters, $page++);
+
+                foreach ($response->validate() as $item) {
+                    // Only an approved request created this position; never import a pending or rejected one.
+                    if ($item['status'] !== RequestStatus::APPROVED->value
+                        || mb_strtolower($item['last_name']) !== mb_strtolower((string) $party->lastName)
+                        || mb_strtolower($item['first_name']) !== mb_strtolower((string) $party->firstName)) {
+                        continue;
+                    }
+
+                    // Get Employee Request by ID has no employee_id: only Get Employee ID by Employee Request ID
+                    // returns the position created by the approval, which confirms the match.
+                    $link = EHealth::employeeRequest()->getEmployeeId($item['uuid'])->validate();
+
+                    if ($link['status'] !== RequestStatus::APPROVED->value
+                        || strtolower((string) ($link['employee_id'] ?? '')) !== strtolower($employee->uuid)) {
+                        continue;
+                    }
+
+                    $details = EHealth::employeeRequest()->withToken($token)->getDetails($item['uuid']);
+                    $remote = $details->validate();
+
+                    // A request stored earlier may lack the email or be linked to another position by an older sync:
+                    // eHealth's employee_id decides, so relink it to this position and its party.
+                    $local = EmployeeRequest::whereUuid($item['uuid'])->first();
+                    if ($local) {
+                        $local->update([
+                            'employee_id' => $employee->id,
+                            'party_id' => $party->id,
+                            'email' => $local->email ?? $remote['email'],
+                        ]);
+
+                        return;
+                    }
+
+                    $employeeRequest = EmployeeRequest::create(
+                        [
+                            'employee_id' => $employee->id,
+                            'sync_status' => JobStatus::COMPLETED->value,
+                            'applied_at' => Carbon::parse($remote['updated_at'])->setTimezone(config('app.timezone')),
+                        ] + $details->map($remote, $legalEntity, null, $party->id)
+                    );
+
+                    Repository::revision()->saveRevision($employeeRequest, [
+                        'data' => EHealth::employeeRequest()->mapRevisionData($details),
+                        'ehealth_response' => ['data' => $details->getData()],
+                        'status' => RevisionStatus::APPLIED->value,
+                    ]);
+
+                    return;
+                }
+            } while ($response->isNotLast());
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException $e) {
+            // The position itself is already synced; only the login email stays unknown.
+            // asMis() throws RuntimeException when the MIS token or API key is not configured.
+            Log::warning('[EmployeeSync] Approved employee request import failed', [
+                'employee_id' => $employee->id,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 

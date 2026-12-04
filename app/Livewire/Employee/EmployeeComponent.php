@@ -229,6 +229,7 @@ abstract class EmployeeComponent extends Component
     /**
      * Core logic to synchronize a single employee with eHealth.
      * This method is shared between Index and Show components.
+     * Pending requests are synced before Get Employee details; importApprovedRequest() runs last.
      *
      * @param  Employee  $employee
      * @return bool Returns true on success, false on failure
@@ -272,7 +273,7 @@ abstract class EmployeeComponent extends Component
                 );
             });
 
-            // 4. Without a local approved request the employee could not log in here (see importApprovedRequest()).
+            // 4. Import the approved request
             $this->importApprovedRequest($employee->refresh(), $token);
 
             $this->dispatch('flashMessage', [
@@ -298,12 +299,15 @@ abstract class EmployeeComponent extends Component
     }
 
     /**
-     * Imports the approved eHealth employee request of a position that has none locally, e.g. one created by
-     * another MIS. MisLogin provisions the first user only from an approved request's email, and Get Employee
-     * details has no email, so without the request its employee could not log in here.
-     * The request list has no employee filter: candidates are narrowed by name, and the employee_id returned by
-     * Get Employee ID by Employee Request ID (the position created by the approval) confirms the match.
-     * A request already stored locally is relinked instead of imported again.
+     * Imports the APPROVED eHealth employee request of a position without a local one.
+     *
+     * Candidates: Get Employee Requests list by edrpou, status and no_tax_id with the party's first and last name.
+     * Match: employee_id from Get Employee ID by Employee Request ID equals the position uuid.
+     * A stored request is relinked to the position and party; a missing one is created with its revision.
+     * eHealth, validation and MIS configuration errors are logged; the synced position is kept.
+     *
+     * @param  Employee  $employee  Synced position.
+     * @param  string  $token  User access token.
      */
     protected function importApprovedRequest(Employee $employee, string $token): void
     {
@@ -316,7 +320,6 @@ abstract class EmployeeComponent extends Component
         }
 
         $legalEntity = $employee->legalEntity;
-        // The list filters only by id, edrpou, legal_entity_name, no_tax_id and status (page_size is 300 by config).
         $filters = [
             'edrpou' => $legalEntity->edrpou,
             'status' => RequestStatus::APPROVED->value,
@@ -329,15 +332,12 @@ abstract class EmployeeComponent extends Component
                 $response = EHealth::employeeRequest()->withToken($token)->getMany($filters, $page++);
 
                 foreach ($response->validate() as $item) {
-                    // Only an approved request created this position; never import a pending or rejected one.
                     if ($item['status'] !== RequestStatus::APPROVED->value
                         || mb_strtolower($item['last_name']) !== mb_strtolower((string) $party->lastName)
                         || mb_strtolower($item['first_name']) !== mb_strtolower((string) $party->firstName)) {
                         continue;
                     }
 
-                    // Get Employee Request by ID has no employee_id: only Get Employee ID by Employee Request ID
-                    // returns the position created by the approval, which confirms the match.
                     $link = EHealth::employeeRequest()->getEmployeeId($item['uuid'])->validate();
 
                     if ($link['status'] !== RequestStatus::APPROVED->value
@@ -348,8 +348,6 @@ abstract class EmployeeComponent extends Component
                     $details = EHealth::employeeRequest()->withToken($token)->getDetails($item['uuid']);
                     $remote = $details->validate();
 
-                    // A request stored earlier may lack the email or be linked to another position by an older sync:
-                    // eHealth's employee_id decides, so relink it to this position and its party.
                     $local = EmployeeRequest::whereUuid($item['uuid'])->first();
                     if ($local) {
                         $local->update([
@@ -379,8 +377,6 @@ abstract class EmployeeComponent extends Component
                 }
             } while ($response->isNotLast());
         } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $e) {
-            // The position itself is already synced; only the login email stays unknown.
-            // asMis() throws RuntimeException when the MIS token or API key is not configured.
             Log::warning('[EmployeeSync] Approved employee request import failed', [
                 'employee_id' => $employee->id,
                 'error' => $e->getMessage(),

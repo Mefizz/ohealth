@@ -302,9 +302,9 @@ abstract class EmployeeComponent extends Component
      * Imports the APPROVED eHealth employee request of a position without a local one.
      *
      * Candidates: Get Employee Requests list by edrpou, status and no_tax_id with the party's first and last name.
-     * Match: employee_id from Get Employee ID by Employee Request ID equals the position uuid.
+     * Match: see approvedRequestCreatedPosition(); it works with and without the MIS token.
      * A stored request is relinked to the position and party; a missing one is created with its revision.
-     * eHealth, validation and MIS configuration errors are logged; the synced position is kept.
+     * eHealth and validation errors are logged; the synced position is kept.
      *
      * @param  Employee  $employee  Synced position.
      * @param  string  $token  User access token.
@@ -338,15 +338,12 @@ abstract class EmployeeComponent extends Component
                         continue;
                     }
 
-                    $link = EHealth::employeeRequest()->getEmployeeId($item['uuid'])->validate();
-
-                    if ($link['status'] !== RequestStatus::APPROVED->value
-                        || strtolower((string) ($link['employee_id'] ?? '')) !== strtolower($employee->uuid)) {
-                        continue;
-                    }
-
                     $details = EHealth::employeeRequest()->withToken($token)->getDetails($item['uuid']);
                     $remote = $details->validate();
+
+                    if (!$this->approvedRequestCreatedPosition($item['uuid'], $remote, $employee)) {
+                        continue;
+                    }
 
                     $local = EmployeeRequest::whereUuid($item['uuid'])->first();
                     if ($local) {
@@ -381,6 +378,35 @@ abstract class EmployeeComponent extends Component
                 'employee_id' => $employee->id,
                 'error' => $e->getMessage(),
             ]);
+        }
+    }
+
+    /**
+     * Checks that an APPROVED employee request created the position.
+     *
+     * Primary check: employee_id from Get Employee ID by Employee Request ID with the MIS token.
+     * Fallback when the MIS token is missing, expired or rejected, or its response is invalid:
+     * the request details are compared with the position by Repository::employee()->requestDetailsMatchEmployee().
+     *
+     * @param  string  $requestUuid  Employee request id in eHealth.
+     * @param  array<string, mixed>  $details  Validated Get Employee Request by ID data.
+     * @param  Employee  $employee  Synced position.
+     * @return bool
+     */
+    protected function approvedRequestCreatedPosition(string $requestUuid, array $details, Employee $employee): bool
+    {
+        try {
+            $link = EHealth::employeeRequest()->getEmployeeIdWithMisToken($requestUuid)->validate();
+
+            return $link['status'] === RequestStatus::APPROVED->value
+                && strtolower((string) ($link['employee_id'] ?? '')) === strtolower($employee->uuid);
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $e) {
+            Log::warning('[EmployeeSync] Employee id lookup with the MIS token failed, request details are compared', [
+                'employee_request_uuid' => $requestUuid,
+                'error' => $e->getMessage(),
+            ]);
+
+            return Repository::employee()->requestDetailsMatchEmployee($details, $employee);
         }
     }
 

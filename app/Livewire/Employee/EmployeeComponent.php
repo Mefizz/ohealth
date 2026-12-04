@@ -29,6 +29,7 @@ use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\NotFoundExceptionInterface;
 use RuntimeException;
 use Throwable;
+use Illuminate\Validation\ValidationException;
 
 abstract class EmployeeComponent extends Component
 {
@@ -377,7 +378,7 @@ abstract class EmployeeComponent extends Component
                     return;
                 }
             } while ($response->isNotLast());
-        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException $e) {
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $e) {
             // The position itself is already synced; only the login email stays unknown.
             // asMis() throws RuntimeException when the MIS token or API key is not configured.
             Log::warning('[EmployeeSync] Approved employee request import failed', [

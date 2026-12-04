@@ -120,18 +120,24 @@ class EmployeeRequestIndex extends EmployeeComponent
 
         $this->legalEntity = $legalEntity;
 
+        // TV 3.23.2.1: request statuses are shown and filtered by the EMPLOYEE_REQUEST_STATUS dictionary.
+        $this->dictionaryNames[] = 'EMPLOYEE_REQUEST_STATUS';
         $this->loadDictionaries();
 
         $this->syncStatus = $this->getSyncStatus();
     }
 
-    public function updatedSearch(): void
+    /**
+     * Filters are deferred: the list changes only when the user presses "Search".
+     */
+    public function applyFilters(): void
     {
         $this->resetPage();
     }
 
-    public function updatedStatus(): void
+    public function resetFilters(): void
     {
+        $this->reset(['search', 'status']);
         $this->resetPage();
     }
 
@@ -393,7 +399,8 @@ class EmployeeRequestIndex extends EmployeeComponent
     {
         return view('livewire.employee-request.employee-request-index', [
             'requests' => $this->requests,
-            'statuses' => RequestStatus::filterChoices(),
+            // The local draft stays first; eHealth statuses take their dictionary labels when the dictionary is loaded.
+            'statuses' => array_replace(RequestStatus::filterChoices(), $this->dictionaries['EMPLOYEE_REQUEST_STATUS'] ?? []),
             'dictionaries' => $this->dictionaries,
         ]);
     }

@@ -99,6 +99,7 @@ class EmployeeRequestMatcher
     /**
      * Search eHealth APPROVED employees by tax_id and pick a match for the request.
      *
+     * @param  string|null  $token  Access token; null uses the session token.
      * @return array<string, mixed>|null
      */
     public function findApprovedForRequest(
@@ -129,7 +130,6 @@ class EmployeeRequestMatcher
             }
 
             $client = EHealth::employee();
-            // Without a token the client falls back to the session one, which a queued sync does not have.
             if ($token !== null) {
                 $client->withToken($token);
             }

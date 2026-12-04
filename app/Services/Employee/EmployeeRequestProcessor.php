@@ -32,7 +32,7 @@ class EmployeeRequestProcessor
     public const string OUTCOME_FAILED = 'failed';
 
     /**
-     * Token of the batch being processed: a queued sync has no session to authenticate the Employee search.
+     * Access token of the current batch for the Employee search; null uses the session token.
      */
     protected ?string $token = null;
 
@@ -159,6 +159,7 @@ class EmployeeRequestProcessor
      * Applies data from an APPROVED eHealth request to the local Employee entity.
      * Since the User Token response does not contain the created 'employee_id',
      * this method resolves the UUID by searching eHealth via Tax ID.
+     * party_id of the request is filled from the employee.
      *
      * @param  EmployeeRequest  $request  The local request entity.
      * @param  array  $eHealthData  Data array from the API response (primarily for status confirmation).
@@ -303,7 +304,6 @@ class EmployeeRequestProcessor
 
             $request->update([
                 'status' => LocalStatus::APPROVED,
-                // Step 8 runs before updateDetails() links a new employee to its party, so link the request here.
                 'party_id' => $employee->partyId ?? $request->partyId,
                 'applied_at' => $appliedAt,
                 'inserted_at' => $appliedAt,
@@ -365,11 +365,10 @@ class EmployeeRequestProcessor
     /**
      * Resolves the Employee UUID by searching eHealth using Tax ID.
      * Since User Token endpoints do not return the created ID, we must find it
-     * by matching Tax ID + Position + Start Date within the current Legal Entity.
+     * by matching Tax ID + Position + Start Date within the legal entity of the request.
      */
     private function resolveEmployeeUuid(EmployeeRequest $request, string $taxId): ?string
     {
-        // The request's own legal entity: a queued sync has no legal entity bound to the container.
         $legalEntityUuid = $request->loadMissing('legalEntity')->legalEntity->uuid;
         $remote = $this->matcher->findApprovedForRequest($request, $taxId, $legalEntityUuid, $this->token);
 
@@ -416,7 +415,8 @@ class EmployeeRequestProcessor
 
     /**
      * Processes a batch of remote Employee Request data from eHealth.
-     * A queued sync passes its batch token; without it the session token is used.
+     *
+     * @param  string|null  $token  Batch access token; null uses the session token.
      */
     public function processBatch(array $eHealthData, LegalEntity $legalEntity, ?string $token = null): void
     {

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\Employee;
 
 use App\Classes\eHealth\Api\Responses\Collections\EmployeeDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeeProfessionalDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\EHealth;
 use App\Enums\Employee\RequestStatus;
@@ -495,8 +497,12 @@ class EmployeeSpecialityOwnershipTest extends TestCase
                 'position' => $employee->position, 'start_date' => '2024-01-01',
             ]),
             'division' => null,
-            'party' => ['uuid' => $this->party->uuid], 'documents' => [], 'phones' => [],
-            'specialities' => [$this->certificate('THERAPIST')],
+            'party' => new EmployeePartyDetails([
+                'uuid' => $this->party->uuid, 'first_name' => $this->party->firstName, 'last_name' => $this->party->lastName,
+                'second_name' => null, 'tax_id' => $this->party->taxId, 'birth_date' => '1990-01-01',
+                'verification_status' => 'VERIFIED', 'documents' => [], 'phones' => [],
+            ]),
+            'professional' => new EmployeeProfessionalDetails(['specialities' => [$this->certificate('THERAPIST')]]),
         ]);
         $job = new EmployeeDetailsUpsert($employee, $this->legalEntity);
         (new ReflectionMethod($job, 'processResponse'))->invoke($job, $response);

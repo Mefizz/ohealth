@@ -6,6 +6,8 @@ namespace App\Livewire\Party;
 
 use App\Classes\eHealth\EHealth;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Enums\Party\DracsDeathVerificationReason;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -231,15 +233,10 @@ class PartyVerify extends Component
                             objectMapper()->map($details['employee'], EmployeeData::class)
                         );
 
-                        Repository::employee()->updateDetails(
+                        Repository::employee()->saveDetails(
                             $employee,
-                            $details['party'],
-                            $details['documents'],
-                            $details['phones'],
-                            $details['educations'] ?? null,
-                            $details['specialities'] ?? null,
-                            $details['qualifications'] ?? null,
-                            $details['scienceDegree'] ?? null
+                            objectMapper()->map($details['party'], PartyData::class),
+                            objectMapper()->map($details['professional'], ProfessionalData::class)
                         );
                     });
 

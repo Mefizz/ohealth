@@ -6,6 +6,8 @@ namespace App\Livewire\Employee;
 
 use App\Classes\eHealth\EHealth;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -297,15 +299,10 @@ abstract class EmployeeComponent extends Component
                     objectMapper()->map($validatedData['employee'], EmployeeData::class)
                 );
 
-                Repository::employee()->updateDetails(
+                Repository::employee()->saveDetails(
                     $employee,
-                    $validatedData['party'],
-                    $validatedData['documents'],
-                    $validatedData['phones'],
-                    $validatedData['educations'] ?? null,
-                    $validatedData['specialities'] ?? null,
-                    $validatedData['qualifications'] ?? null,
-                    $validatedData['scienceDegree'] ?? null
+                    objectMapper()->map($validatedData['party'], PartyData::class),
+                    objectMapper()->map($validatedData['professional'], ProfessionalData::class)
                 );
             });
 

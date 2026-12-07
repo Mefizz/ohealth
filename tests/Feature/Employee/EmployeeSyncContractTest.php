@@ -7,6 +7,8 @@ namespace Tests\Feature\Employee;
 use App\Classes\eHealth\Api\Employee as EmployeeApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\JobStatus;
@@ -61,12 +63,12 @@ class EmployeeSyncContractTest extends TestCase
         $details = $this->validateDetails($this->detailsItem());
 
         $this->assertSame('1991-08-19', $details['party']['birth_date']);
-        $this->assertSame('2030-01-01', $details['documents'][0]['expiration_date']);
-        $this->assertSame('2027-02-28', $details['specialities'][0]['valid_to_date']);
+        $this->assertSame('2030-01-01', $details['party']['documents'][0]['expiration_date']);
+        $this->assertSame('2027-02-28', $details['professional']['specialities'][0]['valid_to_date']);
         $this->assertTrue($details['employee']['is_active']);
     }
 
-    public function test_absent_optional_sections_are_null_and_explicit_empty_ones_are_empty(): void
+    public function test_absent_optional_sections_are_left_out_and_explicit_empty_ones_are_empty(): void
     {
         $item = $this->detailsItem();
         unset($item['party']['phones'], $item['party']['documents'], $item['party']['declaration_count'], $item['doctor']['qualifications']);
@@ -74,10 +76,14 @@ class EmployeeSyncContractTest extends TestCase
 
         $details = $this->validateDetails($item);
 
-        $this->assertNull($details['phones']);
-        $this->assertNull($details['documents']);
-        $this->assertNull($details['qualifications']);
-        $this->assertSame([], $details['scienceDegree']);
+        $party = objectMapper()->map($details['party'], PartyData::class);
+        $professional = objectMapper()->map($details['professional'], ProfessionalData::class);
+
+        $this->assertFalse(isset($party->phones));
+        $this->assertFalse(isset($party->documents));
+        $this->assertFalse(isset($party->declarationCount));
+        $this->assertFalse(isset($professional->qualifications));
+        $this->assertSame([], $professional->scienceDegrees);
     }
 
     public function test_details_reject_a_document_without_a_number(): void
@@ -154,15 +160,10 @@ class EmployeeSyncContractTest extends TestCase
         $details = $this->validateDetails($item);
 
         Repository::employee()->updateEmployeeData($employee, objectMapper()->map($details['employee'], EmployeeData::class));
-        Repository::employee()->updateDetails(
+        Repository::employee()->saveDetails(
             $employee,
-            $details['party'],
-            $details['documents'],
-            $details['phones'],
-            $details['educations'],
-            $details['specialities'],
-            $details['qualifications'],
-            $details['scienceDegree']
+            objectMapper()->map($details['party'], PartyData::class),
+            objectMapper()->map($details['professional'], ProfessionalData::class)
         );
 
         $employee->refresh();

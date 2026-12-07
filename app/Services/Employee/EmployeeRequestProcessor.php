@@ -6,6 +6,8 @@ namespace App\Services\Employee;
 
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Enums\Employee\RequestStatus as LocalStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\JobStatus;
@@ -313,26 +315,26 @@ class EmployeeRequestProcessor
                 $partyData['uuid'] = $partyUuid;
             }
 
-            $details = $this->employeeDetails($employeeUuid) ?? [
-                'party' => $partyData,
-                'documents' => $mappedLocalData['documents'],
-                'phones' => $mappedLocalData['phones'],
-                'educations' => $mappedLocalData['educations'] ?? null,
-                'specialities' => $mappedLocalData['specialities'] ?? null,
-                'qualifications' => $mappedLocalData['qualifications'] ?? null,
-                'scienceDegree' => $mappedLocalData['science_degree'] ?? [],
-            ];
+            $details = $this->employeeDetails($employeeUuid);
 
-            Repository::employee()->updateDetails(
-                $employee,
-                $details['party'],
-                $details['documents'],
-                $details['phones'],
-                $details['educations'],
-                $details['specialities'],
-                $details['qualifications'],
-                $details['scienceDegree']
-            );
+            if ($details !== null) {
+                Repository::employee()->saveDetails(
+                    $employee,
+                    objectMapper()->map($details['party'], PartyData::class),
+                    objectMapper()->map($details['professional'], ProfessionalData::class)
+                );
+            } else {
+                Repository::employee()->updateDetails(
+                    $employee,
+                    $partyData,
+                    $mappedLocalData['documents'],
+                    $mappedLocalData['phones'],
+                    $mappedLocalData['educations'] ?? null,
+                    $mappedLocalData['specialities'] ?? null,
+                    $mappedLocalData['qualifications'] ?? null,
+                    $mappedLocalData['science_degree'] ?? []
+                );
+            }
 
             // 10. Assign Roles to User
             $this->assignUserRoles($employee, $request->legalEntityId, $request->userId);

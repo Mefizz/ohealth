@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Classes\eHealth\Api;
 
 use App\Classes\eHealth\Api\Responses\Collections\EmployeeDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeeProfessionalDetails;
 use App\Classes\eHealth\EHealthRequest;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
@@ -153,7 +155,8 @@ class Employee extends EHealthRequest
      * Validates the response for a single employee.
      *
      * start_date, end_date and party.birth_date are returned as Y-m-d.
-     * Grouped result: a section absent in the response is null, an explicit null or empty list is [].
+     * Grouped result: employee (EmployeeDetails), party with documents and phones (EmployeePartyDetails),
+     * professional block (EmployeeProfessionalDetails) and division.
      *
      * @param  EHealthResponse  $response  The response from the eHealth API.
      * @return array The validated and transformed data.
@@ -266,21 +269,12 @@ class Employee extends EHealthRequest
         }
 
         $party = Arr::pull($validated, 'party', []);
-        $doctorData = Arr::pull($validated, $employeeTypeKey, []);
-
-        $section = static fn (?array $source, string $key): ?array => is_array($source) && array_key_exists($key, $source)
-            ? ($source[$key] ?? [])
-            : null;
+        $professional = Arr::pull($validated, $employeeTypeKey, []);
 
         return [
             'employee' => new EmployeeDetails($validated),
-            'party' => Arr::except($party, ['documents', 'phones']),
-            'documents' => $section($party, 'documents'),
-            'phones' => $section($party, 'phones'),
-            'educations' => $section($doctorData, 'educations'),
-            'specialities' => $section($doctorData, 'specialities'),
-            'qualifications' => $section($doctorData, 'qualifications'),
-            'scienceDegree' => $section($doctorData, 'science_degree'),
+            'party' => new EmployeePartyDetails($party),
+            'professional' => new EmployeeProfessionalDetails($professional ?? []),
             'division' => $validated['division'] ?? null,
         ];
     }

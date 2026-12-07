@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\Party;
 
 use App\Classes\eHealth\Api\Responses\Collections\EmployeeDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeeProfessionalDetails;
 use App\Classes\eHealth\Api\Employee as EmployeeApi;
 use App\Classes\eHealth\Api\Party as PartyApi;
 use App\Classes\eHealth\EHealthResponse;
@@ -439,9 +441,12 @@ class PartyVerificationTest extends TestCase
                 'uuid' => $employee->uuid, 'status' => 'APPROVED', 'is_active' => true,
                 'position' => $employee->position, 'start_date' => $employee->getRawOriginal('start_date'),
             ]),
-            'party' => ['uuid' => $partyUuid, 'first_name' => 'John', 'last_name' => 'Doe', 'tax_id' => '1234567890', 'birth_date' => '1990-01-01'],
-            'documents' => null, 'phones' => null, 'educations' => null, 'specialities' => null,
-            'qualifications' => null, 'scienceDegree' => null, 'division' => null,
+            'party' => new EmployeePartyDetails([
+                'uuid' => $partyUuid, 'first_name' => 'John', 'last_name' => 'Doe', 'second_name' => null,
+                'tax_id' => '1234567890', 'birth_date' => '1990-01-01', 'verification_status' => 'NOT_VERIFIED',
+            ]),
+            'professional' => new EmployeeProfessionalDetails(),
+            'division' => null,
         ]);
         $employeeApi = Mockery::mock(EmployeeApi::class);
         $employeeApi->shouldReceive('getDetails')->once()

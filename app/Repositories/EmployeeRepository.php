@@ -9,6 +9,9 @@ use Throwable;
 use UnexpectedValueException;
 use App\Core\Arr;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
+use App\Contracts\Dto\Model as ModelContract;
 use App\Enums\JobStatus;
 use App\Enums\Status;
 use App\Models\Division;
@@ -292,6 +295,36 @@ readonly class EmployeeRepository
 
             return $employee;
         });
+    }
+
+    /**
+     * Stores the party, documents, phones and professional block of Get Employee details mapped to DTOs.
+     * An uninitialized section keeps the stored rows; an empty section removes them.
+     *
+     * @param  Employee|EmployeeRequest  $employee
+     * @param  PartyData  $party
+     * @param  ProfessionalData  $professional
+     * @return Employee|EmployeeRequest
+     * @throws Throwable
+     */
+    public function saveDetails(Employee|EmployeeRequest $employee, PartyData $party, ProfessionalData $professional): Employee|EmployeeRequest
+    {
+        $attributes = static fn (?array $items): ?array => $items === null
+            ? null
+            : array_map(static fn (ModelContract $item): array => $item->toModel()->getAttributes(), $items);
+
+        $scienceDegrees = $attributes($professional->scienceDegrees ?? null);
+
+        return $this->updateDetails(
+            $employee,
+            $party->toModel()->getAttributes(),
+            $attributes($party->documents ?? null),
+            $attributes($party->phones ?? null),
+            $attributes($professional->educations ?? null),
+            $attributes($professional->specialities ?? null),
+            $attributes($professional->qualifications ?? null),
+            $scienceDegrees === null ? null : ($scienceDegrees[0] ?? [])
+        );
     }
 
     /**

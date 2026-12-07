@@ -110,7 +110,7 @@ class PartyVerificationTest extends TestCase
             config('ehealth.api.oauth.bearer_token') => 'test-token',
         ]);
 
-        return compact('legalEntity', 'party', 'user');
+        return compact('legalEntity', 'party', 'user', 'employee');
     }
 
     public function test_verification_index_renders_local_data_without_api_calls(): void
@@ -132,7 +132,7 @@ class PartyVerificationTest extends TestCase
     {
         Bus::fake();
 
-        ['legalEntity' => $legalEntity, 'party' => $party] = $this->createVerificationFixture('VERIFICATION_NEEDED');
+        ['legalEntity' => $legalEntity, 'party' => $party, 'employee' => $employee] = $this->createVerificationFixture('VERIFICATION_NEEDED');
 
         $tokenKey = config('ehealth.api.oauth.bearer_token');
         $scopesKey = config('ehealth.api.oauth.token_scopes');
@@ -143,7 +143,7 @@ class PartyVerificationTest extends TestCase
         ]);
 
         $listItem = [
-            'party_id' => $party->uuid,
+            'employee_id' => $employee->uuid,
             'verification_status' => 'VERIFIED',
             'details' => [
                 'drfo' => ['verification_status' => 'VERIFIED'],
@@ -154,7 +154,7 @@ class PartyVerificationTest extends TestCase
 
         $mockResponse = Mockery::mock(EHealthResponse::class);
         $mockResponse->shouldReceive('validate')->andReturn([$listItem]);
-        $mockResponse->shouldReceive('map')->andReturn([$party->uuid => $listItem]);
+        $mockResponse->shouldReceive('map')->andReturn([$listItem]);
         $mockResponse->shouldReceive('isNotLast')->andReturn(false);
 
         $mockPartyApi = Mockery::mock(PartyApi::class);
@@ -182,7 +182,7 @@ class PartyVerificationTest extends TestCase
     {
         Bus::fake();
 
-        ['legalEntity' => $legalEntity, 'party' => $party] = $this->createVerificationFixture('VERIFICATION_NEEDED');
+        ['legalEntity' => $legalEntity, 'party' => $party, 'employee' => $employee] = $this->createVerificationFixture('VERIFICATION_NEEDED');
 
         $tokenKey = config('ehealth.api.oauth.bearer_token');
         $scopesKey = config('ehealth.api.oauth.token_scopes');
@@ -193,6 +193,7 @@ class PartyVerificationTest extends TestCase
         ]);
 
         $listItem = [
+            'employee_id' => $employee->uuid,
             'party_id' => $party->uuid,
             'verification_status' => 'NOT_VERIFIED',
             'details' => [
@@ -204,7 +205,7 @@ class PartyVerificationTest extends TestCase
 
         $mockResponse = Mockery::mock(EHealthResponse::class);
         $mockResponse->shouldReceive('validate')->andReturn([$listItem]);
-        $mockResponse->shouldReceive('map')->andReturn([$party->uuid => $listItem]);
+        $mockResponse->shouldReceive('map')->andReturn([$listItem]);
         $mockResponse->shouldReceive('isNotLast')->andReturn(true);
 
         $mockPartyApi = Mockery::mock(PartyApi::class);

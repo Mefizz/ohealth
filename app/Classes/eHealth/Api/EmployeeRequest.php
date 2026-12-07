@@ -91,7 +91,16 @@ class EmployeeRequest extends EHealthRequest
         ];
     }
 
-    // Trasform Employee Request data received from eHealth to the format suitable for save to DB
+    /**
+     * Maps Get Employee Request by ID data to employee_requests columns.
+     * inserted_at and created_at are stored in the application timezone.
+     *
+     * @param  array<string, mixed>  $ehealthData  Validated Get Employee Request by ID data.
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @param  int|null  $userId  Local user with the request email.
+     * @param  int|null  $partyId  Local party of the request.
+     * @return array<string, mixed>
+     */
     public function mapRequestCreate(array $ehealthData, LegalEntity $legalEntity, ?int $userId = null, ?int $partyId = null): array
     {
         $mappedData['legal_entity_id'] = $legalEntity->id;
@@ -129,8 +138,9 @@ class EmployeeRequest extends EHealthRequest
                     $mappedData['email'] = $value;
                     break;
                 case 'inserted_at':
-                    $mappedData['inserted_at'] = Carbon::parse($value)->format('Y-m-d H:i:s');
-                    $mappedData['created_at'] = $value;
+                    $insertedAt = Carbon::parse($value)->setTimezone(config('app.timezone'));
+                    $mappedData['inserted_at'] = $insertedAt->format('Y-m-d H:i:s');
+                    $mappedData['created_at'] = $insertedAt;
                     break;
                 case 'status':
                     $mappedData['status'] = $value;
@@ -195,6 +205,52 @@ class EmployeeRequest extends EHealthRequest
         $url = $getEndpoint . '/' . $uuid;
 
         return $this->get($url);
+    }
+
+    /**
+     * Get Employee ID by Employee Request ID with the MIS token: employee_id of the position created by the approval.
+     *
+     * Uses the MIS token and MIS API key instead of the user token (scope event:read).
+     * The MIS token may be missing or expired, so callers must handle its errors and use their fallback matching.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-medical-service-provider-integration-layer/GET/api/mis/employee_requests/{id}
+     *
+     * @param  string  $uuid  Employee request id in eHealth.
+     * @return PromiseInterface|EHealthResponse Response with the validateEmployeeId() validator attached.
+     * @throws RuntimeException When the MIS token or MIS API key is not configured.
+     * @throws EHealthConnectionException When eHealth is unreachable.
+     * @throws EHealthResponseException When eHealth rejects the MIS token or returns an error status.
+     */
+    public function getEmployeeIdWithMisToken(string $uuid): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateEmployeeId(...));
+
+        return $this->asMis()->get('/api/mis/employee_requests/' . $uuid);
+    }
+
+    /**
+     * Validates the Get Employee ID by Employee Request ID response.
+     *
+     * @param  EHealthResponse  $response  The response from the eHealth API.
+     * @return array The validated data.
+     */
+    protected function validateEmployeeId(EHealthResponse $response): array
+    {
+        $validator = Validator::make(self::replaceEHealthPropNames($response->getData()), [
+            'uuid' => 'required|uuid',
+            'employee_id' => 'nullable|uuid',
+            'status' => 'required|string|in:NEW,REJECTED,APPROVED,EXPIRED',
+            'updated_at' => 'nullable|date',
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'EHealth EmployeeRequest employee id validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+            $validator->validate();
+        }
+
+        return $validator->validated();
     }
 
     /**

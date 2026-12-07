@@ -62,6 +62,7 @@ class EmployeeEdit extends AbstractEmployeeFormManager
 
         $this->canEnterEmail = blank($this->form->party['email'] ?? null);
         $this->lockedEmail = $this->canEnterEmail ? null : $this->form->party['email'];
+        $this->warnAboutIncompleteDocuments($employee->party, $legalEntity->id);
     }
 
     public function boot(): void
@@ -157,12 +158,11 @@ class EmployeeEdit extends AbstractEmployeeFormManager
         return $newRequest;
     }
 
-    /**
-     * The render method. It doesn't need to pass any data, because the template
-     * is already bound to the component's public properties (like $this->form).
-     */
     public function render(): View
     {
-        return view('livewire.employee.employee-edit')->with('pageTitle', $this->pageTitle);
+        return view('livewire.employee.employee-edit', [
+            'pageTitle' => $this->pageTitle,
+            'documentParty' => $this->employee?->party,
+        ]);
     }
 }

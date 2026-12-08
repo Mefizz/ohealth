@@ -335,8 +335,8 @@
                                 {{-- Email: 1 = plain text; 2+ = toggle to reveal all --}}
                                 @php
                                     $emailsCollection = $employees
-                                        ->map(fn ($emp) => $emp->loadMissing('users')->users?->map(fn ($user) => $user->email))
-                                        ->flatten()
+                                        ->flatMap(fn ($emp) => $emp->loadMissing('users')->users->pluck('email'))
+                                        ->merge($employees->map(fn ($emp) => $emp->latestRequestWithEmail?->email))
                                         ->filter()
                                         ->unique()
                                         ->values();
@@ -462,7 +462,8 @@
                                             @php
                                                 $positionEmail = $party->loadMissing('users')->users
                                                     ->where(fn ($user) => $user->id === $position->user_id)
-                                                    ->first()?->email;
+                                                    ->first()?->email
+                                                    ?? $position->latestRequestWithEmail?->email;
                                             @endphp
                                             <tr>
                                                 <td class="td-input align-top break-words whitespace-normal">

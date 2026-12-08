@@ -276,10 +276,11 @@ readonly class EmployeeRepository
             ->leftJoinSub($employeesQuery, 'emp_stat', 'parties.id', '=', 'emp_stat.party_id')
             ->with([
                 'phones',
+                'users',
                 'employees' => fn ($q) => $q
                     ->where('legal_entity_id', $legalEntityId)
                     ->orderByDesc('updated_at')
-                    ->with(['division']),
+                    ->with(['division', 'users', 'latestRequestWithEmail']),
             ])
             ->orderByRaw("COALESCE(emp_stat.last_employee_at, '1970-01-01') DESC");
     }

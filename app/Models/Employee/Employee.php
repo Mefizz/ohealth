@@ -22,6 +22,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 
@@ -83,6 +84,17 @@ class Employee extends BaseEmployee
     public function users(): BelongsToMany
     {
         return $this->belongsToMany(User::class, 'employee_users', 'employee_id', 'user_id');
+    }
+
+    /**
+     * The latest employee request of the position that holds an e-mail.
+     *
+     * @return HasOne<EmployeeRequest, $this>
+     */
+    public function latestRequestWithEmail(): HasOne
+    {
+        return $this->hasOne(EmployeeRequest::class, 'employee_id')
+            ->ofMany(['id' => 'max'], fn (Builder $query) => $query->whereNotNull('email'));
     }
 
     public function declarations(): HasMany

@@ -220,12 +220,14 @@ class EmployeeIndex extends EmployeeComponent
             }
         }
 
-        // 3. Filter: Email (via Users on Party)
+        // 3. Filter: Email (users of the party or the latest request of a position)
         if (!empty($this->filter['email'])) {
-            $query->whereHas(
-                'users',
-                fn ($q) => $q->where('email', 'ILIKE', '%' . $this->filter['email'] . '%')
-            );
+            $email = '%' . $this->filter['email'] . '%';
+            $query->where(fn (Builder $q) => $q
+                ->whereHas('users', fn ($users) => $users->where('email', 'ILIKE', $email))
+                ->orWhereHas('employees', fn ($employees) => $employees
+                    ->where('legal_entity_id', $this->legalEntity->id)
+                    ->whereHas('latestRequestWithEmail', fn ($request) => $request->where('email', 'ILIKE', $email))));
         }
 
         // 4. Filter: Phone

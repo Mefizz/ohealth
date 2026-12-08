@@ -8,14 +8,17 @@ use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Livewire\Employee\EmployeeIndex;
 use App\Models\Employee\Employee;
+use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
 use App\Models\User;
+use App\Repositories\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionMethod;
+use ReflectionProperty;
 use Tests\TestCase;
 
 class EmployeeIndexSearchTest extends TestCase
@@ -168,6 +171,65 @@ class EmployeeIndexSearchTest extends TestCase
         $this->assertStringContainsString('users', $query->toSql());
         $this->assertContains($party->id, $ids->all());
         $this->assertCount(1, $ids);
+    }
+
+    #[Test]
+    public function email_filter_matches_the_latest_request_email_of_a_position(): void
+    {
+        [$legalEntity, $party] = $this->createLegalEntityWithParty(
+            firstName: 'Іван',
+            lastName: 'Петренко',
+            secondName: 'Олегович',
+        );
+        $this->createLegalEntityWithParty(
+            firstName: 'Марія',
+            lastName: 'Коваленко',
+            secondName: 'Іванівна',
+            legalEntity: $legalEntity,
+        );
+        $this->createRequestFor($party->employees()->firstOrFail(), 'invited@example.com');
+
+        $component = new EmployeeIndex();
+        $component->search = '';
+        $component->status = [];
+        $component->filter = [
+            'phone' => '',
+            'email' => 'invited@',
+            'role' => '',
+            'position' => '',
+            'division_id' => '',
+            'tax_id' => '',
+            'verification_status' => '',
+        ];
+        (new ReflectionProperty(EmployeeIndex::class, 'legalEntity'))->setValue($component, $legalEntity);
+
+        $query = Party::query();
+        (new ReflectionMethod(EmployeeIndex::class, 'applyDatabaseFilters'))->invoke($component, $query);
+
+        $this->assertSame([$party->id], $query->pluck('id')->all());
+    }
+
+    #[Test]
+    public function registry_loads_the_latest_request_email_of_positions(): void
+    {
+        [$legalEntity, $party] = $this->createLegalEntityWithParty(
+            firstName: 'Іван',
+            lastName: 'Петренко',
+            secondName: 'Олегович',
+        );
+        $employee = $party->employees()->firstOrFail();
+        $this->createRequestFor($employee, 'old@example.com');
+        $this->createRequestFor($employee, 'current@example.com');
+        $this->createRequestFor($employee, null);
+
+        $loaded = Repository::employee()->getPartiesWithLatestActivityQuery($legalEntity->id)
+            ->whereKey($party->id)
+            ->firstOrFail();
+
+        $position = $loaded->employees->firstOrFail();
+        $this->assertTrue($position->relationLoaded('latestRequestWithEmail'));
+        $this->assertSame('current@example.com', $position->latestRequestWithEmail?->email);
+        $this->assertTrue($loaded->relationLoaded('users'));
     }
 
     #[Test]
@@ -441,6 +503,21 @@ class EmployeeIndexSearchTest extends TestCase
         ]);
 
         return [$legalEntity, $party];
+    }
+
+    private function createRequestFor(Employee $employee, ?string $email): EmployeeRequest
+    {
+        return EmployeeRequest::create([
+            'uuid' => (string) Str::uuid(),
+            'legal_entity_id' => $employee->legal_entity_id,
+            'party_id' => $employee->party_id,
+            'employee_id' => $employee->id,
+            'employee_type' => Role::DOCTOR->value,
+            'position' => 'P1',
+            'start_date' => now()->format('Y-m-d'),
+            'status' => 'APPROVED',
+            'email' => $email,
+        ]);
     }
 
     /**

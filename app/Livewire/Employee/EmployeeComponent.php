@@ -13,6 +13,9 @@ use App\Enums\JobStatus;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\Status;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\Employee\Employee;
 use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
@@ -278,7 +281,7 @@ abstract class EmployeeComponent extends Component
         try {
             $token = session()->get(config('ehealth.api.oauth.bearer_token'));
             if (!$token) {
-                throw new \RuntimeException('Сесія eHealth не активна. Будь ласка, перезайдіть.');
+                throw new RuntimeException('Сесія eHealth не активна. Будь ласка, перезайдіть.');
             }
 
             // 2. Close pending requests
@@ -319,6 +322,18 @@ abstract class EmployeeComponent extends Component
 
             return true;
 
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException $e) {
+            Log::error('Single Employee Sync Failed: eHealth request', [
+                'employee_id' => $employee->id,
+                'error' => $e->getMessage()
+            ]);
+
+            $this->dispatch('flashMessage', [
+                'message' => __('employees.sync.ehealth_error', ['error' => $e->getMessage()]),
+                'type' => 'error'
+            ]);
+
+            return false;
         } catch (\Exception $e) {
             Log::error('Single Employee Sync Failed', [
                 'employee_id' => $employee->id,

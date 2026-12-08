@@ -115,8 +115,8 @@ class EmployeeEditDocumentIssuanceTest extends TestCase
         $component = new EmployeeEdit();
         $component->form = new EmployeeForm($component, 'form');
         (new ReflectionProperty(EmployeeEdit::class, 'employee'))->setValue($component, $employee->fresh());
-        $component->isPersonalDataLocked = true;
-        $component->form->employeeType = $employee->employeeType;
+        $component->form->hydrate($employee->fresh());
+        (new ReflectionMethod(EmployeeEdit::class, 'lockPersonalData'))->invoke($component);
         $component->form->documents = $submitted;
 
         (new ReflectionMethod(EmployeeEdit::class, 'restoreLockedPersonalData'))->invoke($component);

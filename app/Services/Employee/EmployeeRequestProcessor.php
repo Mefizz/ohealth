@@ -45,7 +45,7 @@ class EmployeeRequestProcessor
      */
     protected ?string $token = null;
 
-    public function __construct(private EmployeeRequestMatcher $matcher)
+    public function __construct(protected EmployeeRequestMatcher $matcher)
     {
     }
 
@@ -206,7 +206,7 @@ class EmployeeRequestProcessor
                     ['request_id' => $request->id]
                 );
                 // [EN: Throw an exception to halt the transaction if Tax ID is missing]
-                throw new \RuntimeException('Cannot apply approved request: Tax ID is missing.');
+                throw new RuntimeException('Cannot apply approved request: Tax ID is missing.');
             }
 
             // 2. Resolve Employee and Party UUIDs (from eHealth request details, MIS lookup or Tax ID search)
@@ -222,7 +222,7 @@ class EmployeeRequestProcessor
             }
 
             if (!$employeeUuid) {
-                throw new \RuntimeException(
+                throw new RuntimeException(
                     "Critical: Could not resolve Employee UUID from eHealth by searching Tax ID for Request {$request->id}"
                 );
             }
@@ -236,7 +236,7 @@ class EmployeeRequestProcessor
             }
 
             if ($employee && !Repository::employee()->requestMatchesEmployee($request, $employee)) {
-                throw new \RuntimeException('Cannot apply employee request to a different employee or position.');
+                throw new RuntimeException('Cannot apply employee request to a different employee or position.');
             }
 
             $isNew = false;
@@ -398,7 +398,7 @@ class EmployeeRequestProcessor
     /**
      * eHealth request updated_at in the application timezone is the authoritative applied_at for terminal statuses.
      */
-    private function remoteAppliedAt(array $remoteData): Carbon
+    protected function remoteAppliedAt(array $remoteData): Carbon
     {
         return filled($remoteData['updated_at'] ?? null)
             ? Carbon::parse($remoteData['updated_at'])->setTimezone(config('app.timezone'))
@@ -464,7 +464,7 @@ class EmployeeRequestProcessor
      * @param  string  $taxId
      * @return array|null Validated eHealth employee with uuid and party.uuid.
      */
-    private function resolveRemoteEmployee(EmployeeRequest $request, string $taxId): ?array
+    protected function resolveRemoteEmployee(EmployeeRequest $request, string $taxId): ?array
     {
         $legalEntityUuid = $request->loadMissing('legalEntity')->legalEntity->uuid;
 
@@ -677,7 +677,7 @@ class EmployeeRequestProcessor
      * this role globally or in the legal entity of the request
      * and restores the default guard and the permissions team afterwards.
      */
-    private function assignUserRoles(Employee $employee, int $legalEntityId, ?int $requestUserId = null): void
+    protected function assignUserRoles(Employee $employee, int $legalEntityId, ?int $requestUserId = null): void
     {
         // Link User to Party if missing (critical for the User->Employee relation)
         if ($requestUserId && $employee->partyId) {
@@ -705,7 +705,7 @@ class EmployeeRequestProcessor
         $roleName = $employee->employeeType;
         $guards = $roleName
             ? Role::whereName($roleName)
-                ->whereIn('guard_name', array_keys((array) config('auth.guards')))
+                ->whereIn('guard_name', activeGuards())
                 ->where(static fn (Builder $query) => $query->whereNull('legal_entity_id')->orWhere('legal_entity_id', $legalEntityId))
                 ->pluck('guard_name')
                 ->unique()

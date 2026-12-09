@@ -171,6 +171,23 @@ class Employee extends BaseEmployee
             ->whereIsActive(true);
     }
 
+    /**
+     * Rows of the position with the given eHealth id whose status and end date are unchanged since it was loaded.
+     *
+     * @param  Builder  $query
+     * @param  Employee  $employee  Position loaded before the update.
+     * @param  string  $uuid  Position id from the eHealth response.
+     * @return Builder
+     */
+    #[Scope]
+    protected function unchangedSinceLoaded(Builder $query, Employee $employee, string $uuid): Builder
+    {
+        return $query->whereKey($employee->id)
+            ->whereUuid(strtolower($uuid))
+            ->where('status', $employee->getRawOriginal('status'))
+            ->where('end_date', $employee->getRawOriginal('end_date'));
+    }
+
     #[Scope]
     protected function forParty(Builder $query, int $partyId): Builder
     {
@@ -284,6 +301,32 @@ class Employee extends BaseEmployee
             ->where('is_active', true)
             ->whereNotNull('user_id')
             ->orderBy('inserted_at', 'desc');
+    }
+
+    /**
+     * APPROVED positions of the legal entity that are registered in eHealth (have a uuid).
+     *
+     * @param  Builder  $query
+     * @param  int  $legalEntityId
+     * @return Builder
+     */
+    #[Scope]
+    protected function registeredActive(Builder $query, int $legalEntityId): Builder
+    {
+        return $query->filterByLegalEntityId($legalEntityId)
+            ->where('status', Status::APPROVED->value)
+            ->whereNotNull('uuid');
+    }
+
+    /**
+     * APPROVED OWNER positions of the legal entity, with or without a user.
+     */
+    #[Scope]
+    protected function currentOwners(Builder $query, int $legalEntityId): Builder
+    {
+        return $query->where('legal_entity_id', $legalEntityId)
+            ->where('employee_type', Role::OWNER)
+            ->where('status', Status::APPROVED);
     }
 
     /**

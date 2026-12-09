@@ -20,17 +20,21 @@ class EmployeePositionAdd extends AbstractEmployeeFormManager
     public ?int $partyId = null;
     protected ?Party $party = null;
 
+    /**
+     * Loads the party's personal data for a new position.
+     */
     public function mount(LegalEntity $legalEntity, Party $party): void
     {
         $this->authorize('create', [EmployeeRequest::class, $party]);
 
         $this->loadDictionaries();
         $this->loadDivisions($legalEntity);
-        $this->isPersonalDataLocked = true;
         $this->party = $party;
         $this->partyId = $party->id;
         $this->form->hydrate($this->party);
         $this->form->resetPositionFields();
+        $this->lockPersonalData();
+        $this->warnAboutIncompleteDocuments($party, $legalEntity->id);
         $this->pageTitle = __('forms.add_position') . ' - ' . ($party->fullName ?? '');
 
         $users = $party->usersWithEmployeeInLegalEntity($legalEntity->id);
@@ -94,7 +98,10 @@ class EmployeePositionAdd extends AbstractEmployeeFormManager
 
     public function render(): View
     {
-        return view('livewire.employee.employee-position-add')->with('pageTitle', $this->pageTitle);
+        return view('livewire.employee.employee-position-add', [
+            'pageTitle' => $this->pageTitle,
+            'documentParty' => $this->party,
+        ]);
     }
 
     /**

@@ -13,10 +13,13 @@ use App\Exceptions\EHealth\EHealthConnectionException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class Employee extends EHealthRequest
 {
     public const string URL = '/api/employees';
+
+    public const string STATS_URL = '/api/stats/employees';
 
     /**
      * If true, groups the response by entities associated with the employee, e.g., employee itself, party, educations, specialities, etc.
@@ -56,6 +59,64 @@ class Employee extends EHealthRequest
         $this->groupByEntities = $groupByEntities;
 
         return $this->get(self::URL . '/' . $uuid, $query);
+    }
+
+    /**
+     * Get Employee short details: position and party name of the employee.
+     *
+     * Documented in the preprod General MIS API 9.15.9 and absent from the prod 9.15.3 specification. Scope employee:read.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-medical-service-provider-integration-layer/GET/api/employees/{employee_id}/short
+     *
+     * @param  string  $uuid  Employee id in eHealth.
+     * @return PromiseInterface|EHealthResponse Response with the validateShortDetails() validator attached.
+     * @throws EHealthConnectionException
+     */
+    public function getShortDetails(string $uuid): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateShortDetails(...));
+
+        return $this->get(self::URL . '/' . $uuid . '/short');
+    }
+
+    /**
+     * Search Employees: public search of employees with their division and legal entity.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-portal-and-reports/GET/api/stats/employees
+     *
+     * @param  array  $filters  Query parameters documented for the operation, e.g. division_id, full_name, speciality.
+     * @param  int  $page  The page number to fetch.
+     * @return PromiseInterface|EHealthResponse Response with the validateSearch() validator attached.
+     * @throws EHealthConnectionException
+     */
+    public function search(array $filters, int $page = 1): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateSearch(...));
+        $this->setDefaultPageSize();
+
+        $mergedQuery = array_merge(
+            $this->options['query'] ?? [],
+            $filters,
+            ['page' => $page]
+        );
+
+        return $this->get(self::STATS_URL, $mergedQuery);
+    }
+
+    /**
+     * Search Employee Details: public details of an employee with party, division and legal entity.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-portal-and-reports/GET/api/stats/employees/{id}
+     *
+     * @param  string  $uuid  Employee id in eHealth.
+     * @return PromiseInterface|EHealthResponse Response with the validateSearchDetails() validator attached.
+     * @throws EHealthConnectionException
+     */
+    public function searchDetails(string $uuid): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateSearchDetails(...));
+
+        return $this->get(self::STATS_URL . '/' . $uuid);
     }
 
     /**
@@ -284,6 +345,166 @@ class Employee extends EHealthRequest
             'scienceDegree' => $section($doctorData, $receivedDoctorData, 'science_degree'),
             'division' => $validated['division'] ?? null,
         ];
+    }
+
+    /**
+     * Validates the Get Employee short details response.
+     *
+     * @param  EHealthResponse  $response  The response from the eHealth API.
+     * @return array The validated data with id renamed to uuid.
+     * @throws ValidationException
+     */
+    protected function validateShortDetails(EHealthResponse $response): array
+    {
+        return $this->validateWithRules(self::replaceEHealthPropNames($response->getData()), [
+            'uuid' => 'required|uuid',
+            'position' => 'required|string',
+            'party' => 'required|array',
+            'party.uuid' => 'required|uuid',
+            'party.first_name' => 'required|string',
+            'party.last_name' => 'required|string',
+            'party.second_name' => 'nullable|string',
+        ], 'short details');
+    }
+
+    /**
+     * Validates the Search Employees response items.
+     *
+     * @param  EHealthResponse  $response  The response from the eHealth API.
+     * @return array The validated items with id renamed to uuid.
+     * @throws ValidationException
+     */
+    protected function validateSearch(EHealthResponse $response): array
+    {
+        $items = array_map(
+            static fn (mixed $item): mixed => is_array($item) ? self::replaceEHealthPropNames($item) : $item,
+            $response->getData()
+        );
+
+        return $this->validateWithRules($items, [
+            '*' => 'required|array',
+            '*.uuid' => 'required|uuid',
+            '*.party' => 'sometimes|array',
+            '*.party.uuid' => 'required_with:*.party|uuid',
+            '*.party.first_name' => 'required_with:*.party|string',
+            '*.party.last_name' => 'required_with:*.party|string',
+            '*.party.second_name' => 'nullable|string',
+            '*.party.is_available' => 'required_with:*.party|boolean',
+            '*.party.specialities' => 'present_with:*.party|array',
+            ...$this->specialityRules('*.party.specialities.*'),
+            '*.division' => 'required|array',
+            '*.division.uuid' => 'required|uuid',
+            '*.division.name' => 'required|string',
+            '*.division.addresses' => 'nullable|array',
+            '*.legal_entity' => 'required|array',
+            '*.legal_entity.uuid' => 'required|uuid',
+            '*.legal_entity.name' => 'required|string',
+            '*.legal_entity.status' => 'required|string|in:ACTIVE,SUSPENDED,CLOSED',
+        ], 'search');
+    }
+
+    /**
+     * Validates the Search Employee Details response.
+     *
+     * @param  EHealthResponse  $response  The response from the eHealth API.
+     * @return array The validated data with id renamed to uuid.
+     * @throws ValidationException
+     */
+    protected function validateSearchDetails(EHealthResponse $response): array
+    {
+        return $this->validateWithRules(self::replaceEHealthPropNames($response->getData()), [
+            'uuid' => 'required|uuid',
+            'position' => 'required|string',
+            'employee_type' => 'required|string',
+            'party' => 'sometimes|array',
+            'party.uuid' => 'required_with:party|uuid',
+            'party.first_name' => 'required_with:party|string',
+            'party.last_name' => 'required_with:party|string',
+            'party.second_name' => 'nullable|string',
+            'party.is_available' => 'required_with:party|boolean',
+            'party.minfin_validation_status' => 'required_with:party|string',
+            'party.verification_status' => 'nullable|string',
+            'party.working_experience' => 'nullable|numeric',
+            'party.about_myself' => 'nullable|string',
+            'party.educations' => 'present_with:party|array',
+            'party.educations.*.country' => 'required|string',
+            'party.educations.*.city' => 'required|string',
+            'party.educations.*.institution_name' => 'required|string',
+            'party.educations.*.issued_date' => 'nullable|date',
+            'party.educations.*.diploma_number' => 'required|string',
+            'party.educations.*.degree' => 'required|string',
+            'party.educations.*.speciality' => 'required|string',
+            'party.qualifications' => 'nullable|array',
+            'party.qualifications.*.type' => 'required|string',
+            'party.qualifications.*.institution_name' => 'required|string',
+            'party.qualifications.*.speciality' => 'required|string',
+            'party.qualifications.*.issued_date' => 'required|date',
+            'party.qualifications.*.certificate_number' => 'required|string',
+            'party.qualifications.*.valid_to' => 'nullable|date',
+            'party.qualifications.*.additional_info' => 'nullable|string',
+            'party.specialities' => 'present_with:party|array',
+            ...$this->specialityRules('party.specialities.*'),
+            'party.science_degree' => 'nullable|array',
+            'party.science_degree.country' => 'required_with:party.science_degree|string',
+            'party.science_degree.city' => 'required_with:party.science_degree|string',
+            'party.science_degree.degree' => 'required_with:party.science_degree|string',
+            'party.science_degree.institution_name' => 'required_with:party.science_degree|string',
+            'party.science_degree.diploma_number' => 'required_with:party.science_degree|string',
+            'party.science_degree.speciality' => 'required_with:party.science_degree|string',
+            'party.science_degree.issued_date' => 'nullable|date',
+            'division' => 'required|array',
+            'division.uuid' => 'required|uuid',
+            'division.name' => 'required|string',
+            'division.type' => 'required|string|in:CLINIC,AMBULANT_CLINIC,FAP',
+            'division.addresses' => 'required|array',
+            'division.addresses.country' => 'required|string|in:UA',
+            'legal_entity' => 'required|array',
+            'legal_entity.uuid' => 'required|uuid',
+            'legal_entity.name' => 'required|string',
+            'legal_entity.status' => 'required|string|in:ACTIVE,SUSPENDED,CLOSED',
+        ], 'search details');
+    }
+
+    /**
+     * Rules of a speciality item returned by the public search operations.
+     *
+     * @param  string  $prefix  Validation key of the speciality item, e.g. party.specialities.*.
+     * @return array<string, string>
+     */
+    protected function specialityRules(string $prefix): array
+    {
+        return [
+            $prefix . '.speciality' => 'required|string',
+            $prefix . '.speciality_officio' => 'required|boolean',
+            $prefix . '.level' => 'required|string',
+            $prefix . '.qualification_type' => 'required|string',
+            $prefix . '.attestation_name' => 'required|string',
+            $prefix . '.attestation_date' => 'required|date',
+            $prefix . '.valid_to_date' => 'nullable|date',
+            $prefix . '.certificate_number' => 'required|string',
+        ];
+    }
+
+    /**
+     * Validates response data with the given rules and logs the failure to the eHealth error channel.
+     *
+     * @param  array  $data  Response data to validate.
+     * @param  array  $rules  Laravel validation rules.
+     * @param  string  $operation  Operation name used in the log message.
+     * @return array The validated data.
+     * @throws ValidationException
+     */
+    protected function validateWithRules(array $data, array $rules, string $operation): array
+    {
+        $validator = Validator::make($data, $rules);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                "EHealth Employee {$operation} validation failed: " . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return $validator->validate();
     }
 
     /**

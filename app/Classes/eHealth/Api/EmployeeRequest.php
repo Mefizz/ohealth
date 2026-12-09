@@ -17,6 +17,7 @@ use App\Models\Division;
 use App\Models\LegalEntity;
 use Carbon\Carbon;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Log;
 use RuntimeException;
 use Validator;
@@ -27,6 +28,11 @@ class EmployeeRequest extends EHealthRequest
      * The API endpoint for employee requests.
      */
     public const string ENDPOINT = '/api/v2/employee_requests';
+
+    /**
+     * The documented path prefix of the Approve or Reject Employee Request operation, without the /api segment.
+     */
+    public const string ACTIONS_URL = '/employee_requests';
 
     /**
      * Creates a new Employee Request in eHealth using a signed data payload.
@@ -216,6 +222,60 @@ class EmployeeRequest extends EHealthRequest
         $this->setValidator($this->validateEmployeeId(...));
 
         return $this->asMis()->get('/api/mis/employee_requests/' . $uuid);
+    }
+
+    /**
+     * Approve or Reject Employee Request with the approve action: NEW -> APPROVED.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-portal-and-reports/POST/employee_requests/{id}/actions/{action}
+     *
+     * @param  string  $uuid  Employee request id in eHealth.
+     * @return PromiseInterface|EHealthResponse Response with the validateAction() validator attached.
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     */
+    public function approve(string $uuid): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateAction(...));
+
+        return $this->post(self::ACTIONS_URL . '/' . $uuid . '/actions/approve');
+    }
+
+    /**
+     * Approve or Reject Employee Request with the reject action: NEW -> REJECTED.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-portal-and-reports/POST/employee_requests/{id}/actions/{action}
+     *
+     * @param  string  $uuid  Employee request id in eHealth.
+     * @return PromiseInterface|EHealthResponse Response with the validateAction() validator attached.
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     */
+    public function reject(string $uuid): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateAction(...));
+
+        return $this->post(self::ACTIONS_URL . '/' . $uuid . '/actions/reject');
+    }
+
+    /**
+     * Validates the Approve or Reject Employee Request response: data is an empty object.
+     *
+     * @param  EHealthResponse  $response  The response from the eHealth API.
+     * @return array The validated data.
+     * @throws ValidationException
+     */
+    protected function validateAction(EHealthResponse $response): array
+    {
+        $validator = Validator::make(['data' => $response->json('data')], [
+            'data' => 'present|array',
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'EHealth EmployeeRequest action validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return $validator->validate()['data'];
     }
 
     /**

@@ -25,9 +25,13 @@ use App\Livewire\Employee\EmployeeComponent;
 use App\Livewire\Employee\Concerns\DeletesEmployeeRequestDraft;
 use Illuminate\Pagination\LengthAwarePaginator;
 use App\Notifications\EmployeeRequestSyncCompleted;
-use App\Services\Employee\EmployeeRequestProcessor;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Notifications\SyncNotification;
+use App\Repositories\Repository;
+use App\Models\Employee\Employee;
+use App\Enums\Status;
+use BackedEnum;
+use Throwable;
 
 class EmployeeRequestIndex extends EmployeeComponent
 {
@@ -135,7 +139,7 @@ class EmployeeRequestIndex extends EmployeeComponent
         $this->resetPage();
     }
 
-    public function syncOne(int $requestId, EmployeeRequestProcessor $processor): void
+    public function syncOne(int $requestId): void
     {
         Log::info("[SyncOne] Started for Request ID: {$requestId}");
 
@@ -171,13 +175,13 @@ class EmployeeRequestIndex extends EmployeeComponent
         }
 
         try {
-            $result = $processor->syncSinglePendingRequest($localRequest, legalEntity());
+            $result = $this->syncPendingRequest($localRequest, legalEntity());
 
             $type = match ($result['outcome']) {
-                EmployeeRequestProcessor::OUTCOME_APPROVED => 'success',
-                EmployeeRequestProcessor::OUTCOME_PENDING,
-                EmployeeRequestProcessor::OUTCOME_REJECTED,
-                EmployeeRequestProcessor::OUTCOME_EXPIRED => 'info',
+                EmployeeRequest::SYNC_APPROVED => 'success',
+                EmployeeRequest::SYNC_PENDING,
+                EmployeeRequest::SYNC_REJECTED,
+                EmployeeRequest::SYNC_EXPIRED => 'info',
                 default => 'error',
             };
 
@@ -200,7 +204,7 @@ class EmployeeRequestIndex extends EmployeeComponent
      * Mass synchronization.
      * Process 1st page synchronously, dispatch Job for the rest.
      */
-    public function sync(EmployeeRequestProcessor $processor): void
+    public function sync(): void
     {
         if (Auth::user()->cannot('viewAny', EmployeeRequest::class)) {
             session()->flash('error', __('У вас немає дозволу на синхронізацію заявок'));
@@ -264,7 +268,7 @@ class EmployeeRequestIndex extends EmployeeComponent
 
         // 2. Process Page 1 immediately
         $validatedData = $response->validate();
-        $processor->processBatch($validatedData, legalEntity());
+        $this->syncRequestsPage($validatedData, legalEntity());
         // Store result for dispatched jobs
         $batch = null;
 
@@ -364,6 +368,210 @@ class EmployeeRequestIndex extends EmployeeComponent
         }
 
         return false;
+    }
+
+    /**
+     * Synchronizes one pending local request with Get Employee Request by ID and applies it when eHealth approved it.
+     *
+     * @param  EmployeeRequest  $request  Pending local request with an eHealth UUID.
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @return array{outcome: string, message: string} Outcome is one of the EmployeeRequest::SYNC_* constants.
+     * @throws Throwable
+     */
+    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity): array
+    {
+        if (!$request->isPendingEhealth() || !$request->uuid) {
+            return [
+                'outcome' => EmployeeRequest::SYNC_FAILED,
+                'message' => __('employees.sync.employee_request_not_pending'),
+            ];
+        }
+
+        $request->loadMissing(['revision', 'employee', 'party', 'division']);
+
+        if (!session()->get(config('ehealth.api.oauth.bearer_token'))) {
+            return [
+                'outcome' => EmployeeRequest::SYNC_FAILED,
+                'message' => __('employees.sync.session_token_missing'),
+            ];
+        }
+
+        $remoteData = EHealth::employeeRequest()
+            ->getDetails($request->uuid)
+            ->validate();
+
+        $remoteStatus = $remoteData['status'] instanceof BackedEnum
+            ? $remoteData['status']->value
+            : $remoteData['status'];
+
+        switch ($remoteStatus) {
+            case 'REJECTED':
+                Repository::employee()->outdateRequest($request, RequestStatus::REJECTED, $remoteData);
+
+                return [
+                    'outcome' => EmployeeRequest::SYNC_REJECTED,
+                    'message' => __('employees.sync.employee_request_status_updated', ['status' => $remoteStatus]),
+                ];
+
+            case 'EXPIRED':
+                Repository::employee()->outdateRequest($request, RequestStatus::EXPIRED, $remoteData);
+
+                return [
+                    'outcome' => EmployeeRequest::SYNC_EXPIRED,
+                    'message' => __('employees.sync.employee_request_status_updated', ['status' => $remoteStatus]),
+                ];
+
+            case 'NEW':
+            case 'SIGNED':
+                return [
+                    'outcome' => EmployeeRequest::SYNC_PENDING,
+                    'message' => __('employees.sync.employee_request_still_pending'),
+                ];
+
+            case RequestStatus::APPROVED->value:
+                break;
+
+            default:
+                return [
+                    'outcome' => EmployeeRequest::SYNC_FAILED,
+                    'message' => __('employees.sync.employee_request_status_updated', ['status' => (string) $remoteStatus]),
+                ];
+        }
+
+        $taxId = data_get($request->revision?->data, 'party.tax_id');
+        $remoteEmployee = null;
+        $employeeUuid = null;
+
+        if (filled($request->employeeId)) {
+            $employeeUuid = Employee::whereKey($request->employeeId)->value('uuid');
+        }
+
+        if ($employeeUuid === null && is_string($taxId) && $taxId !== '') {
+            $remoteEmployee = $this->approvedEmployee($request, $taxId, $legalEntity->uuid);
+            $employeeUuid = is_string($remoteEmployee['uuid'] ?? null) ? $remoteEmployee['uuid'] : null;
+        }
+
+        if ($employeeUuid === null) {
+            return [
+                'outcome' => EmployeeRequest::SYNC_FAILED,
+                'message' => __('employees.sync.no_employees_found'),
+            ];
+        }
+
+        $applyPayload = array_merge($remoteData, $remoteEmployee ?? []);
+        $applyPayload['employee_id'] = $employeeUuid;
+        $applyPayload['status'] = $remoteEmployee['status'] ?? Status::APPROVED->value;
+        $applyPayload['legal_entity_id'] ??= $legalEntity->uuid;
+        $applyPayload['party_uuid'] = data_get($remoteEmployee, 'party.uuid');
+
+        Repository::employee()->applyApprovedRequest($request, $applyPayload);
+
+        return [
+            'outcome' => EmployeeRequest::SYNC_APPROVED,
+            'message' => __('employees.sync.employee_request_success'),
+        ];
+    }
+
+    /**
+     * Applies a validated page of Get Employee Requests: sets REJECTED and EXPIRED statuses, applies the latest
+     * APPROVED request per employee, closes its older APPROVED requests and inserts the unknown requests.
+     *
+     * @param  array  $eHealthData  Validated eHealth employee requests, or one request.
+     * @param  LegalEntity  $legalEntity
+     * @return void
+     */
+    protected function syncRequestsPage(array $eHealthData, LegalEntity $legalEntity): void
+    {
+        if (!empty($eHealthData) && (isset($eHealthData['uuid']) || isset($eHealthData['id']))) {
+            $eHealthData = [$eHealthData];
+        }
+
+        $eHealthRequests = collect($eHealthData)->keyBy('uuid');
+
+        if ($eHealthRequests->isEmpty()) {
+            return;
+        }
+
+        $partition = Repository::employee()->partitionLatestApprovedPerEmployee(
+            Repository::employee()->updatePendingRequestStatuses($eHealthRequests, $legalEntity)
+        );
+        $supersededByEmployee = $partition['superseded']->groupBy('employeeId');
+
+        foreach ($partition['apply'] as $localRequest) {
+            try {
+                $remoteRequestData = $eHealthRequests->get($localRequest->uuid);
+                $supersededRequests = $supersededByEmployee->get($localRequest->employeeId, collect());
+
+                Repository::employee()->applyLatestApprovedRequest(
+                    $localRequest,
+                    $remoteRequestData,
+                    $this->remoteEmployeeForBatch($localRequest, $remoteRequestData, $legalEntity),
+                    $supersededRequests
+                );
+            } catch (Throwable $e) {
+                Log::error(
+                    "[EmployeeRequestIndex] Failed to process request ID {$localRequest->id}: " . $e->getMessage(),
+                    ['exception' => $e]
+                );
+            }
+        }
+
+        Repository::employee()->insertMissingRequests($eHealthData, $legalEntity);
+    }
+
+    /**
+     * Finds the approved eHealth employee of a list request, which carries no employee ID.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  array  $remoteRequestData  Validated eHealth request from Get Employee Requests.
+     * @param  LegalEntity  $legalEntity
+     * @return array|null Null when the request data has an employee ID or the revision has no tax ID.
+     */
+    protected function remoteEmployeeForBatch(EmployeeRequest $request, array $remoteRequestData, LegalEntity $legalEntity): ?array
+    {
+        if (filled($remoteRequestData['employee_id'] ?? ($remoteRequestData['employee_uuid'] ?? null))) {
+            return null;
+        }
+
+        $taxId = data_get($request->revision?->data, 'party.tax_id');
+
+        return is_string($taxId) && $taxId !== ''
+            ? $this->approvedEmployee($request, $taxId, $legalEntity->uuid)
+            : null;
+    }
+
+    /**
+     * Searches Get Employees for the APPROVED employees with the tax ID and selects the one matching the request.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  string  $taxId  Tax ID of the request party.
+     * @param  string  $legalEntityUuid  eHealth UUID of the request legal entity.
+     * @return array|null Validated eHealth employee with uuid and party.uuid; null when there is no single match or the search fails.
+     */
+    protected function approvedEmployee(EmployeeRequest $request, string $taxId, string $legalEntityUuid): ?array
+    {
+        Log::info("[EmployeeRequestIndex] Searching eHealth for Employee by TaxID: {$taxId}");
+
+        try {
+            $employeesList = EHealth::employee()
+                ->getMany($request->approvedEmployeeFilters($taxId, $legalEntityUuid), withIdentity: true)
+                ->validate();
+
+            if (empty($employeesList)) {
+                Log::warning("[EmployeeRequestIndex] No APPROVED employees found in eHealth for Tax ID: {$taxId}.");
+
+                return null;
+            }
+
+            return $request->pickApprovedEmployee($employeesList);
+        } catch (Throwable $e) {
+            Log::error(
+                '[EmployeeRequestIndex] Search failed: ' . $e->getMessage(),
+                ['exception' => $e, 'tax_id' => $taxId]
+            );
+
+            return null;
+        }
     }
 
     /**

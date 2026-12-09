@@ -23,7 +23,6 @@ use Illuminate\Support\Facades\DB;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Models\Employee\EmployeeRequest;
-use App\Services\Employee\EmployeeRequestMatcher;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 
 class EmployeeCreate
@@ -429,7 +428,7 @@ class EmployeeCreate
                 }
 
                 if (!$request->employeeId && blank($employeeUuid)
-                    && ($request->division?->uuid ?? $request->divisionUuid) !== EmployeeRequestMatcher::remoteDivisionUuid($employee)) {
+                    && !$request->matchesRemoteDivision($employee)) {
                     return false;
                 }
 
@@ -495,10 +494,7 @@ class EmployeeCreate
 
                 }
 
-                $datesMatch = EmployeeRequestMatcher::datesMatchSameDay(
-                    $employeeRequest->startDate,
-                    $eHealthDateString
-                );
+                $datesMatch = $employeeRequest->startsOnSameDay($eHealthDateString);
 
                 return $namesMatch && $datesMatch;
             })

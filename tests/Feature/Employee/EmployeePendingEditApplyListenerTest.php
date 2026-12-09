@@ -16,13 +16,15 @@ use App\Models\LegalEntity;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Providers\EventServiceProvider;
+use App\Repositories\EmployeeRepository;
+use Closure;
 use Illuminate\Contracts\Queue\ShouldQueue;
-use App\Services\Employee\EmployeeRequestProcessor;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Mockery;
+use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -40,6 +42,31 @@ class EmployeePendingEditApplyListenerTest extends TestCase
             ],
             '--realpath' => true,
         ]);
+    }
+
+    /**
+     * Returns a partial login listener mock whose protected single-request sync can be stubbed.
+     */
+    private function listenerMock(): MockInterface
+    {
+        return Mockery::mock(EmployeePendingEditApply::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    }
+
+    /**
+     * Binds an employee repository that passes markOlderPendingEditsSuperseded calls to the callback.
+     */
+    private function fakeMarkOlderPendingEditsSuperseded(Closure $onMarkOlder): void
+    {
+        $this->instance(EmployeeRepository::class, new readonly class($onMarkOlder) extends EmployeeRepository {
+            public function __construct(public Closure $onMarkOlder)
+            {
+            }
+
+            public function markOlderPendingEditsSuperseded(EmployeeRequest $applied): void
+            {
+                ($this->onMarkOlder)($applied);
+            }
+        });
     }
 
     #[Test]
@@ -112,20 +139,20 @@ class EmployeePendingEditApplyListenerTest extends TestCase
             'employee_id' => $employee->id,
         ]);
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class);
-        $processor->shouldReceive('syncSinglePendingRequest')
+        $listener = $this->listenerMock();
+        $listener->shouldReceive('syncPendingRequest')
             ->once()
             ->withArgs(function (EmployeeRequest $synced, LegalEntity $le) use ($request, $legalEntity): bool {
                 return $synced->id === $request->id && $le->id === $legalEntity->id;
             })
             ->andReturn([
-                'outcome' => EmployeeRequestProcessor::OUTCOME_APPROVED,
+                'outcome' => EmployeeRequest::SYNC_APPROVED,
                 'message' => 'ok',
             ]);
-        $processor->shouldReceive('markOlderPendingEditsSuperseded')
-            ->once()
-            ->withArgs(fn (EmployeeRequest $applied): bool => $applied->id === $request->id);
-        $this->instance(EmployeeRequestProcessor::class, $processor);
+        $supersededIds = [];
+        $this->fakeMarkOlderPendingEditsSuperseded(function (EmployeeRequest $applied) use (&$supersededIds): void {
+            $supersededIds[] = $applied->id;
+        });
 
         session()->put(config('ehealth.api.oauth.bearer_token'), 'test-token');
         $event = new EHealthUserLogin(
@@ -135,7 +162,9 @@ class EmployeePendingEditApplyListenerTest extends TestCase
             ['employee_request:read']
         );
 
-        app(EmployeePendingEditApply::class)->handle($event);
+        $listener->handle($event);
+
+        $this->assertSame([$request->id], $supersededIds);
     }
 
     #[Test]
@@ -194,23 +223,27 @@ class EmployeePendingEditApplyListenerTest extends TestCase
             'applied_at' => now(),
         ]);
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class);
-        $processor->shouldReceive('syncSinglePendingRequest')
+        $listener = $this->listenerMock();
+        $listener->shouldReceive('syncPendingRequest')
             ->once()
             ->withArgs(fn (EmployeeRequest $synced): bool => $synced->id === $request->id)
             ->andReturn([
-                'outcome' => EmployeeRequestProcessor::OUTCOME_APPROVED,
+                'outcome' => EmployeeRequest::SYNC_APPROVED,
                 'message' => 'ok',
             ]);
-        $processor->shouldReceive('markOlderPendingEditsSuperseded')->once();
-        $this->instance(EmployeeRequestProcessor::class, $processor);
+        $superseded = 0;
+        $this->fakeMarkOlderPendingEditsSuperseded(function () use (&$superseded): void {
+            $superseded++;
+        });
 
         session()->put(config('ehealth.api.oauth.bearer_token'), 'test-token');
-        app(EmployeePendingEditApply::class)->handle(new EHealthUserLogin(
+        $listener->handle(new EHealthUserLogin(
             $user,
             $legalEntity,
             (string) Str::uuid(),
             ['employee_request:read']
         ));
+
+        $this->assertSame(1, $superseded);
     }
 }

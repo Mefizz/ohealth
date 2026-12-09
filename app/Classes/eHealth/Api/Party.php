@@ -6,10 +6,15 @@ namespace App\Classes\eHealth\Api;
 
 use App\Classes\eHealth\EHealthRequest;
 use App\Classes\eHealth\EHealthResponse;
+use App\Classes\eHealth\Api\Responses\Collections\PartyVerificationDetails;
+use App\Classes\eHealth\Api\Responses\Collections\PartyVerificationGetMany;
+use App\Enums\Party\VerificationDirection;
+use App\Enums\Party\VerificationStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -38,7 +43,6 @@ class Party extends EHealthRequest
     public function getMany(array $filters = [], int $page = 1): PromiseInterface|EHealthResponse
     {
         $this->setValidator($this->validateMany(...));
-        $this->setMapper($this->mapMany(...));
         $this->setDefaultPageSize();
 
         $mergedQuery = array_merge(
@@ -48,24 +52,6 @@ class Party extends EHealthRequest
         );
 
         return $this->get(self::URL . '/verifications', $mergedQuery);
-    }
-
-    /**
-     * Maps (transforms) the validated data.
-     * It now returns [party_uuid=>{full_item_object}]
-     *
-     * @param  array  $validatedData  The data that has passed validation.
-     * @return array
-     */
-    protected function mapMany(array $validatedData): array
-    {
-        return collect($validatedData)->mapWithKeys(function ($item) {
-            if (empty($item['party_id'])) {
-                return [];
-            }
-
-            return [$item['party_id'] => $item];
-        })->filter()->all();
     }
 
     /**
@@ -101,97 +87,95 @@ class Party extends EHealthRequest
     }
 
     /**
-     * Validates the response for a single party's verification details.
+     * Validates the verification of one party returned by get by id and update.
      *
      * @param  EHealthResponse  $response  The response from the eHealth API.
-     * @return array
+     * @return PartyVerificationDetails
      * @throws ValidationException
      */
-    protected function validateDetails(EHealthResponse $response): array
+    protected function validateDetails(EHealthResponse $response): PartyVerificationDetails
     {
-        $data = $response->getData();
-
-        $rules = [
-            'verification_status' => 'required|string',
-            'details' => 'required|array',
-
-            // DRFO block
-            'details.drfo' => 'present|array',
-            'details.drfo.verification_status' => 'string',
-            'details.drfo.verification_reason' => 'nullable|string',
-            'details.drfo.result' => 'nullable|numeric',
-
-            // DRACS Death block
-            'details.dracs_death' => 'present|array',
-            'details.dracs_death.verification_status' => 'string',
-            'details.dracs_death.verification_reason' => 'nullable|string',
-            'details.dracs_death.verification_comment' => 'nullable|string',
-
-            // MVS Passport block
-            'details.mvs_passport' => 'present|array',
-            'details.mvs_passport.verification_status' => 'string',
-            'details.mvs_passport.verification_reason' => 'nullable|string',
-            'details.mvs_passport.status' => 'nullable|numeric',
-
-            // DMS Passport block
-            'details.dms_passport' => 'present|array',
-            'details.dms_passport.verification_status' => 'string',
-            'details.dms_passport.verification_reason' => 'nullable|string',
-            'details.dms_passport.status' => 'nullable|numeric',
-
-            // DRACS Name Change block
-            'details.dracs_name_change' => 'present|array',
-            'details.dracs_name_change.verification_status' => 'string',
-            'details.dracs_name_change.verification_reason' => 'nullable|string',
-            'details.dracs_name_change.verification_comment' => 'nullable|string',
-        ];
-
-        return Validator::make($data, $rules)->validated();
+        return new PartyVerificationDetails($this->validateVerification($response->getData(), 'present'));
     }
 
     /**
-     * Validates the response for a list of party verification statuses.
-     * UPDATED: Added rules for 'details'
+     * Validates the list of party verifications. Each item is validated as the verification of one party
+     * with its party id, and registry blocks are optional in a list item.
      *
      * @param  EHealthResponse  $response  The response from the eHealth API.
-     * @return array The extracted 'data' array from the response.
+     * @return PartyVerificationGetMany
      * @throws ValidationException
      */
-    protected function validateMany(EHealthResponse $response): array
+    protected function validateMany(EHealthResponse $response): PartyVerificationGetMany
     {
-        $fullResponse = $response->json();
+        return new PartyVerificationGetMany(array_map(
+            fn (mixed $item): array => $this->validateVerification(is_array($item) ? $item : [], 'sometimes', true),
+            $response->getData()
+        ));
+    }
 
+    /**
+     * Validates the verification of one party.
+     *
+     * @param  array  $verification  Verification data of one party
+     * @param  string  $presence  Presence rule of each registry block
+     * @param  bool  $isListItem  Whether the party id is required, as in a list item
+     * @return array
+     * @throws ValidationException
+     */
+    protected function validateVerification(array $verification, string $presence, bool $isListItem = false): array
+    {
         $rules = [
-            'data' => 'present|array',
-            'data.*.party_id' => 'required|uuid',
-            'data.*.verification_status' => 'required|string',
-
-            'data.*.details' => 'nullable|array',
-            'data.*.details.drfo' => 'nullable|array',
-            'data.*.details.drfo.verification_status' => 'nullable|string',
-            'data.*.details.dracs_death' => 'nullable|array',
-            'data.*.details.dracs_death.verification_status' => 'nullable|string',
-            'data.*.details.mvs_passport' => 'nullable|array',
-            'data.*.details.mvs_passport.verification_status' => 'nullable|string',
-            'data.*.details.dms_passport' => 'nullable|array',
-            'data.*.details.dms_passport.verification_status' => 'nullable|string',
-            'data.*.details.dracs_name_change' => 'nullable|array',
-            'data.*.details.dracs_name_change.verification_status' => 'nullable|string',
+            'verification_status' => ['required', Rule::enum(VerificationStatus::class)],
+            'details' => [$isListItem ? 'nullable' : 'required', 'array'],
+            ...$this->verificationDetailsRules('details', $presence),
         ];
 
-        $validator = Validator::make($fullResponse, $rules);
-
-        try {
-            $validatedData = $validator->validated();
-
-            return $validatedData['data'];
-
-        } catch (ValidationException $e) {
-            Log::error('eHealth party list validation failed.', [
-                'errors' => $e->errors(),
-                'data_received' => $fullResponse
-            ]);
-            throw $e;
+        if ($isListItem) {
+            $rules['party_id'] = ['required', 'uuid'];
         }
+
+        $validator = Validator::make($verification, $rules);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error('Party verification validation failed: ' . implode(', ', $validator->errors()->all()));
+        }
+
+        return $validator->validate();
+    }
+
+    /**
+     * Validation rules of the verification result of each registry.
+     *
+     * @param  string  $prefix  Path of the details object
+     * @param  string  $presence  Presence rule of each registry block
+     * @return array<string, array>
+     */
+    protected function verificationDetailsRules(string $prefix, string $presence): array
+    {
+        $extraFields = [
+            VerificationDirection::DRFO->value => ['result' => ['nullable', 'numeric']],
+            VerificationDirection::DRACS_DEATH->value => ['verification_comment' => ['nullable', 'string']],
+            VerificationDirection::MVS_PASSPORT->value => ['status' => ['nullable', 'numeric']],
+            VerificationDirection::DMS_PASSPORT->value => ['status' => ['nullable', 'numeric']],
+            VerificationDirection::DRACS_NAME_CHANGE->value => ['verification_comment' => ['nullable', 'string']],
+        ];
+
+        $rules = [];
+
+        foreach ($extraFields as $source => $fields) {
+            $rules["$prefix.$source"] = [$presence, 'array'];
+            $rules["$prefix.$source.verification_status"] = [
+                "required_with:$prefix.$source",
+                Rule::enum(VerificationStatus::class)
+            ];
+            $rules["$prefix.$source.verification_reason"] = ["required_with:$prefix.$source", 'string'];
+
+            foreach ($fields as $field => $fieldRules) {
+                $rules["$prefix.$source.$field"] = $fieldRules;
+            }
+        }
+
+        return $rules;
     }
 }

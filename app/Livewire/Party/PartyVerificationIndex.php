@@ -13,14 +13,14 @@ use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\PartyVerificationDetailsUpsert;
 use App\Jobs\PartyVerificationSync;
 use App\Models\LegalEntity;
+use App\Enums\Party\VerificationDirection;
 use App\Models\Relations\Party;
+use App\Models\Relations\PartyVerificationDetail;
+use Illuminate\Database\Eloquent\Builder;
 use App\Services\Party\PartyVerificationBulkAccess;
-use App\Services\Party\PartyVerificationCache;
 use App\Traits\BatchLegalEntityQueries;
 use App\Traits\ProcessesPartyVerificationResponses;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
-use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
@@ -138,12 +138,6 @@ class PartyVerificationIndex extends Component
 
         $this->processPartyVerificationResponse($response, $this->legalEntity);
 
-        foreach ($response->map($response->validate()) as $partyUuid => $item) {
-            if (is_string($partyUuid) && is_array($item)) {
-                PartyVerificationCache::put($partyUuid, $item);
-            }
-        }
-
         PartyVerificationBulkAccess::markSynced($this->legalEntity);
 
         if ($response->isNotLast()) {
@@ -190,13 +184,6 @@ class PartyVerificationIndex extends Component
             try {
                 $response = EHealth::party()->getDetails($party->uuid);
                 $this->processPartyVerificationDetail($party->uuid, $response, $this->legalEntity);
-
-                $payload = $response->json();
-                $data = is_array($payload['data'] ?? null) ? $payload['data'] : $payload;
-
-                if (is_array($data)) {
-                    PartyVerificationCache::put($party->uuid, $data);
-                }
             } catch (Throwable $e) {
                 Log::warning('Failed to fetch party verification details during sync', [
                     'party_uuid' => $party->uuid,
@@ -231,62 +218,32 @@ class PartyVerificationIndex extends Component
     {
         $this->refreshSyncCapabilities();
 
-        $localItems = $this->localVerificationItems();
-
-        if (!empty($this->dracsDeathStatus)) {
-            $localItems = $localItems->filter(
-                fn (array $item) => ($item['details']['dracs_death']['verification_status'] ?? null) === $this->dracsDeathStatus
-            )->values();
-        }
-
-        $perPage = 50;
-        $total = $localItems->count();
-        $pageItems = $localItems
-            ->slice(($this->getPage() - 1) * $perPage, $perPage)
-            ->values();
-
-        $paginator = new LengthAwarePaginator(
-            $pageItems,
-            $total,
-            $perPage,
-            $this->getPage(),
-            ['path' => request()->url()]
-        );
+        $verifications = $this->localPartiesQuery()
+            ->with('verificationDetails')
+            ->when(
+                $this->dracsDeathStatus !== '',
+                fn (Builder $query) => $query->whereHas(
+                    'verificationDetails',
+                    fn (Builder $details) => $details->where('source', VerificationDirection::DRACS_DEATH)
+                        ->where('verification_status', $this->dracsDeathStatus)
+                )
+            )
+            ->paginate(50)
+            ->through(static fn (Party $party): array => [
+                'party_id' => $party->uuid,
+                'party_name' => $party->fullName,
+                'local_id' => $party->id,
+                'verification_status' => $party->verification_status ?: '-',
+                'details' => $party->verificationDetails->mapWithKeys(
+                    static fn (PartyVerificationDetail $detail): array => [
+                        $detail->source->value => ['verification_status' => $detail->verificationStatus->value]
+                    ]
+                )->all(),
+            ]);
 
         return view('livewire.party.party-verification-index', [
-            'verifications' => $paginator,
+            'verifications' => $verifications,
         ]);
-    }
-
-    /**
-     * Local parties for the current legal entity (list source).
-     * Direction statuses come from the cache filled by synchronization; without it only the overall local verification_status is known.
-     */
-    private function localVerificationItems(): Collection
-    {
-        return $this->localPartiesQuery()
-            ->get()
-            ->map(function (Party $party) {
-                $cached = PartyVerificationCache::get($party->uuid);
-                if (is_array($cached)) {
-                    return [
-                        'party_id' => $party->uuid,
-                        'party_name' => $party->fullName,
-                        'local_id' => $party->id,
-                        'verification_status' => $cached['verification_status'],
-                        'details' => $cached['details'],
-                    ];
-                }
-
-                return [
-                    'party_id' => $party->uuid,
-                    'party_name' => $party->fullName,
-                    'local_id' => $party->id,
-                    'verification_status' => $party->verification_status ?: '-',
-                    'details' => [],
-                ];
-            })
-            ->values();
     }
 
     private function localPartiesQuery()

@@ -21,7 +21,7 @@
 
         case 'IN_REVIEW':
             $badgeClass = 'badge-yellow';
-            $text = $status;
+            $text = __('party_verification.statuses.IN_REVIEW');
             break;
 
         case 'VERIFICATION_NEEDED':

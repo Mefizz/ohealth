@@ -24,15 +24,15 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Session;
-use App\Classes\eHealth\Api\EmployeeApi;
 use Illuminate\Support\Facades\Redirect;
 use Illuminate\Support\Facades\Validator;
 use App\Auth\EHealth\Services\TokenStorage;
 use App\Exceptions\EHealth\EHealthException;
-use App\Classes\eHealth\Exceptions\ApiException;
 use App\Http\Middleware\EnsureMisTwoFactorPassed;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use Illuminate\Contracts\Validation\Validator as ResponseValidator;
+use Illuminate\Validation\ValidationException;
+use Spatie\Permission\Models\Role;
 
 class EHealthLoginController extends Controller
 {
@@ -43,7 +43,6 @@ class EHealthLoginController extends Controller
      *
      * @param  Request  $request
      * @return null|RedirectResponse
-     * @throws ApiException
      */
     public function __invoke(Request $request): ?RedirectResponse
     {
@@ -83,7 +82,17 @@ class EHealthLoginController extends Controller
             return $this->breakAuth('auth.login.error.legal_entity_identity');
         }
 
-        $eHealthTokenResponseData = $this->sendEHealthTokenRequest($request, $selectedLegalEntityUuidFromSession);
+        try {
+            $eHealthTokenResponseData = $this->sendEHealthTokenRequest($request, $selectedLegalEntityUuidFromSession);
+        } catch (ValidationException $exception) {
+            Log::error(__('auth.login.error.validation.auth', [], 'en'), ['errors' => $exception->errors()]);
+
+            return Redirect::route('login')->with('error', __('auth.login.error.validation.auth'));
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            Log::error(__('auth.login.error.common', [], 'en'), ['exception' => $exception->getMessage()]);
+
+            return Redirect::route('login')->with('error', __('auth.login.error.common'));
+        }
 
         if (empty($eHealthTokenResponseData)) {
             return Redirect::route('login')->with('error', __('auth.login.error.user_identity'));
@@ -211,7 +220,6 @@ class EHealthLoginController extends Controller
      * @param  string  $authUserUUID
      * @param  int|null  $expectedUserId  User who passed the MIS two-factor step; anyone else is rejected before being created or bound
      * @return User|null
-     * @throws ApiException
      */
     protected function findOrCreateUser(LegalEntity $legalEntity, string $authUserUUID, ?int $expectedUserId): ?User
     {
@@ -236,12 +244,19 @@ class EHealthLoginController extends Controller
             return $user;
         }
 
-        $userDetailsValidator = $this->validateUserDetailsResponse(EmployeeApi::getUserDetails());
-
-        if ($userDetailsValidator->fails()) {
+        try {
+            $userDetails = EHealth::auth()->getUserDetails()->validate();
+        } catch (ValidationException $exception) {
             Log::error(
                 __('auth.login.error.validation.user_details', [], 'en'),
-                ['errors' => $userDetailsValidator->errors()]
+                ['errors' => $exception->errors()]
+            );
+
+            return null;
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            Log::error(
+                __('auth.login.error.validation.user_details', [], 'en'),
+                ['exception' => $exception->getMessage()]
             );
 
             return null;
@@ -251,7 +266,7 @@ class EHealthLoginController extends Controller
             'id' => $ehealthUserId,
             'email' => $ehealthEmail,
             'inserted_at' => $ehealthInsertedAt
-        ] = $userDetailsValidator->validated();
+        ] = $userDetails;
 
         if ($ehealthUserId !== $authUserUUID) {
             Log::error(__('auth.login.error.user_identity', [], 'en'));
@@ -317,20 +332,41 @@ class EHealthLoginController extends Controller
     }
 
     /**
-     * Send request to EHealth to get the token for an auth code,
-     * see: https://uaehealthapi.docs.apiary.io/#reference/public.-medical-service-provider-integration-layer/oauth/exchange-oauth-code-grant-to-access-token
+     * Exchanges the authorization code for an access token of the selected legal entity.
+     *
+     * Requests the permissions of the role selected for a single-role login, or of the known user otherwise.
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/#general-mis/tag/public-medical-service-provider-integration-layer/POST/oauth/tokens
      *
      * @param  Request  $request
      * @param  string  $selectedLegalEntityUuidFromSession
-     * @return array
-     * @throws ApiException
+     * @return array The validated token data.
+     * @throws EHealthConnectionException|EHealthException|ValidationException
      */
     protected function sendEHealthTokenRequest(Request $request, string $selectedLegalEntityUuidFromSession): array
     {
-        return EmployeeApi::authenticate(
+        $user = User::find(Session::get(config('ehealth.api.auth_ehealth')));
+        $legalEntity = LegalEntity::whereUuid($selectedLegalEntityUuidFromSession)->first();
+
+        setPermissionsTeamId($legalEntity->id);
+
+        $role = Session::get('single_role_login');
+
+        $scope = (!$user || $role)
+            ? implode(' ', Role::where('name', $role)
+                ->whereGuardName('ehealth')
+                ->firstOrFail()
+                ->permissions()
+                ->pluck('name')
+                ->toArray())
+            : $user->getScopes();
+
+        return EHealth::auth()->exchangeCodeGrant(
             $request->input('code'),
-            $selectedLegalEntityUuidFromSession,
-        );
+            $legalEntity->client_id ?? '',
+            $legalEntity->client_secret ?? '',
+            $scope
+        )->validate();
     }
 
     /**
@@ -412,27 +448,6 @@ class EHealthLoginController extends Controller
             'user_id' => ['required', 'uuid'],
             'value' => ['required', 'string'],
             'expires_at' => ['required', 'numeric'],
-        ]);
-    }
-
-    /**
-     * Check authentication $response schema for errors
-     *
-     * @param  array  $data
-     * @return ResponseValidator Returned only specified fields
-     */
-    protected function validateUserDetailsResponse(array $data): ResponseValidator
-    {
-        return Validator::make($data, [
-            'id' => 'required|string',
-            'email' => 'required|string',
-            'is_blocked' => 'required|bool',
-            'block_reason' => 'nullable|string',
-            'person_id' => 'nullable|string',
-            'tax_id' => 'nullable|string',
-            'settings' => 'nullable|array',
-            'inserted_at' => 'required|string',
-            'updated_at' => 'required|string',
         ]);
     }
 }

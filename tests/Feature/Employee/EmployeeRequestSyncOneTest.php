@@ -8,14 +8,16 @@ use App\Classes\eHealth\Api\EmployeeRequest as EmployeeRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
+use App\Livewire\EmployeeRequest\EmployeeRequestIndex;
 use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Models\Revision;
-use App\Services\Employee\EmployeeRequestMatcher;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\EmployeeRepository;
+use Closure;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
 use Mockery;
+use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -83,6 +85,39 @@ class EmployeeRequestSyncOneTest extends TestCase
         return $request;
     }
 
+    /**
+     * Calls the protected single-request sync of the employee request index component.
+     */
+    private function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity, ?EmployeeRequestIndex $component = null): array
+    {
+        return (fn (): array => $this->syncPendingRequest($request, $legalEntity))->call($component ?? new EmployeeRequestIndex());
+    }
+
+    /**
+     * Returns a partial component mock whose eHealth employee search can be stubbed.
+     */
+    private function componentMock(): MockInterface
+    {
+        return Mockery::mock(EmployeeRequestIndex::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    }
+
+    /**
+     * Binds an employee repository that passes applyApprovedRequest calls to the callback instead of applying them.
+     */
+    private function fakeApplyApprovedRequest(Closure $onApply): void
+    {
+        $this->instance(EmployeeRepository::class, new readonly class($onApply) extends EmployeeRepository {
+            public function __construct(public Closure $onApply)
+            {
+            }
+
+            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $remoteEmployee = null): void
+            {
+                ($this->onApply)($request, $eHealthData);
+            }
+        });
+    }
+
     #[Test]
     public function sync_fails_when_request_is_not_pending(): void
     {
@@ -91,9 +126,9 @@ class EmployeeRequestSyncOneTest extends TestCase
             'status' => RequestStatus::APPROVED,
         ]);
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_FAILED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_FAILED, $result['outcome']);
     }
 
     #[Test]
@@ -103,9 +138,9 @@ class EmployeeRequestSyncOneTest extends TestCase
         $request = $this->makePendingRequest($legalEntity);
         session()->forget(config('ehealth.api.oauth.bearer_token'));
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_FAILED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_FAILED, $result['outcome']);
     }
 
     #[Test]
@@ -125,9 +160,9 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_REJECTED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_REJECTED, $result['outcome']);
         $this->assertSame(RequestStatus::REJECTED, $request->fresh()->status);
     }
 
@@ -148,9 +183,9 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_EXPIRED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_EXPIRED, $result['outcome']);
         $this->assertSame(RequestStatus::EXPIRED, $request->fresh()->status);
     }
 
@@ -171,13 +206,12 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldNotReceive('findApprovedForRequest');
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $component = $this->componentMock();
+        $component->shouldNotReceive('approvedEmployee');
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_PENDING, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_PENDING, $result['outcome']);
         $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
     }
 
@@ -200,17 +234,18 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldNotReceive('findApprovedForRequest');
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $component = $this->componentMock();
+        $component->shouldNotReceive('approvedEmployee');
+        $applied = 0;
+        $this->fakeApplyApprovedRequest(function () use (&$applied): void {
+            $applied++;
+        });
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldNotReceive('applyApprovedRequest');
+        $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
-        $result = $processor->syncSinglePendingRequest($request, $legalEntity);
+        $this->assertSame(0, $applied);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_PENDING, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_PENDING, $result['outcome']);
         $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
     }
 
@@ -231,13 +266,12 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldNotReceive('findApprovedForRequest');
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $component = $this->componentMock();
+        $component->shouldNotReceive('approvedEmployee');
 
-        $result = app(EmployeeRequestProcessor::class)->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_PENDING, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_PENDING, $result['outcome']);
         $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
     }
 
@@ -266,27 +300,27 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldReceive('findApprovedForRequest')->once()->andReturn([
+        $component = $this->componentMock();
+        $component->shouldReceive('approvedEmployee')->once()->andReturn([
             'uuid' => $employeeUuid,
             'status' => 'APPROVED',
         ]);
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
-
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldReceive('applyApprovedRequest')->once()->withArgs(
-            function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid, $updatedAt): bool {
-                return $req->is($request)
+        $applied = 0;
+        $this->fakeApplyApprovedRequest(
+            function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid, $updatedAt, &$applied): void {
+                $this->assertTrue($req->is($request)
                     && ($payload['employee_id'] ?? null) === $employeeUuid
                     && ($payload['status'] ?? null) === 'APPROVED'
-                    && ($payload['updated_at'] ?? null) === $updatedAt;
+                    && ($payload['updated_at'] ?? null) === $updatedAt);
+                $applied++;
             }
         );
 
-        $result = $processor->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_APPROVED, $result['outcome']);
+        $this->assertSame(1, $applied);
+
+        $this->assertSame(EmployeeRequest::SYNC_APPROVED, $result['outcome']);
     }
 
     #[Test]
@@ -309,16 +343,17 @@ class EmployeeRequestSyncOneTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldReceive('findApprovedForRequest')->once()->andReturn(null);
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $component = $this->componentMock();
+        $component->shouldReceive('approvedEmployee')->once()->andReturn(null);
+        $applied = 0;
+        $this->fakeApplyApprovedRequest(function () use (&$applied): void {
+            $applied++;
+        });
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldNotReceive('applyApprovedRequest');
+        $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
-        $result = $processor->syncSinglePendingRequest($request, $legalEntity);
+        $this->assertSame(0, $applied);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_FAILED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_FAILED, $result['outcome']);
     }
 }

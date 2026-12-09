@@ -23,8 +23,7 @@ use App\Models\Relations\Party;
 use App\Models\Revision;
 use App\Models\User;
 use App\Repositories\EmployeeRepository;
-use App\Services\Employee\EmployeeRequestMatcher;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
@@ -224,7 +223,7 @@ class EmployeeRequestRootCauseRegressionTest extends TestCase
     {
         $request = $this->newPositionRequest(101, 'division-a', '2024-01-01 12:00:00', $this->partyData());
         $remote = ['uuid' => 'employee-a', 'position' => 'P8', 'employee_type' => 'SPECIALIST', 'start_date' => '2024-01-01', 'division' => ['uuid' => 'division-a']];
-        $this->assertSame('employee-a', (new EmployeeRequestMatcher())->pickFromApprovedList($request, [$remote])['uuid'] ?? null);
+        $this->assertSame('employee-a', $request->pickApprovedEmployee([$remote])['uuid'] ?? null);
     }
 
     public static function responseOrders(): array
@@ -291,7 +290,7 @@ class EmployeeRequestRootCauseRegressionTest extends TestCase
         $request->revision->update(['data' => $data]);
         $canonical = Party::create(['uuid' => (string) Str::uuid()] + $this->partyData());
         (new EmployeeRepository())->updateDetails($employee, ['uuid' => $canonical->uuid] + $this->partyData(), [], []);
-        app(EmployeeRequestProcessor::class)->applyApprovedRequest($request->fresh(), ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
+        Repository::employee()->applyApprovedRequest($request->fresh(), ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
         $this->assertSame($canonical->id, $employee->fresh()->partyId);
         $this->assertSame($canonical->id, $request->fresh()->partyId);
         $this->assertSame(['THERAPIST'], $employee->specialities()->pluck('speciality')->all());

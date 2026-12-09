@@ -6,12 +6,12 @@ namespace Tests\Unit\Employee;
 
 use App\Enums\Employee\RequestStatus;
 use App\Models\Employee\EmployeeRequest;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\Repository;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
-class EmployeeRequestProcessorLatestApprovedTest extends TestCase
+class EmployeeRequestLatestApprovedPartitionTest extends TestCase
 {
     #[Test]
     public function partition_keeps_only_newest_approved_edit_per_employee(): void
@@ -40,8 +40,7 @@ class EmployeeRequestProcessorLatestApprovedTest extends TestCase
         $otherEmployee->id = 3;
         $otherEmployee->createdAt = now();
 
-        $processor = app(EmployeeRequestProcessor::class);
-        $partition = $processor->partitionLatestApprovedPerEmployee(
+        $partition = Repository::employee()->partitionLatestApprovedPerEmployee(
             collect([$older, $newer, $otherEmployee])
         );
 
@@ -60,7 +59,7 @@ class EmployeeRequestProcessorLatestApprovedTest extends TestCase
         $newer->id = 2;
         $newer->createdAt = $older->createdAt;
 
-        $partition = app(EmployeeRequestProcessor::class)
+        $partition = Repository::employee()
             ->partitionLatestApprovedPerEmployee(collect([$newer, $older]));
 
         $this->assertSame([2], $partition['apply']->pluck('id')->all());
@@ -86,8 +85,7 @@ class EmployeeRequestProcessorLatestApprovedTest extends TestCase
         $createB->id = 11;
         $createB->createdAt = now();
 
-        $processor = app(EmployeeRequestProcessor::class);
-        $partition = $processor->partitionLatestApprovedPerEmployee(
+        $partition = Repository::employee()->partitionLatestApprovedPerEmployee(
             collect([$createA, $createB])
         );
 

@@ -6,20 +6,30 @@ namespace App\Repositories;
 
 use Log;
 use Throwable;
+use RuntimeException;
 use UnexpectedValueException;
 use App\Core\Arr;
+use App\Classes\eHealth\EHealth;
 use App\Enums\Status;
+use App\Enums\JobStatus;
+use App\Models\Role;
+use App\Models\Division;
 use App\Models\LegalEntity;
 use App\Models\User;
 use App\Models\Relations\Party;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Exceptions\MedicalEvents\ApprovalVerificationException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Auth;
 use App\Enums\Employee\RequestStatus;
+use App\Enums\Employee\RevisionStatus;
 use App\Models\Employee\EmployeeRequest;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Spatie\Permission\Guard;
 
 readonly class EmployeeRepository
 {
@@ -251,6 +261,462 @@ readonly class EmployeeRepository
         });
 
         return $model;
+    }
+
+    /**
+     * Applies an APPROVED eHealth employee request in one transaction: creates or updates the local employee,
+     * links the request, updates the party details, assigns the user roles, sets the request status
+     * and expires older pending edits of the employee.
+     * The request gets applied_at from the eHealth updated_at in the application timezone and the COMPLETED sync status;
+     * its inserted_at keeps the creation time. A party without UUID in the revision gets the party UUID
+     * of the matched eHealth employee.
+     *
+     * The revision is mapped by the EmployeeRequest API mapCreate(), which does not call eHealth.
+     *
+     * @param  EmployeeRequest  $request  Local request with its revision.
+     * @param  array  $eHealthData  Validated eHealth request data; employee_id or employee_uuid and party_uuid identify the eHealth employee.
+     * @param  array|null  $remoteEmployee  Validated eHealth employee found by tax ID, used when $eHealthData has no employee ID.
+     * @return void
+     * @throws RuntimeException When the tax ID or the employee UUID is missing, or the request belongs to another employee.
+     * @throws Throwable
+     */
+    public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $remoteEmployee = null): void
+    {
+        Log::info('[EmployeeRepository] Start Apply.', [
+            'request_uuid' => $request->uuid,
+            'eHealth_status' => $eHealthData['status'] ?? 'N/A',
+        ]);
+
+        DB::transaction(function () use ($request, $eHealthData, $remoteEmployee) {
+            $mappedLocalData = EHealth::employeeRequest()->mapCreate($request->revision->data);
+
+            $taxId = $mappedLocalData['party']['tax_id'] ?? null;
+
+            if (!$taxId) {
+                Log::error(
+                    '[EmployeeRepository] Critical: Tax ID is missing in revision data for approved request.',
+                    ['request_id' => $request->id]
+                );
+
+                throw new RuntimeException('Cannot apply approved request: Tax ID is missing.');
+            }
+
+            $employeeUuid = $eHealthData['employee_id'] ?? ($eHealthData['employee_uuid'] ?? null);
+            $partyUuid = $eHealthData['party_uuid'] ?? null;
+
+            if (!$employeeUuid) {
+                $employeeUuid = $remoteEmployee['uuid'] ?? null;
+                $partyUuid = data_get($remoteEmployee, 'party.uuid') ?? $partyUuid;
+            }
+
+            if (!$employeeUuid) {
+                throw new RuntimeException(
+                    "Critical: Could not resolve Employee UUID from eHealth by searching Tax ID for Request {$request->id}"
+                );
+            }
+
+            $employee = Employee::where('uuid', $employeeUuid)->first();
+
+            if (!$employee && $request->employeeId) {
+                $employee = Employee::find($request->employeeId);
+            }
+
+            if ($employee && !$this->requestMatchesEmployee($request, $employee)) {
+                throw new RuntimeException('Cannot apply employee request to a different employee or position.');
+            }
+
+            $isNew = false;
+            if (!$employee) {
+                $isNew = true;
+                Log::info("[EmployeeRepository] Creating NEW Employee locally with UUID {$employeeUuid}");
+
+                $employee = new Employee();
+                $employee->uuid = $employeeUuid;
+            }
+
+            $systemOverrides = Arr::only(
+                $eHealthData,
+                ['status', 'start_date', 'end_date', 'position', 'employee_type']
+            );
+
+            if (isset($eHealthData['division_id'])) {
+                $divisionUuid = $eHealthData['division_id'];
+                if (is_string($divisionUuid) && strlen($divisionUuid) === 36) {
+                    $division = Division::where('uuid', $divisionUuid)->first();
+                    if ($division) {
+                        $systemOverrides['division_id'] = $division->id;
+                    }
+                } else {
+                    $systemOverrides['division_id'] = $divisionUuid;
+                }
+            }
+
+            $employee->fill(array_merge($mappedLocalData['employee'], $systemOverrides));
+
+            if ($isNew) {
+                $employee->uuid = $employeeUuid;
+                $employee->legalEntityId = $request->legalEntityId;
+                $employee->userId = $request->userId;
+                $employee->status = $systemOverrides['status'] ?? Status::APPROVED->value;
+
+                if ($request->partyId) {
+                    $employee->partyId = $request->partyId;
+                }
+            }
+
+            $employee->legalEntityUuid ??= $request->loadMissing('legalEntity')->legalEntity?->uuid;
+
+            $employee->save();
+
+            Log::info("[EmployeeRepository] Employee Saved. ID: {$employee->id}");
+
+            if ($request->employeeId !== $employee->id) {
+                $request->update([
+                    'employee_id' => $employee->id,
+                    'party_id' => $employee->partyId ?? $request->partyId,
+                ]);
+            }
+
+            $partyData = $mappedLocalData['party'];
+            if (!$isNew && $employee->partyId) {
+                unset($partyData['uuid']);
+            } elseif (blank($partyData['uuid'] ?? null) && filled($partyUuid)) {
+                $partyData['uuid'] = $partyUuid;
+            }
+
+            $this->updateDetails(
+                $employee,
+                $partyData,
+                $mappedLocalData['documents'],
+                $mappedLocalData['phones'],
+                $mappedLocalData['educations'] ?? null,
+                $mappedLocalData['specialities'] ?? null,
+                $mappedLocalData['qualifications'] ?? null,
+                $mappedLocalData['scienceDegree'] ?? null
+            );
+
+            $this->assignUserRoles($employee, $request->legalEntityId, $request->userId);
+
+            $appliedAt = $this->remoteAppliedAt($eHealthData);
+            if (blank($employee->insertedAt)) {
+                $employee->insertedAt = $appliedAt;
+                $employee->save();
+            }
+
+            $request->update([
+                'status' => RequestStatus::APPROVED,
+                'party_id' => $employee->partyId ?? $request->partyId,
+                'applied_at' => $appliedAt,
+                'inserted_at' => $request->insertedAt ?? $appliedAt,
+                'sync_status' => JobStatus::COMPLETED->value,
+            ]);
+
+            if ($request->revision) {
+                $request->revision->update(['status' => RevisionStatus::APPLIED]);
+            }
+
+            $this->markOlderPendingEditsSuperseded($request);
+        });
+    }
+
+    /**
+     * Applies the latest APPROVED request of an employee and closes its older APPROVED requests as superseded
+     * in one transaction, so a failed close also rolls back the applied content.
+     *
+     * @param  EmployeeRequest  $request  Latest approved local request.
+     * @param  array  $eHealthData  Validated eHealth request data.
+     * @param  array|null  $remoteEmployee  Validated eHealth employee found by tax ID.
+     * @param  Collection<int, EmployeeRequest>  $supersededRequests  Older approved requests of the same employee.
+     * @return void
+     * @throws Throwable
+     */
+    public function applyLatestApprovedRequest(
+        EmployeeRequest $request,
+        array $eHealthData,
+        ?array $remoteEmployee,
+        Collection $supersededRequests
+    ): void {
+        DB::transaction(function () use ($request, $eHealthData, $remoteEmployee, $supersededRequests): void {
+            $this->applyApprovedRequest($request, $eHealthData, $remoteEmployee);
+
+            foreach ($supersededRequests as $supersededRequest) {
+                $this->outdateRequest($supersededRequest, RequestStatus::APPROVED);
+            }
+        });
+    }
+
+    /**
+     * Expires the older pending eHealth edits of the employee of an applied request in its legal entity.
+     *
+     * @param  EmployeeRequest  $applied  Applied request with employee and legal entity.
+     * @return void
+     */
+    public function markOlderPendingEditsSuperseded(EmployeeRequest $applied): void
+    {
+        if (blank($applied->employeeId) || blank($applied->legalEntityId)) {
+            return;
+        }
+
+        $olderPending = EmployeeRequest::query()
+            ->with('revision')
+            ->filterByLegalEntityId((int) $applied->legalEntityId)
+            ->where('employee_id', $applied->employeeId)
+            ->where('id', '!=', $applied->id)
+            ->pendingEhealth()
+            ->whereNotNull('uuid')
+            ->where(function ($query) use ($applied): void {
+                $query->where('created_at', '<', $applied->createdAt)
+                    ->orWhere(function ($inner) use ($applied): void {
+                        $inner->where('created_at', $applied->createdAt)
+                            ->where('id', '<', $applied->id);
+                    });
+            })
+            ->get();
+
+        foreach ($olderPending as $oldRequest) {
+            $this->outdateRequest($oldRequest, RequestStatus::EXPIRED);
+        }
+    }
+
+    /**
+     * Sets a final status on a request and marks its revision OUTDATED.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  RequestStatus  $status
+     * @param  array  $remoteData  Validated eHealth request data; its updated_at becomes applied_at, otherwise the current time.
+     * @return void
+     */
+    public function outdateRequest(EmployeeRequest $request, RequestStatus $status, array $remoteData = []): void
+    {
+        $request->update([
+            'status' => $status,
+            'applied_at' => $this->remoteAppliedAt($remoteData),
+        ]);
+        $request->revision?->update(['status' => RevisionStatus::OUTDATED]);
+    }
+
+    /**
+     * Sets the REJECTED or EXPIRED eHealth status on the matching pending local requests of the legal entity
+     * and returns the pending local requests that eHealth approved, oldest first.
+     *
+     * @param  Collection<string, array>  $eHealthRequests  Validated eHealth employee requests keyed by UUID.
+     * @param  LegalEntity  $legalEntity
+     * @return Collection<int, EmployeeRequest>
+     */
+    public function updatePendingRequestStatuses(Collection $eHealthRequests, LegalEntity $legalEntity): Collection
+    {
+        $localPendingRequests = EmployeeRequest::query()
+            ->filterByLegalEntityId($legalEntity->id)
+            ->pendingEhealth()
+            ->whereIn('uuid', $eHealthRequests->keys())
+            ->with(['revision', 'employee', 'party', 'division'])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+
+        $approvedRequests = collect();
+
+        foreach ($localPendingRequests as $localRequest) {
+            $remoteRequestData = $eHealthRequests->get($localRequest->uuid);
+
+            if (!$remoteRequestData) {
+                continue;
+            }
+
+            $remoteStatus = $remoteRequestData['status'] ?? null;
+
+            if (!$remoteStatus) {
+                Log::warning("[EmployeeRepository] Remote status missing for Request UUID: {$localRequest->uuid}");
+
+                continue;
+            }
+
+            try {
+                if ($remoteStatus === 'APPROVED') {
+                    $approvedRequests->push($localRequest);
+                } elseif (in_array($remoteStatus, ['REJECTED', 'EXPIRED'], true)) {
+                    $newStatus = $remoteStatus === 'REJECTED' ? RequestStatus::REJECTED : RequestStatus::EXPIRED;
+
+                    $this->outdateRequest($localRequest, $newStatus);
+
+                    Log::info(
+                        "[EmployeeRepository] Request status updated to {$newStatus->value}. Request ID: {$localRequest->id}"
+                    );
+                }
+            } catch (Throwable $e) {
+                Log::error(
+                    "[EmployeeRepository] Failed to process request ID {$localRequest->id}: " . $e->getMessage(),
+                    ['exception' => $e]
+                );
+            }
+        }
+
+        return $approvedRequests;
+    }
+
+    /**
+     * Keeps the newest approved request per employee; requests without employee_id are kept individually.
+     *
+     * @param  Collection<int, EmployeeRequest>  $approvedRequests
+     * @return array{apply: Collection<int, EmployeeRequest>, superseded: Collection<int, EmployeeRequest>}
+     */
+    public function partitionLatestApprovedPerEmployee(Collection $approvedRequests): array
+    {
+        $sorted = $approvedRequests
+            ->sortBy(fn (EmployeeRequest $request): array => [
+                $request->createdAt?->timestamp ?? 0,
+                $request->id,
+            ])
+            ->values();
+
+        $apply = collect();
+        $superseded = collect();
+
+        foreach ($sorted->groupBy(
+            fn (EmployeeRequest $request): string => filled($request->employeeId)
+                ? 'employee-' . $request->employeeId
+                : 'create-' . $request->id
+        ) as $group) {
+            /** @var Collection<int, EmployeeRequest> $group */
+            $latest = $group->last();
+            $apply->push($latest);
+            $superseded = $superseded->merge($group->filter(
+                fn (EmployeeRequest $request): bool => $request->id !== $latest->id
+            ));
+        }
+
+        return [
+            'apply' => $apply->values(),
+            'superseded' => $superseded->values(),
+        ];
+    }
+
+    /**
+     * Inserts the eHealth employee requests that are missing in the legal entity with the PARTIAL sync status.
+     *
+     * @param  list<array<string, mixed>>  $eHealthRequests  Validated eHealth employee requests.
+     * @param  LegalEntity  $legalEntity
+     * @return void
+     */
+    public function insertMissingRequests(array $eHealthRequests, LegalEntity $legalEntity): void
+    {
+        $localEmployeeRequestUuids = EmployeeRequest::query()
+            ->filterByLegalEntityId($legalEntity->id)
+            ->pluck('uuid')
+            ->toArray();
+
+        $employeeRequestsUpsertData = [];
+
+        foreach ($eHealthRequests as $ehealthEmployeeRequest) {
+            if (in_array($ehealthEmployeeRequest['uuid'], $localEmployeeRequestUuids, true)) {
+                continue;
+            }
+
+            $insertedAt = isset($ehealthEmployeeRequest['inserted_at'])
+                ? Carbon::parse($ehealthEmployeeRequest['inserted_at'])->setTimezone(config('app.timezone'))->format('Y-m-d H:i:s')
+                : now();
+
+            $employeeRequestsUpsertData[] = [
+                'uuid' => $ehealthEmployeeRequest['uuid'],
+                'inserted_at' => $insertedAt,
+                'status' => $ehealthEmployeeRequest['status'],
+                'legal_entity_id' => $legalEntity->id,
+                'sync_status' => JobStatus::PARTIAL->value
+            ];
+        }
+
+        if (!empty($employeeRequestsUpsertData)) {
+            EmployeeRequest::insert($employeeRequestsUpsertData);
+        }
+    }
+
+    /**
+     * Returns the eHealth request updated_at in the application timezone, or the current time when it is absent.
+     *
+     * @param  array  $remoteData  Validated eHealth request data.
+     * @return Carbon
+     */
+    protected function remoteAppliedAt(array $remoteData): Carbon
+    {
+        return filled($remoteData['updated_at'] ?? null)
+            ? Carbon::parse($remoteData['updated_at'])->setTimezone(config('app.timezone'))
+            : now();
+    }
+
+    /**
+     * Assigns the employee type role to the users of the employee party for every guard of the user model that has
+     * this role globally or in the legal entity of the request
+     * and restores the default guard and the permissions team afterwards.
+     *
+     * @param  Employee  $employee
+     * @param  int  $legalEntityId
+     * @param  int|null  $requestUserId  User of the request, linked to the party when it has none.
+     * @return void
+     */
+    protected function assignUserRoles(Employee $employee, int $legalEntityId, ?int $requestUserId = null): void
+    {
+        if ($requestUserId && $employee->partyId) {
+            $user = User::find($requestUserId);
+            if ($user && !$user->partyId) {
+                $user->partyId = $employee->partyId;
+                $user->save();
+            }
+        }
+
+        $users = $employee->party->users()->get();
+
+        if ($users->isEmpty() && $requestUserId) {
+            $requestUser = User::find($requestUserId);
+
+            if ($requestUser) {
+                $users = collect([$requestUser]);
+            }
+        }
+
+        if ($users->isEmpty()) {
+            return;
+        }
+
+        $roleName = $employee->employeeType;
+        $guards = $roleName
+            ? Role::whereName($roleName)
+                ->whereIn('guard_name', activeGuards())
+                ->where(static fn (Builder $query) => $query->whereNull('legal_entity_id')->orWhere('legal_entity_id', $legalEntityId))
+                ->pluck('guard_name')
+                ->unique()
+                ->all()
+            : [];
+        $savedGuard = Auth::getDefaultDriver();
+        $savedTeamId = getPermissionsTeamId();
+
+        try {
+            foreach ($users as $user) {
+                $employee->users()->syncWithoutDetaching([$user->id]);
+
+                if (!$user->partyId && $employee->partyId) {
+                    $user->partyId = $employee->partyId;
+                    $user->save();
+                }
+
+                if (!$roleName) {
+                    continue;
+                }
+
+                setPermissionsTeamId($legalEntityId);
+
+                foreach (array_intersect($guards, Guard::getNames($user)->all()) as $guard) {
+                    if ($user->unsetRelation('roles')->roles->where('guard_name', $guard)->contains('name', $roleName)) {
+                        continue;
+                    }
+
+                    Auth::shouldUse($guard);
+                    $user->assignRole($roleName);
+                }
+            }
+        } finally {
+            Auth::shouldUse($savedGuard);
+            setPermissionsTeamId($savedTeamId);
+        }
     }
 
     /**

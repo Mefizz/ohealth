@@ -12,7 +12,9 @@ use App\Enums\JobStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Events\EHealthUserLogin;
+use App\Jobs\EmployeeRequestsSyncAll;
 use App\Listeners\eHealth\EmployeePendingEditApply;
+use App\Livewire\EmployeeRequest\EmployeeRequestIndex;
 use App\Models\Employee\Employee;
 use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
@@ -20,13 +22,15 @@ use App\Models\Relations\Party;
 use App\Models\Revision;
 use App\Models\Role as ModelsRole;
 use App\Models\User;
-use App\Services\Employee\EmployeeRequestMatcher;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\EmployeeRepository;
+use App\Repositories\Repository;
+use Closure;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Mockery;
+use Mockery\MockInterface;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -170,32 +174,90 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         LegalEntity $legalEntity,
         ?callable $applyAssertion = null,
         int $expectedApplyCount = 1,
+        bool $viaComponent = false,
     ): void {
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $applied = 0;
+        $this->fakeEmployeeRepository(
+            onApply: function (EmployeeRequest $request, array $payload) use ($applyAssertion, &$applied): void {
+                if ($applyAssertion !== null) {
+                    Assert::assertTrue(
+                        $applyAssertion($request, $payload),
+                        'Unexpected employee request passed to applyApprovedRequest.'
+                    );
+                }
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
+                $applied++;
+            }
+        );
 
-        // Always stub apply — partial-mock withArgs misses fall through to the real method
-        // and can abort the DatabaseTransactions connection mid-batch.
-        if ($expectedApplyCount === 0) {
-            $processor->shouldReceive('applyApprovedRequest')->never();
-        } else {
-            $processor->shouldReceive('applyApprovedRequest')
-                ->times($expectedApplyCount)
-                ->with(Mockery::type(EmployeeRequest::class), Mockery::type('array'))
-                ->andReturnUsing(function (EmployeeRequest $request, array $payload) use ($applyAssertion): void {
-                    if ($applyAssertion !== null) {
-                        Assert::assertTrue(
-                            $applyAssertion($request, $payload),
-                            'Unexpected employee request passed to applyApprovedRequest.'
-                        );
-                    }
-                });
+        $this->syncRequestsPage($remoteBatch, $legalEntity, $viaComponent);
+
+        $this->assertSame($expectedApplyCount, $applied);
+    }
+
+    /**
+     * Processes a page of eHealth employee requests by the sync job or, when requested, by the request index component.
+     */
+    private function syncRequestsPage(array $remoteBatch, LegalEntity $legalEntity, bool $viaComponent = false): void
+    {
+        if ($viaComponent) {
+            (fn () => $this->syncRequestsPage($remoteBatch, $legalEntity))->call(new EmployeeRequestIndex());
+
+            return;
         }
 
-        $processor->processBatch($remoteBatch, $legalEntity);
+        (fn () => $this->syncRequestsPage($remoteBatch))->call(new EmployeeRequestsSyncAll(legalEntity: $legalEntity));
+    }
+
+    /**
+     * Calls the protected single-request sync of the login listener.
+     */
+    private function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity, EmployeePendingEditApply $listener): array
+    {
+        return (fn (): array => $this->syncPendingRequest($request, $legalEntity))->call($listener);
+    }
+
+    /**
+     * Returns a partial login listener mock whose protected methods can be stubbed.
+     */
+    private function listenerMock(): MockInterface
+    {
+        return Mockery::mock(EmployeePendingEditApply::class)->makePartial()->shouldAllowMockingProtectedMethods();
+    }
+
+    /**
+     * Binds an employee repository that passes applyApprovedRequest or markOlderPendingEditsSuperseded calls
+     * to the callbacks instead of running them.
+     */
+    private function fakeEmployeeRepository(?Closure $onApply = null, ?Closure $onMarkOlder = null): void
+    {
+        $this->instance(EmployeeRepository::class, new readonly class($onApply, $onMarkOlder) extends EmployeeRepository {
+            public function __construct(public ?Closure $onApply, public ?Closure $onMarkOlder)
+            {
+            }
+
+            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $remoteEmployee = null): void
+            {
+                if ($this->onApply === null) {
+                    parent::applyApprovedRequest($request, $eHealthData, $remoteEmployee);
+
+                    return;
+                }
+
+                ($this->onApply)($request, $eHealthData);
+            }
+
+            public function markOlderPendingEditsSuperseded(EmployeeRequest $applied): void
+            {
+                if ($this->onMarkOlder === null) {
+                    parent::markOlderPendingEditsSuperseded($applied);
+
+                    return;
+                }
+
+                ($this->onMarkOlder)($applied);
+            }
+        });
     }
 
     /** @return array{LegalEntity, Employee, EmployeeRequest, EmployeeRequest} */
@@ -238,7 +300,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             createdAt: now()->subDays(2)->toDateTimeString(),
         );
 
-        app(EmployeeRequestProcessor::class)->processBatch([
+        $this->syncRequestsPage([
             ['uuid' => $older->uuid, 'status' => 'APPROVED', 'employee_id' => $employee->uuid],
             ['uuid' => $newer->uuid, 'status' => 'APPROVED', 'employee_id' => $employee->uuid],
         ], $legalEntity);
@@ -275,9 +337,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             ['uuid' => $newer->uuid, 'status' => 'APPROVED', 'employee_id' => $employee->uuid],
             ['uuid' => $otherRequest->uuid, 'status' => 'APPROVED', 'employee_id' => $otherEmployee->uuid],
         ];
-        $processor = app(EmployeeRequestProcessor::class);
-
-        $processor->processBatch($batch, $legalEntity);
+        $this->syncRequestsPage($batch, $legalEntity);
 
         foreach ([$older, $newer] as $request) {
             $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
@@ -290,7 +350,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $this->assertSame(RevisionStatus::APPLIED, $otherRequest->revision->fresh()->status);
 
         $newer->revision->update(['data' => $validRevision]);
-        $processor->processBatch($batch, $legalEntity);
+        $this->syncRequestsPage($batch, $legalEntity);
 
         $this->assertSame('Новий', $employee->party->fresh()->firstName);
         $this->assertSame(RequestStatus::APPROVED, $newer->fresh()->status);
@@ -316,7 +376,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
                 }
             });
 
-            app(EmployeeRequestProcessor::class)->processBatch([
+            $this->syncRequestsPage([
                 ['uuid' => $older->uuid, 'status' => 'APPROVED', 'employee_id' => $employee->uuid],
                 ['uuid' => $newer->uuid, 'status' => 'APPROVED', 'employee_id' => $employee->uuid],
             ], $legalEntity);
@@ -359,17 +419,17 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldNotReceive('findApprovedForRequest');
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
+        $listener = $this->listenerMock();
+        $listener->shouldNotReceive('approvedEmployee');
+        $applied = 0;
+        $this->fakeEmployeeRepository(onApply: function () use (&$applied): void {
+            $applied++;
+        });
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldNotReceive('applyApprovedRequest');
+        $result = $this->syncPendingRequest($request, $legalEntity, $listener);
 
-        $result = $processor->syncSinglePendingRequest($request, $legalEntity);
-
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_PENDING, $result['outcome']);
+        $this->assertSame(0, $applied);
+        $this->assertSame(EmployeeRequest::SYNC_PENDING, $result['outcome']);
         $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
         $this->assertNull($request->fresh()->appliedAt);
     }
@@ -398,26 +458,25 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $api->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
         $this->instance(EmployeeRequestApi::class, $api);
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $matcher->shouldReceive('findApprovedForRequest')->once()->andReturn([
+        $listener = $this->listenerMock();
+        $listener->shouldReceive('approvedEmployee')->once()->andReturn([
             'uuid' => $employeeUuid,
             'status' => 'APPROVED',
         ]);
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
-
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldReceive('applyApprovedRequest')->once()->withArgs(
-            function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid): bool {
-                return $req->is($request)
+        $applied = 0;
+        $this->fakeEmployeeRepository(
+            onApply: function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid, &$applied): void {
+                Assert::assertTrue($req->is($request)
                     && ($payload['employee_id'] ?? null) === $employeeUuid
-                    && ($payload['status'] ?? null) === 'APPROVED';
+                    && ($payload['status'] ?? null) === 'APPROVED');
+                $applied++;
             }
         );
 
-        $result = $processor->syncSinglePendingRequest($request, $legalEntity);
+        $result = $this->syncPendingRequest($request, $legalEntity, $listener);
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_APPROVED, $result['outcome']);
+        $this->assertSame(1, $applied);
+        $this->assertSame(EmployeeRequest::SYNC_APPROVED, $result['outcome']);
     }
 
     #[Test]
@@ -582,6 +641,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             ],
             $legalEntity,
             applyAssertion: fn (EmployeeRequest $req): bool => $req->id === $accepted->id,
+            viaComponent: true,
         );
 
         $rejectedFresh = $rejected->fresh(['revision']);
@@ -650,7 +710,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             createdAt: now()->subDay()->toDateTimeString(),
         );
 
-        app(EmployeeRequestProcessor::class)->markOlderPendingEditsSuperseded($applied);
+        Repository::employee()->markOlderPendingEditsSuperseded($applied);
 
         $olderFresh = $olderPending->fresh(['revision']);
         $this->assertSame(RequestStatus::EXPIRED, $olderFresh->status);
@@ -696,29 +756,31 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             createdAt: now()->toDateTimeString(),
         );
 
-        $processor = Mockery::mock(EmployeeRequestProcessor::class);
-        $processor->shouldReceive('syncSinglePendingRequest')
+        $listener = $this->listenerMock();
+        $listener->shouldReceive('syncPendingRequest')
             ->once()
             ->withArgs(fn (EmployeeRequest $synced, LegalEntity $le): bool => $synced->id === $latestSameLe->id
                 && $le->id === $legalEntity->id
                 && $synced->id !== $olderSameLe->id
                 && $synced->id !== $foreignLe->id)
             ->andReturn([
-                'outcome' => EmployeeRequestProcessor::OUTCOME_APPROVED,
+                'outcome' => EmployeeRequest::SYNC_APPROVED,
                 'message' => 'ok',
             ]);
-        $processor->shouldReceive('markOlderPendingEditsSuperseded')
-            ->once()
-            ->withArgs(fn (EmployeeRequest $applied): bool => $applied->id === $latestSameLe->id);
-        $this->instance(EmployeeRequestProcessor::class, $processor);
+        $supersededIds = [];
+        $this->fakeEmployeeRepository(onMarkOlder: function (EmployeeRequest $applied) use (&$supersededIds): void {
+            $supersededIds[] = $applied->id;
+        });
 
         session()->put(config('ehealth.api.oauth.bearer_token'), 'test-token');
-        app(EmployeePendingEditApply::class)->handle(new EHealthUserLogin(
+        $listener->handle(new EHealthUserLogin(
             $user,
             $legalEntity,
             (string) Str::uuid(),
             ['employee_request:read']
         ));
+
+        $this->assertSame([$latestSameLe->id], $supersededIds);
     }
 
     #[Test]
@@ -727,21 +789,19 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $legalEntity = $this->makeLegalEntity();
         $foreignUuid = (string) Str::uuid();
 
-        $matcher = Mockery::mock(EmployeeRequestMatcher::class);
-        $this->instance(EmployeeRequestMatcher::class, $matcher);
-
-        $processor = Mockery::mock(EmployeeRequestProcessor::class, [$matcher])->makePartial();
-        $processor->shouldAllowMockingProtectedMethods();
-        $processor->shouldNotReceive('applyApprovedRequest');
-
-        $processor->processBatch([
+        $this->processBatchWithMockedApply(
             [
-                'uuid' => $foreignUuid,
-                'status' => 'APPROVED',
-                'inserted_at' => now()->toIso8601String(),
-                'employee_id' => (string) Str::uuid(),
+                [
+                    'uuid' => $foreignUuid,
+                    'status' => 'APPROVED',
+                    'inserted_at' => now()->toIso8601String(),
+                    'employee_id' => (string) Str::uuid(),
+                ],
             ],
-        ], $legalEntity);
+            $legalEntity,
+            expectedApplyCount: 0,
+            viaComponent: true,
+        );
 
         $imported = EmployeeRequest::query()->where('uuid', $foreignUuid)->first();
 

@@ -278,7 +278,7 @@ abstract class EmployeeComponent extends Component
         try {
             $token = session()->get(config('ehealth.api.oauth.bearer_token'));
             if (!$token) {
-                throw new RuntimeException('Сесія eHealth не активна. Будь ласка, перезайдіть.');
+                throw new RuntimeException(__('employees.sync.session_inactive'));
             }
 
             // 2. Close pending requests
@@ -313,7 +313,7 @@ abstract class EmployeeComponent extends Component
             $this->importApprovedRequest($employee->refresh(), $token);
 
             $this->dispatch('flashMessage', [
-                'message' => 'Дані працівника успішно оновлено з ЕСОЗ',
+                'message' => __('employees.sync.employee_updated'),
                 'type' => 'success'
             ]);
 
@@ -338,7 +338,7 @@ abstract class EmployeeComponent extends Component
             ]);
 
             $this->dispatch('flashMessage', [
-                'message' => 'Помилка синхронізації: ' . $e->getMessage(),
+                'message' => __('employees.sync.employee_error', ['error' => $e->getMessage()]),
                 'type' => 'error'
             ]);
 

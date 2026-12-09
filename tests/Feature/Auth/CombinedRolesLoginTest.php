@@ -94,9 +94,16 @@ class CombinedRolesLoginTest extends TestCase
         Session::put('logined_guard', 'ehealth');
         Session::put('mis_2fa', ['user_id' => $user->id, 'verified_at' => now()->toIso8601String()]);
         Http::fake(['*' => Http::response(['data' => [
+            'id' => '3ff33ced-69dc-415a-b231-c6446898335a', 'name' => 'access_token',
             'value' => 'test-token', 'user_id' => $user->uuid, 'expires_at' => now()->addHour()->timestamp,
             'details' => ['client_id' => $entity->uuid, 'refresh_token' => 'test-refresh', 'scope' => implode(' ', $scopes)],
         ]])]);
+        $factory = Http::getFacadeRoot();
+        $authApi = new AuthApi($factory);
+        $authApi->stub((function () {
+            return $this->stubCallbacks;
+        })->call($factory));
+        $this->instance(AuthApi::class, $authApi);
 
         $response = new EHealthLoginController()(Request::create('/ehealth/oauth', 'GET', ['code' => 'test-code']));
 

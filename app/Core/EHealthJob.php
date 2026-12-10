@@ -25,6 +25,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use ReflectionClass;
 use Throwable;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthRateLimitedException;
 
 abstract class EHealthJob implements ShouldQueue
 {
@@ -49,7 +51,7 @@ abstract class EHealthJob implements ShouldQueue
     /** @var int Rate limit delay in seconds (50 requests per minute = 1 request every 1.2s, using 2s for safety) */
     protected const int RATE_LIMIT_DELAY = 2;
 
-    protected const array ERR_TO_RETRY = [401, 403, 429];
+    protected const array ERR_TO_RETRY = [401, 403];
 
     /**
      * Authentication token for EHealth API requests
@@ -65,12 +67,11 @@ abstract class EHealthJob implements ShouldQueue
      */
     public ?User $user = null;
 
-    /**
-     * Amount of times to attempt the job if it fails.
-     *
-     * @var int
-     */
-    public int $tries = 3;
+    /** 0 allows unlimited attempts: quota waits and pending polls release the job without failing it. */
+    public int $tries = 0;
+
+    /** Fail after three unhandled exceptions or worker timeouts, regardless of capacity releases. */
+    public int $maxExceptions = 3;
 
     /**
      * The number of seconds the job can run before timing out.
@@ -127,9 +128,23 @@ abstract class EHealthJob implements ShouldQueue
 
         $this->token = Crypt::decryptString($this->batch()->options['token'] ?? '');
 
-        $response = $this->sendRequest($this->token);
+        try {
+            $response = $this->sendRequest($this->token);
 
-        $this->processResponse($response);
+            $this->processResponse($response);
+        } catch (EHealthRateLimitedException $exception) {
+            $this->release($exception->retryAfter());
+
+            return;
+        } catch (EHealthResponseException $exception) {
+            if ($exception->response->status() !== 429) {
+                throw $exception;
+            }
+
+            $this->release($exception->retryAfter());
+
+            return;
+        }
 
         $rdata = $response?->json();
 
@@ -201,7 +216,7 @@ abstract class EHealthJob implements ShouldQueue
             return;
         }
 
-        // A revoked token (401) does not spoil the same user's new login, unlike 403 or 429 that follow the user
+        // A revoked token (401) does not spoil the same user's new login, unlike 403 that follows the user
         $revokedToken = $exception->getCode() === 401 ? $this->getBatchToken() : null;
 
         // Hashes of the tokens rejected along the retry chain, so the A -> B -> A loop of rejected tokens is impossible

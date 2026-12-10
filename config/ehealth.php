@@ -142,7 +142,7 @@ return [
         'approval' => 5,
         'employee_request' => 19,
         'employee' => 29,
-        'division_request' => 50,
+        'division_request' => 19,
         'healthcare_service' => 50,
         'equipment' => 50,
         'episode' => 50,
@@ -170,7 +170,71 @@ return [
         'legal_entity_legators' => 2,
         'legal_entity_by_id' => 200,
         'person_authentication_method' => 20,
-        'remote_job' => 1399
+        'remote_job' => (int) env('EHEALTH_REMOTE_JOB_REQUESTS_PER_MINUTE', 60),
+        'contract' => 50,
+        'contract_request' => 50,
+        'procedure' => 50,
+        'connection' => 50,
+        'service_request' => 50,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | eHealth request quotas by token
+    |--------------------------------------------------------------------------
+    |
+    | Every HTTP request whose method and path match a group is counted against the
+    | token quota of that group; limits are maximum requests keyed by window seconds,
+    | one below the official values of https://e-health-ua.atlassian.net/wiki/spaces/EH/pages/583761951.
+    | remote_job has no published quota and keeps an application budget.
+    | Queued requests wait once they reach the background share of a quota, so the
+    | remaining share stays available to user actions, which are only counted.
+    |
+    */
+
+    'request_quota_background_share' => (float) env('EHEALTH_REQUEST_QUOTA_BACKGROUND_SHARE', 0.8),
+
+    'request_quotas' => [
+        'employee' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api/employees(?:/[^/]+)?$~i'],
+            'limits' => [60 => 29],
+        ],
+        'division' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api/divisions(?:/[^/]+)?$~i'],
+            'limits' => [60 => 19],
+        ],
+        'division_change' => [
+            'methods' => ['POST', 'PATCH'],
+            'paths' => ['~^/api/divisions(?:/[^/]+(?:/actions/[^/]+)?)?$~i'],
+            'limits' => [60 => 19],
+        ],
+        'declaration' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api/declarations(?:/[^/]+)?$~i'],
+            'limits' => [60 => 9, 3600 => 99],
+        ],
+        'declaration_request' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api(?:/v\d+)?/declaration_requests(?:/[^/]+)?$~i'],
+            'limits' => [60 => 19, 3600 => 149],
+        ],
+        'person_search' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api(?:/v\d+)?/persons$~i'],
+            'limits' => [60 => 39],
+        ],
+        'legal_entity' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/api(?:/v\d+)?/legal_entities(?:/[^/]+)?$~i'],
+            'limits' => [60 => 199],
+        ],
+        'remote_job' => [
+            'methods' => ['GET'],
+            'paths' => ['~^/(?:api/)?jobs/[^/]+$~i'],
+            'limits' => [60 => (int) env('EHEALTH_REMOTE_JOB_REQUESTS_PER_MINUTE', 60)],
+        ],
     ],
 
     /*

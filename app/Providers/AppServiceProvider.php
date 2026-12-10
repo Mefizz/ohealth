@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Classes\Cipher\CipherSignatureProvider;
+use App\Classes\eHealth\EHealthRateLimiter;
 use App\Contracts\SignatureProvider;
 use App\Jobs\ApprovalSync;
 use App\Jobs\CarePlanFullSync;
@@ -55,6 +56,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->singleton(EHealthRateLimiter::class, fn ($app) => new EHealthRateLimiter(
+            $app->make('cache')->driver($app['config']->get('cache.limiter'))
+        ));
+
         if ($this->app->isLocal()) {
             $this->app->register(IdeHelperServiceProvider::class);
             $this->app->register(DebugbarServiceProvider::class);
@@ -105,14 +110,10 @@ class AppServiceProvider extends ServiceProvider
         );
 
         RateLimiter::for('ehealth-employee-get', function (object $job) {
-            echo "Rate limiter set for user: " . $job->user->id . PHP_EOL; // TODO: remove it after testing
-
             return Limit::perMinute(config('ehealth.rate_limit.employee'))->by($job->user->id);
         });
 
         RateLimiter::for('ehealth-division-get', function (object $job) {
-            echo "Rate limiter set for user: " . $job->user->id . PHP_EOL; // TODO: remove it after testing
-
             return Limit::perMinute(config('ehealth.rate_limit.division_request'))->by($job->user->id);
         });
 
@@ -246,6 +247,31 @@ class AppServiceProvider extends ServiceProvider
             'ehealth-remote-job-get',
             static fn (RemoteEHealthLinksProcessing|CompositionAsyncProcessing $job) => Limit::perMinute(config('ehealth.rate_limit.remote_job'))
                 ->by($job->user->id)
+        );
+
+        RateLimiter::for(
+            'ehealth-contract-get',
+            static fn (object $job) => Limit::perMinute(config('ehealth.rate_limit.contract'))->by($job->user->id)
+        );
+
+        RateLimiter::for(
+            'ehealth-contract-request-get',
+            static fn (object $job) => Limit::perMinute(config('ehealth.rate_limit.contract_request'))->by($job->user->id)
+        );
+
+        RateLimiter::for(
+            'ehealth-procedure-get',
+            static fn (object $job) => Limit::perMinute(config('ehealth.rate_limit.procedure'))->by($job->user->id)
+        );
+
+        RateLimiter::for(
+            'ehealth-connection-get',
+            static fn (object $job) => Limit::perMinute(config('ehealth.rate_limit.connection'))->by($job->user->id)
+        );
+
+        RateLimiter::for(
+            'ehealth-service-request-get',
+            static fn (object $job) => Limit::perMinute(config('ehealth.rate_limit.service_request'))->by($job->user->id)
         );
     }
 }

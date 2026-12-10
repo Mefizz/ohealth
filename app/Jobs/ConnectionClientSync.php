@@ -15,6 +15,7 @@ use App\Classes\eHealth\EHealthResponse;
 use App\Models\Connection as ConnectionModel;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
+use Illuminate\Queue\Middleware\RateLimited;
 
 class ConnectionClientSync extends EHealthJob
 {
@@ -75,7 +76,7 @@ class ConnectionClientSync extends EHealthJob
      */
     protected function getAdditionalMiddleware(): array
     {
-        return [];
+        return [new RateLimited('ehealth-connection-get')];
     }
 
     /**

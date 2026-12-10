@@ -8,9 +8,15 @@ use App\Classes\eHealth\Errors\BaseErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthRateLimitedException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Traits\EHealthApiFormatter;
 use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Http\Client\RequestException;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use InvalidArgumentException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
@@ -36,9 +42,16 @@ abstract class EHealthRequest extends PendingRequest
 
     protected ?Closure $mapper = null;
 
-    public function __construct(?Factory $factory = null, $middleware = [])
-    {
+    protected EHealthRateLimiter $rateLimiter;
+
+    public function __construct(
+        ?Factory $factory = null,
+        $middleware = [],
+        ?EHealthRateLimiter $rateLimiter = null,
+    ) {
         parent::__construct($factory, $middleware);
+
+        $this->rateLimiter = $rateLimiter ?? app(EHealthRateLimiter::class);
 
         $this->withHeaders([
             'X-Custom-PSK' => config('ehealth.api.token'),
@@ -71,7 +84,7 @@ abstract class EHealthRequest extends PendingRequest
      * @param  string  $url  The endpoint URL.
      * @param  array  $options  Additional request options (query, body, headers, etc.).
      * @return EHealthResponse|Response
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException|EHealthRateLimitedException
      */
     public function send(string $method, string $url, array $options = []): EHealthResponse|Response
     {
@@ -83,6 +96,8 @@ abstract class EHealthRequest extends PendingRequest
             $response = parent::send($method, $url, $options);
         } catch (ConnectionException $exception) {
             throw new EHealthConnectionException($exception->getMessage(), $exception->getCode(), $exception);
+        } catch (RequestException $exception) {
+            $response = $exception->response;
         }
 
         if (!is_a($response, EHealthResponse::class)) {
@@ -109,6 +124,118 @@ abstract class EHealthRequest extends PendingRequest
         ]);
 
         throw new EHealthResponseException($response, $this->errorTranslator());
+    }
+
+    /**
+     * Applies request quotas after Laravel resolves the URL and completes beforeSending header changes.
+     * This handler runs for every HTTP attempt, including retries and redirected requests.
+     *
+     * @return Closure
+     */
+    public function buildBeforeSendingHandler(): Closure
+    {
+        $beforeSending = parent::buildBeforeSendingHandler();
+
+        return function (callable $handler) use ($beforeSending): callable {
+            return $beforeSending(function (RequestInterface $request, array $options) use ($handler) {
+                $key = $this->reserveRequest($request);
+
+                return $handler($request, $options)->then(function (ResponseInterface $response) use ($key): ResponseInterface {
+                    if ($key !== null && $response->getStatusCode() === 429) {
+                        $seconds = (new EHealthResponseException(new Response($response)))->retryAfter();
+                        try {
+                            $this->rateLimiter->cooldown($key, $seconds);
+                        } catch (LockTimeoutException) {
+                            Log::warning('eHealth Retry-After could not be shared because its cache lock is busy.');
+                        }
+                    }
+
+                    return $response;
+                });
+            });
+        };
+    }
+
+    /**
+     * Counts the final HTTP request against the quota of its endpoint group and token.
+     * A queued request waits for the background share of the quota; a user request is sent and only counted.
+     *
+     * @param  RequestInterface  $request
+     * @return string|null The shared key for a later 429, or null when no group or token applies
+     * @throws EHealthRateLimitedException when a queued request must wait
+     */
+    protected function reserveRequest(RequestInterface $request): ?string
+    {
+        $group = $this->rateLimitGroup($request);
+        $authorization = $request->getHeaderLine('Authorization');
+        if ($group === null || $authorization === '') {
+            return null;
+        }
+
+        if (count($request->getHeader('Authorization')) !== 1) {
+            throw new InvalidArgumentException('A rate-limited eHealth request must have exactly one Authorization header value.');
+        }
+
+        $key = $this->rateLimitKey($request, $group, $authorization);
+        $limits = config('ehealth.request_quotas.' . $group . '.limits', []);
+
+        if (!app()->runningInConsole()) {
+            $this->rateLimiter->record($key, $limits);
+
+            return $key;
+        }
+
+        $backgroundShare = (float) config('ehealth.request_quota_background_share', 1);
+
+        $this->rateLimiter->reserve($key, array_map(
+            static fn (int $maxRequests): int => (int) floor($maxRequests * $backgroundShare),
+            $limits
+        ));
+
+        return $key;
+    }
+
+    /**
+     * Selects the group whose configured method and exact path pattern match this request.
+     * For example, GET /api/employees/123 uses employee; /api/employees/123/roles does not.
+     * Subclasses may override this selection for a resource with different quota rules.
+     *
+     * @param  RequestInterface  $request
+     * @return string|null
+     */
+    protected function rateLimitGroup(RequestInterface $request): ?string
+    {
+        $path = rtrim($request->getUri()->getPath(), '/');
+        foreach (config('ehealth.request_quotas', []) as $group => $policy) {
+            if (!is_array($policy) || !in_array($request->getMethod(), $policy['methods'] ?? [], true)) {
+                continue;
+            }
+            foreach ($policy['paths'] ?? [] as $pattern) {
+                if (preg_match($pattern, $path) === 1) {
+                    return $group;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Builds the quota key from the actual API host and token, never from a local user ID.
+     * Authentication scheme casing and spacing do not create a new quota for the same bearer token.
+     *
+     * @param  RequestInterface  $request
+     * @param  string  $group
+     * @param  string  $authorization
+     * @return string
+     */
+    protected function rateLimitKey(RequestInterface $request, string $group, string $authorization): string
+    {
+        $identity = preg_match('/^Bearer[ \t]+([^ \t,]+)[ \t]*$/i', trim($authorization), $matches) === 1
+            ? $matches[1]
+            : $authorization;
+
+        return 'ehealth-requests:'.$request->getUri()->getHost().':'.$group.':'.hash('sha256', $identity);
     }
 
     /**

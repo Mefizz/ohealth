@@ -17,6 +17,7 @@ use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use App\Traits\FormTrait;
+use Collator;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -105,10 +106,21 @@ abstract class EmployeeComponent extends Component
         }
     }
 
+    /**
+     * Positions allowed for each employee type, sorted by their Ukrainian names.
+     *
+     * @return array<string, array<string, string>>
+     */
     #[Computed]
     public function employeeTypePosition(): array
     {
-        return $this->form->optionsByEmployeeType('POSITION');
+        $collator = new Collator('uk_UA');
+
+        return array_map(static function (array $positions) use ($collator): array {
+            uasort($positions, static fn ($left, $right): int => $collator->compare((string) $left, (string) $right));
+
+            return $positions;
+        }, $this->form->optionsByEmployeeType('POSITION'));
     }
 
     #[Computed]

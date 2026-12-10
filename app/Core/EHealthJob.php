@@ -51,7 +51,7 @@ abstract class EHealthJob implements ShouldQueue
     /** @var int Rate limit delay in seconds (50 requests per minute = 1 request every 1.2s, using 2s for safety) */
     protected const int RATE_LIMIT_DELAY = 2;
 
-    protected const array ERR_TO_RETRY = [401, 403, 429];
+    protected const array ERR_TO_RETRY = [401, 403];
 
     /**
      * Authentication token for EHealth API requests
@@ -216,7 +216,7 @@ abstract class EHealthJob implements ShouldQueue
             return;
         }
 
-        // A revoked token (401) does not spoil the same user's new login, unlike 403 or 429 that follow the user
+        // A revoked token (401) does not spoil the same user's new login, unlike 403 that follows the user
         $revokedToken = $exception->getCode() === 401 ? $this->getBatchToken() : null;
 
         // Hashes of the tokens rejected along the retry chain, so the A -> B -> A loop of rejected tokens is impossible

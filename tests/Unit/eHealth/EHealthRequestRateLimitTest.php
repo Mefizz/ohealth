@@ -24,8 +24,9 @@ class EHealthRequestRateLimitTest extends TestCase
         Cache::flush();
         Http::preventStrayRequests();
         $this->fakeHttp(['*' => Http::response(['data' => []])]);
-        config()->set('ehealth.rate_limit.employee.max_requests', 2);
-        config()->set('ehealth.rate_limit.remote_job.max_requests', 2);
+        config()->set('ehealth.request_quotas.employee.limits', [60 => 2]);
+        config()->set('ehealth.request_quotas.remote_job.limits', [60 => 2]);
+        config()->set('ehealth.request_quota_background_share', 1);
     }
 
     public function test_list_and_detail_share_a_rolling_token_budget_across_clients(): void
@@ -66,7 +67,7 @@ class EHealthRequestRateLimitTest extends TestCase
 
     public function test_employee_budget_uses_the_configured_limit(): void
     {
-        config()->set('ehealth.rate_limit.employee.max_requests', 3);
+        config()->set('ehealth.request_quotas.employee.limits', [60 => 3]);
         for ($index = 0; $index < 3; $index++) {
             $this->client()->get('/api/employees/'.$index);
         }
@@ -76,7 +77,7 @@ class EHealthRequestRateLimitTest extends TestCase
 
     public function test_nonpositive_budget_still_allows_one_request(): void
     {
-        config()->set('ehealth.rate_limit.remote_job.max_requests', 0);
+        config()->set('ehealth.request_quotas.remote_job.limits', [60 => 0]);
         $this->client()->get('/api/jobs/job-a');
         $this->assertLimited(fn () => $this->client()->get('/jobs/job-b'), 61);
         Http::assertSentCount(1);
@@ -141,11 +142,10 @@ class EHealthRequestRateLimitTest extends TestCase
 
     public function test_another_group_can_define_its_own_method_and_window(): void
     {
-        config()->set('ehealth.rate_limit.custom', [
+        config()->set('ehealth.request_quotas.custom', [
             'methods' => ['POST'],
             'paths' => ['~^/api/custom$~'],
-            'max_requests' => 1,
-            'window_seconds' => 10,
+            'limits' => [10 => 1],
         ]);
         $this->client()->post('/api/custom');
         $this->assertLimited(fn () => $this->client()->post('/api/custom'), 11);
@@ -338,4 +338,47 @@ class EHealthRequestRateLimitTest extends TestCase
 
 class RequestRateLimitClient extends EHealthRequest
 {
+
+    public function test_background_requests_leave_the_rest_of_the_quota_to_user_actions(): void
+    {
+        config()->set('ehealth.request_quotas.employee.limits', [60 => 5]);
+        config()->set('ehealth.request_quota_background_share', 0.8);
+
+        for ($index = 0; $index < 4; $index++) {
+            $this->client()->get('/api/employees/'.$index);
+        }
+
+        $this->assertLimited(fn () => $this->client()->get('/api/employees/extra'), 61);
+        Http::assertSentCount(4);
+    }
+
+    public function test_user_requests_are_sent_beyond_the_quota_and_reduce_the_background_share(): void
+    {
+        (fn () => $this->isRunningInConsole = false)->call($this->app);
+
+        for ($index = 0; $index < 3; $index++) {
+            $this->client()->get('/api/employees/'.$index);
+        }
+
+        Http::assertSentCount(3);
+
+        (fn () => $this->isRunningInConsole = true)->call($this->app);
+
+        $this->assertLimited(fn () => $this->client()->get('/api/employees/background'), 61);
+        Http::assertSentCount(3);
+    }
+
+    public function test_hourly_window_limits_requests_after_the_minute_window_frees_up(): void
+    {
+        config()->set('ehealth.request_quotas.declaration.limits', [60 => 2, 3600 => 3]);
+
+        $this->client()->get('/api/declarations');
+        $this->client()->get('/api/declarations/declaration-a');
+        $this->travel(61)->seconds();
+        $this->client()->get('/api/declarations/declaration-b');
+        $this->travel(61)->seconds();
+
+        $this->assertLimited(fn () => $this->client()->get('/api/declarations'), 3600 - 122 + 1);
+        Http::assertSentCount(3);
+    }
 }

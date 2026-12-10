@@ -54,6 +54,8 @@ class EHealthQueueRateLimitTest extends TestCase
         $queued->shouldReceive('attempts')->andReturn(100);
         $queued->shouldNotReceive('fail');
         $queued->shouldReceive('isDeleted')->andReturn(false);
+        $queued->shouldReceive('isReleased')->andReturn(true);
+        $queued->shouldReceive('hasFailed')->andReturn(false);
         $queued->shouldReceive('fire')->once();
         app('queue.worker')->process('database', $queued, new WorkerOptions(maxTries: 3));
     }

@@ -21,11 +21,11 @@ class EHealthRateLimiterTest extends TestCase
     {
         $limiter = new EHealthRateLimiter(Cache::store());
         $limiter->hit('synthetic-group');
-        $limiter->reserve('synthetic-group', 2, 10);
-        $limiter->reserve('synthetic-group', 2, 10);
+        $limiter->reserve('synthetic-group', [10 => 2]);
+        $limiter->reserve('synthetic-group', [10 => 2]);
         $this->assertSame(1, $limiter->attempts('synthetic-group'));
         $this->expectException(EHealthRateLimitedException::class);
-        $limiter->reserve('synthetic-group', 2, 10);
+        $limiter->reserve('synthetic-group', [10 => 2]);
     }
 
     public function test_longer_cooldown_extends_the_framework_timer(): void
@@ -38,7 +38,7 @@ class EHealthRateLimiterTest extends TestCase
         // Use a separate instance to prove that the extended wait is shared through the cache.
         $other = new EHealthRateLimiter(Cache::store());
         try {
-            $other->reserve('synthetic-group', 2, 60);
+            $other->reserve('synthetic-group', [60 => 2]);
             $this->fail('The longer server wait must be shared.');
         } catch (EHealthRateLimitedException $exception) {
             $this->assertSame(600, $exception->retryAfter());
@@ -53,7 +53,7 @@ class EHealthRateLimiterTest extends TestCase
         $cache->shouldReceive('put')->once()->andReturn(false);
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Could not record the eHealth request count');
-        (new EHealthRateLimiter($cache))->reserve('synthetic-group', 2, 60);
+        (new EHealthRateLimiter($cache))->reserve('synthetic-group', [60 => 2]);
     }
 
     public function test_concurrent_processes_cannot_exceed_the_shared_limit(): void
@@ -80,7 +80,7 @@ class EHealthRateLimiterTest extends TestCase
                         }
                         try {
                             $limiter = new EHealthRateLimiter(new Repository(new FileStore(new Filesystem(), $directory)));
-                            $limiter->reserve('concurrent-'.$round, 2, 60);
+                            $limiter->reserve('concurrent-'.$round, [60 => 2]);
                             exit(0);
                         } catch (EHealthRateLimitedException) {
                             exit(2);

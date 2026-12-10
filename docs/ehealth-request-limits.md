@@ -1,108 +1,77 @@
 # eHealth request limits
 
-## Configured groups
+## Source
 
 The official [Rate Limits](https://e-health-ua.atlassian.net/wiki/spaces/EH/pages/583761951)
-table lists employee GET list/detail quotas of 30 requests per minute **by token**.
-The application shares one conservative limit of 29 requests between
-`/api/employees` and `/api/employees/{id}`.
+page publishes limits **by token**. The page does not describe the response of an
+exceeded limit; preprod answers HTTP 429 with `{"message":"API rate limit exceeded"}`.
 
-The PREPROD Medical Events 9.15.6
-[job details contract](https://docs-preprod.ehealth.gov.ua/#medical-events/tag/medical-events/GET/api/jobs/{id})
-documents pending responses without a numeric job quota. The checked public Rate
-Limits table also has no jobs entry. The default of 60 job GETs per minute is an
-application setting, not a claimed ESOZ quota. It can be changed with
-`EHEALTH_REMOTE_JOB_REQUESTS_PER_MINUTE` after confirming the environment's quota.
-The former value of 1399 had no verified source in these documents.
+| Group (`ehealth.request_quotas`) | Requests | Official limit | Configured |
+|---|---|---|---|
+| `employee` | `GET /api/employees`, `GET /api/employees/{id}` | 30/min each | 29/min shared |
+| `division` | `GET /api/divisions`, `GET /api/divisions/{id}` | 20/min | 19/min |
+| `division_change` | `POST /api/divisions`, `PATCH /api/divisions/{id}[/actions/{action}]` | 20/min per method | 19/min shared |
+| `declaration` | `GET /api/declarations`, `GET /api/declarations/{id}` | 10/min, 100/h | 9/min, 99/h |
+| `declaration_request` | `GET /api[/vN]/declaration_requests[/{id}]` | 20/min, 150/h | 19/min, 149/h |
+| `person_search` | `GET /api[/vN]/persons` | 40/min | 39/min |
+| `legal_entity` | `GET /api[/vN]/legal_entities[/{id}]` | 200/min | 199/min |
+| `remote_job` | `GET /api/jobs/{id}`, `GET /jobs/{id}` | not published | 60/min, `EHEALTH_REMOTE_JOB_REQUESTS_PER_MINUTE` |
 
-Every group in `ehealth.rate_limit` can opt into HTTP accounting by defining
-`methods`, anchored `paths`, `max_requests` and `window_seconds`. For example, a
-new independently verified group could be configured without another limiter class:
+The official table has no entries for employee requests, party verifications,
+contracts, procedures, connections or service requests. They keep the queue
+limits of `ehealth.rate_limit` and are not counted per token.
+
+A group defines `methods`, anchored `paths` and `limits`, the maximum requests keyed
+by window seconds:
 
 ```php
-'custom_read' => [
+'declaration' => [
     'methods' => ['GET'],
-    'paths' => ['~^/api/custom_resources(?:/[^/]+)?$~i'],
-    'max_requests' => 10, // Example only; use the verified quota for the real resource.
-    'window_seconds' => 30,
+    'paths' => ['~^/api/declarations(?:/[^/]+)?$~i'],
+    'limits' => [60 => 9, 3600 => 99],
 ],
 ```
 
-The pattern allows a list and one identifier, but excludes nested action URLs.
-Group names identify a shared quota: two paths in one group spend the same count.
-The two enabled groups are `employee` and `remote_job`; existing scalar limits
-and minute/hour policies for other resources keep their current behavior. The
-existing employee/job queue middleware reads the same count and window settings.
+## Background and user requests
 
-## What happens before a request
+Every HTTP request of a group is counted under one key built from the API host,
+the group and a SHA-256 hash of the final bearer token.
 
-`EHealthRequest` selects a group after Laravel resolves the URL and finishes its
-`beforeSending` callbacks. It uses the actual API host and a SHA-256 hash of the
-final bearer token. Scheme spelling such as `Bearer` versus `bearer` does not split
-the same token into different quotas. Multiple Authorization values are rejected
-before sending because the server's token choice would be ambiguous.
+- A request from a queue worker or another console process reserves capacity first.
+  It may use `request_quota_background_share` of every limit (0.8 by default,
+  `EHEALTH_REQUEST_QUOTA_BACKGROUND_SHARE`). Without capacity it is not sent and
+  `EHealthRateLimitedException` tells the job how long to wait.
+- A request from a web request (a user action) is always sent and only counted.
+  It reduces the capacity left to background requests with the same token, while
+  the background share keeps the rest of the quota available to user actions.
 
-For each HTTP attempt, the client calls
-`EHealthRateLimiter::reserve($key, $maxRequests, $windowSeconds)`. This includes
-Laravel retries, redirects and fallback URLs, rather than just the initial client
-method call. The limiter does not know employee/job paths or local user IDs.
+Counting happens after Laravel resolves the URL and runs `beforeSending`, so every
+HTTP attempt is counted, including Laravel retries, redirects and fallback URLs.
+Multiple Authorization values are rejected before sending.
 
-Inside a shared cache lock, it removes expired request times, checks the count
-and records this attempt. An unavailable quota raises `EHealthRateLimitedException`
-with the wait in seconds, without sending HTTP or fabricating a server response.
-The integer timestamp calculation may wait up to one extra second to avoid
-admitting a request fractionally early. A busy lock waits for up to one second;
-if it is still busy, the request is deferred without being counted or sent.
+## Rolling windows
 
-The timestamp list is intentional. Laravel's ordinary counter expires a whole
-window together and can allow two full bursts around that boundary. Here every
-request expires separately. For example, a fixed counter started by one request
-at 12:00:00 can accept the remaining 28 at 12:00:59 and reset at 12:01:00. The
-rolling list still counts those 28 recent requests, so another full burst is blocked.
+`EHealthRateLimiter` keeps the request times of the longest window under a shared
+cache lock and checks every window. Each request expires separately, so two full
+bursts cannot meet at a window boundary, unlike the fixed-window counter of
+Laravel's `RateLimited` job middleware. A busy lock defers a background request
+for one second without counting it; a user request is then sent uncounted.
 
-## Laravel reuse and extension
+All workers and web processes must share a cache store with reliable atomic locks.
+Use shared Redis or database cache for multi-host deployments.
 
-`EHealthRateLimiter` extends `Illuminate\Cache\RateLimiter`. It reuses Laravel's
-`hit`, `clear` and `availableIn` methods for the server cooldown timer. Rolling
-request times use a separate `:requests` key, so inherited counter methods do not
-collide with timestamp data. The application's standard RateLimiter binding is
-unchanged; the eHealth binding uses the same `cache.limiter` store selection.
+## HTTP 429 and queue behavior
 
-The class is not final. A service can bind its own subclass to
-`EHealthRateLimiter::class`. `recordRequest` is protected; the client's
-`rateLimitGroup`, `rateLimitKey` and `reserveRequest` hooks are also protected.
-Normal endpoint additions need only configuration, not subclasses.
+An HTTP 429 records the `Retry-After` cooldown for the key (integer seconds or an
+HTTP date; 60 seconds when missing). Background requests with the key wait for
+the cooldown; a later shorter value does not shorten it. A user request is still
+sent and receives the eHealth message about too many requests.
 
-All workers and UI instances must share a cache store with reliable atomic locks.
-Use shared Redis or database cache for multi-host deployments. An `array` store
-is process-local; network or Docker bind-mounted filesystems must not be assumed
-to provide reliable cross-process file locks. The concurrency regression uses
-local temporary storage inside the PHP runtime, not the Mac bind mount.
+`EHealthJob` releases a job for the required delay after a local capacity wait or
+an HTTP 429. It does not switch to another user's token on 429. Jobs have unlimited
+attempts for these waits, while `maxExceptions = 3` still limits unhandled failures
+and worker timeouts. Remote job polling keeps its 5-to-300-second pending backoff,
+and a worker outage no longer expires a poll after 24 hours.
 
-## Server Retry-After and queue behavior
-
-An HTTP 429 calls `cooldown($key, $seconds)` before Laravel decides whether to
-retry. Integer seconds and HTTP-date `Retry-After` values are supported; missing
-or invalid values default to 60 seconds. A later 20-second response does not
-shorten a previously recorded 90-second wait. Longer waits are not capped at the
-300-second pending-poll interval.
-
-A lock timeout while recording the cooldown must not replace the real HTTP 429.
-The current caller still receives its response and full `Retry-After`; a local
-copy of the deadline also prevents this process's HTTP retries from resending
-immediately. A warning records that this cooldown could not be shared. Other
-processes can only observe a cooldown after it is successfully saved in the shared
-store; no unlocked overwrite is attempted.
-
-Queued 429s and local capacity waits release the job for the required delay. They
-do not rotate to another user's token or count as unhandled exceptions. Jobs may
-be attempted indefinitely for capacity/pending waits, while Laravel's
-`maxExceptions = 3` still limits unhandled failures, including worker timeouts.
-Remote link polling keeps its 5-to-300-second pending backoff and all confirmation
-guards. A worker outage no longer expires a fresh poll after 24 hours. A permanently
-pending remote job may continue polling every five minutes and remains unconfirmed.
-
-Previously serialized queue payloads retain their original `maxTries` and
-`retryUntil`. This change does not rewrite, delete or replay queued/failed jobs.
-Recovery must dispatch a fresh poll **for the existing remote job** with valid
-authorized context, without resubmitting the signed operation.
+Every limiter name used by `RateLimited` job middleware is registered: Laravel runs
+a job without limits when its limiter name is not defined.

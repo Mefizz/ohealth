@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Throwable;
+use Illuminate\Queue\Middleware\RateLimited;
 
 /** Patient registry pagination and full-resource imports share one tracked batch. */
 class ServiceRequestSync extends EHealthJob
@@ -135,7 +136,7 @@ class ServiceRequestSync extends EHealthJob
 
     protected function getAdditionalMiddleware(): array
     {
-        return [];
+        return [new RateLimited('ehealth-service-request-get')];
     }
 
     private function person(): Person

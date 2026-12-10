@@ -97,7 +97,6 @@ abstract class EHealthRequest extends PendingRequest
         } catch (ConnectionException $exception) {
             throw new EHealthConnectionException($exception->getMessage(), $exception->getCode(), $exception);
         } catch (RequestException $exception) {
-            // Laravel's retry() may throw before send() returns; keep the same eHealth error handling.
             $response = $exception->response;
         }
 
@@ -128,8 +127,10 @@ abstract class EHealthRequest extends PendingRequest
     }
 
     /**
-     * Apply limits after Laravel resolves the URL and completes beforeSending header changes.
+     * Applies request quotas after Laravel resolves the URL and completes beforeSending header changes.
      * This handler runs for every HTTP attempt, including retries and redirected requests.
+     *
+     * @return Closure
      */
     public function buildBeforeSendingHandler(): Closure
     {
@@ -145,7 +146,6 @@ abstract class EHealthRequest extends PendingRequest
                         try {
                             $this->rateLimiter->cooldown($key, $seconds);
                         } catch (LockTimeoutException) {
-                            // The current caller must still receive HTTP 429 and wait the full Retry-After.
                             Log::warning('eHealth Retry-After could not be shared because its cache lock is busy.');
                         }
                     }
@@ -157,8 +157,12 @@ abstract class EHealthRequest extends PendingRequest
     }
 
     /**
-     * Count the final HTTP request against its configured group and token.
-     * Return the shared key for a later 429, or null when no group/token applies.
+     * Counts the final HTTP request against the quota of its endpoint group and token.
+     * A queued request waits for the background share of the quota; a user request is sent and only counted.
+     *
+     * @param  RequestInterface  $request
+     * @return string|null The shared key for a later 429, or null when no group or token applies
+     * @throws EHealthRateLimitedException when a queued request must wait
      */
     protected function reserveRequest(RequestInterface $request): ?string
     {
@@ -173,24 +177,36 @@ abstract class EHealthRequest extends PendingRequest
         }
 
         $key = $this->rateLimitKey($request, $group, $authorization);
-        $this->rateLimiter->reserve(
-            $key,
-            (int) config('ehealth.rate_limit.'.$group.'.max_requests'),
-            (int) config('ehealth.rate_limit.'.$group.'.window_seconds'),
-        );
+        $limits = config('ehealth.request_quotas.' . $group . '.limits', []);
+
+        if (!app()->runningInConsole()) {
+            $this->rateLimiter->record($key, $limits);
+
+            return $key;
+        }
+
+        $backgroundShare = (float) config('ehealth.request_quota_background_share', 1);
+
+        $this->rateLimiter->reserve($key, array_map(
+            static fn (int $maxRequests): int => (int) floor($maxRequests * $backgroundShare),
+            $limits
+        ));
 
         return $key;
     }
 
     /**
-     * Select the group whose configured method and exact path pattern match this request.
+     * Selects the group whose configured method and exact path pattern match this request.
      * For example, GET /api/employees/123 uses employee; /api/employees/123/roles does not.
      * Subclasses may override this selection for a resource with different quota rules.
+     *
+     * @param  RequestInterface  $request
+     * @return string|null
      */
     protected function rateLimitGroup(RequestInterface $request): ?string
     {
         $path = rtrim($request->getUri()->getPath(), '/');
-        foreach (config('ehealth.rate_limit', []) as $group => $policy) {
+        foreach (config('ehealth.request_quotas', []) as $group => $policy) {
             if (!is_array($policy) || !in_array($request->getMethod(), $policy['methods'] ?? [], true)) {
                 continue;
             }
@@ -204,10 +220,17 @@ abstract class EHealthRequest extends PendingRequest
         return null;
     }
 
-    /** Group by the actual API host and token, never by a local user ID or the request client's initial token. */
+    /**
+     * Builds the quota key from the actual API host and token, never from a local user ID.
+     * Authentication scheme casing and spacing do not create a new quota for the same bearer token.
+     *
+     * @param  RequestInterface  $request
+     * @param  string  $group
+     * @param  string  $authorization
+     * @return string
+     */
     protected function rateLimitKey(RequestInterface $request, string $group, string $authorization): string
     {
-        // Authentication scheme casing/spacing does not create a new quota for the same bearer token.
         $identity = preg_match('/^Bearer[ \t]+([^ \t,]+)[ \t]*$/i', trim($authorization), $matches) === 1
             ? $matches[1]
             : $authorization;

@@ -13,6 +13,7 @@ use App\Repositories\Repository;
 use App\Traits\BatchLegalEntityQueries;
 use GuzzleHttp\Promise\PromiseInterface;
 use App\Classes\eHealth\EHealthResponse;
+use Illuminate\Queue\Middleware\RateLimited;
 
 
 class ConnectionSync extends EHealthJob
@@ -68,7 +69,7 @@ class ConnectionSync extends EHealthJob
      */
     protected function getAdditionalMiddleware(): array
     {
-        return [];
+        return [new RateLimited('ehealth-connection-get')];
     }
 
     /**

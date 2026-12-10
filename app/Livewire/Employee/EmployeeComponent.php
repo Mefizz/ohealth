@@ -17,6 +17,7 @@ use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use App\Traits\FormTrait;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -429,6 +430,42 @@ abstract class EmployeeComponent extends Component
                 return;
             }
         }
+    }
+
+    /**
+     * Non-blocking warning for an RNOKPP whose check digit fails or whose first five digits
+     * do not encode the entered birth date (days since 31.12.1899).
+     *
+     * @return string|null
+     */
+    #[Computed]
+    public function taxIdWarning(): ?string
+    {
+        $taxId = (string) ($this->form->party['taxId'] ?? '');
+
+        if (($this->form->party['noTaxId'] ?? false) || preg_match('/^\d{10}$/', $taxId) !== 1) {
+            return null;
+        }
+
+        $digits = array_map('intval', str_split($taxId));
+        $sum = 0;
+
+        foreach ([-1, 5, 7, 9, 4, 6, 10, 5, 7] as $index => $weight) {
+            $sum += $digits[$index] * $weight;
+        }
+
+        if (((($sum % 11) + 11) % 11) % 10 !== $digits[9]) {
+            return __('employees.tax_id_checksum_warning');
+        }
+
+        $birthDate = toIsoDate($this->form->party['birthDate'] ?? null);
+        $encodedBirthDate = CarbonImmutable::create(1899, 12, 31)->addDays((int) substr($taxId, 0, 5))->toDateString();
+
+        if ($birthDate !== null && $birthDate !== $encodedBirthDate) {
+            return __('employees.tax_id_birth_date_warning');
+        }
+
+        return null;
     }
 
     protected function flashError(string $message): void

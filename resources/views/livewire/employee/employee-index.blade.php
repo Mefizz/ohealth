@@ -1,6 +1,8 @@
 @use('App\Enums\Status')
 @use('App\Enums\User\Role')
 @use('App\Enums\JobStatus')
+@use('App\Enums\Party\VerificationDirection')
+@use('App\Enums\Party\VerificationStatus')
 @use('App\Models\Employee\Employee')
 @use('App\Models\Employee\EmployeeRequest')
 
@@ -23,13 +25,13 @@
         // Cache access rights with an array.
         // ADMIN/HR/OWNER/PHARMACY_OWNER are elevated even when eHealth scopes omit employee:write/details/deactivate.
         $permissions = [
-         'employee_view' => $currentUser->can('employee:details') || $isElevated,
-         'employee_write' => $currentUser->can('employee:write') || $isElevated,
-         'employee_deactivate' => $currentUser->can('employee:deactivate') || $canDeactivateElevated,
-         'employee_admin_hr' => $isElevated,
-         'request_view' => $currentUser->can('employee_request:read') || $isElevated,
-         'request_write' => $currentUser->can('employee_request:write') || $isElevated,
-         'request_delete' => $currentUser->can('employee_request:write') || $isElevated,
+            'employee_view' => $currentUser->can('employee:details') || $isElevated,
+            'employee_write' => $currentUser->can('employee:write') || $isElevated,
+            'employee_deactivate' => $currentUser->can('employee:deactivate') || $canDeactivateElevated,
+            'employee_admin_hr' => $isElevated,
+            'request_view' => $currentUser->can('employee_request:read') || $isElevated,
+            'request_write' => $currentUser->can('employee_request:write') || $isElevated,
+            'request_delete' => $currentUser->can('employee_request:write') || $isElevated,
         ];
 
         $statusOptions = $this->statusFilterOptions();
@@ -40,12 +42,9 @@
 
         <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
             @can('create', EmployeeRequest::class)
-                <a
-                    href="{{ route('employee-request.create', ['legalEntity' => $currentLegalEntityId]) }}"
-                    class="button-primary flex items-center gap-2"
-                >
-                    @icon('plus', 'w-4 h-4')
-                    {{ __('forms.new_employee') }}</a>
+                <x-buttons.create :href="route('employee-request.create', ['legalEntity' => $currentLegalEntityId])">
+                    {{ __('forms.new_employee') }}
+                </x-buttons.create>
             @endcan
 
             @can('sync', Employee::class)
@@ -106,14 +105,10 @@
                                     </x-slot>
                                 </x-forms.form-group>
                             </div>
-                            <button
-                                type="button"
-                                class="button-minor flex w-full items-center justify-center gap-2 self-stretch lg:w-auto lg:-translate-y-[9px] lg:self-auto"
+                            <x-buttons.additional-filters
+                                class="w-full justify-center self-stretch lg:mb-3 lg:w-auto lg:self-auto"
                                 @click="showFilter = ! showFilter"
-                            >
-                                @icon('adjustments', 'w-4 h-4')
-                                <span>{{ __('forms.additional_search_parameters') }}</span>
-                            </button>
+                            />
                         </div>
 
                         <div x-cloak x-show="showFilter" x-transition class="mt-1 pt-0">
@@ -222,9 +217,9 @@
                                             class="input peer text-gray-500 dark:bg-gray-800 dark:text-gray-400"
                                         >
                                             <option value="">{{ __('forms.all_verification_statuses') }}</option>
-                                            @foreach (\App\Enums\Party\VerificationStatus::cases() as $verificationStatus)
+                                            @foreach (VerificationStatus::cases() as $verificationStatus)
                                                 <option value="{{ $verificationStatus->value }}">
-                                                    {{ $verificationStatus->label() }}
+                                                    {{ $dictionaries[VerificationStatus::DICTIONARY][$verificationStatus->value] ?? $verificationStatus->label() }}
                                                 </option>
                                             @endforeach
                                         </select>
@@ -263,9 +258,9 @@
                         $hasAnyActionInTable = $positions->contains(function ($pos) use ($permissions) {
                             $status = $pos->status instanceof \UnitEnum ? $pos->status->value : $pos->status;
 
-                            return $permissions['employee_view'] ||
-                                   $permissions['employee_write'] ||
-                                   ($status === Status::APPROVED->value && $permissions['employee_deactivate']);
+                            return $permissions['employee_view']
+                                   || $permissions['employee_write']
+                                   || ($status === Status::APPROVED->value && $permissions['employee_deactivate']);
                         });
                     @endphp
 
@@ -287,26 +282,31 @@
                                 @endif
                                 @if ($party->verification_status)
                                     @php
-                                        $partyVerification = \App\Enums\Party\VerificationStatus::tryFrom($party->verification_status);
-                                        $verificationDetails = $this->partyVerificationDetails($party);
+                                        $partyVerification = VerificationStatus::tryFrom($party->verification_status);
                                     @endphp
                                     <span class="flex items-center gap-1"
                                         >{{ __('party_verification.status') }}:
-                                        <span class="{{ $partyVerification?->color() ?? 'badge-gray' }} !m-0 inline-block">
-                                            {{ $partyVerification?->label() ?? $party->verification_status }}
+                                        <span class="{{ $partyVerification?->color() ?? 'badge-dark' }} !m-0 inline-block">
+                                            {{ $dictionaries[VerificationStatus::DICTIONARY][$party->verification_status] ?? ($partyVerification?->label() ?? $party->verification_status) }}
                                         </span>
                                     </span>
-                                    @foreach (['drfo', 'dracs_death', 'dms_passport'] as $stream)
-                                        @if (!empty($verificationDetails[$stream]['verification_status']))
-                                            <span
-                                                >{{ __('party_verification.types.' . $stream) }}:
-                                                <span class="font-medium text-gray-700 dark:text-gray-200">
-                                                    {{ __('dictionaries.party_verification_statuses.' . $verificationDetails[$stream]['verification_status']) }}
-                                                </span>
-                                            </span>
-                                        @endif
-                                    @endforeach
                                 @endif
+                                @php
+                                    $verificationDetails = $this->partyVerificationDetails($party);
+                                @endphp
+                                @foreach (VerificationDirection::cases() as $direction)
+                                    @if (!empty($verificationDetails[$direction->value]['verification_status']))
+                                        @php
+                                            $directionStatus = $verificationDetails[$direction->value]['verification_status'];
+                                        @endphp
+                                        <span
+                                            >{{ $direction->label() }}:
+                                            <span class="font-medium text-gray-700 dark:text-gray-200">
+                                                {{ $dictionaries[VerificationStatus::DICTIONARY][$directionStatus] ?? (VerificationStatus::tryFrom($directionStatus)?->label() ?? $directionStatus) }}
+                                            </span>
+                                        </span>
+                                    @endif
+                                @endforeach
                             </div>
                         @endif
 
@@ -335,7 +335,7 @@
                                 {{-- Email: 1 = plain text; 2+ = toggle to reveal all --}}
                                 @php
                                     $emailsCollection = $employees
-                                        ->map(fn ($emp) => $emp->loadMissing('users')->users?->map(fn ($user) => $user->email))
+                                        ->map(fn($emp) => $emp->loadMissing('users')->users?->map(fn($user) => $user->email))
                                         ->flatten()
                                         ->filter()
                                         ->unique()
@@ -457,7 +457,7 @@
                                         @foreach ($positions as $position)
                                             @php
                                                 $positionEmail = $party->loadMissing('users')->users
-                                                    ->where(fn ($user) => $user->id === $position->user_id)
+                                                    ->where(fn($user) => $user->id === $position->user_id)
                                                     ->first()?->email;
                                             @endphp
                                             <tr>
@@ -465,7 +465,7 @@
                                                     {{ $dictionaries['POSITION'][$position->position] ?? $position->position }}
                                                     <div class="mt-1 text-xs text-gray-500">
                                                         <span>{{ __('forms.employee_uuid') }}:</span>
-                                                        <span class="block break-all font-mono">{{ $position->uuid ?? $position->id }}</span>
+                                                        <span class="block font-mono break-all">{{ $position->uuid ?? $position->id }}</span>
                                                     </div>
                                                 </td>
                                                 <td class="td-input align-top break-words whitespace-normal">

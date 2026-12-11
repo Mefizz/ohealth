@@ -6,17 +6,15 @@
 <x-layouts.patient :personId="$personId" :prepersonId="$prepersonId" :patientFullName="$patientFullName">
     <x-slot name="headerActions">
         @if ($this->canCreateMedicalEvent(DiagnosticReport::class))
-            <a
-                href="{{
+            <x-buttons.create
+                :href="
                     $prepersonId
                     ? route('prepersons.diagnostic-report.create', [legalEntity(), 'preperson' => $prepersonId])
                     : route('diagnostic-report.create', [legalEntity(), 'person' => $personId])
-                }}"
-                class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
+                "
             >
-                @icon('plus', 'w-4 h-4')
                 {{ __('diagnostic-reports.new') }}
-            </a>
+            </x-buttons.create>
         @endif
 
         <button type="button" class="button-primary-outline px-5 py-2 text-sm whitespace-nowrap">
@@ -96,14 +94,7 @@
                     >
                         {{ __('forms.reset_all_filters') }}
                     </button>
-                    <button
-                        type="button"
-                        class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
-                        @click.prevent="showAdditionalParams = ! showAdditionalParams"
-                    >
-                        @icon('adjustments', 'w-4 h-4 text-gray-500')
-                        <span>{{ __('forms.additional_search_parameters') }}</span>
-                    </button>
+                    <x-buttons.additional-filters @click.prevent="showAdditionalParams = ! showAdditionalParams" />
                 </div>
 
                 <div class="relative" x-data="{ openGroupActions: false }" @click.outside="openGroupActions = false">

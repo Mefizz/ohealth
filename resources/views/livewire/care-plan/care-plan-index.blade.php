@@ -14,9 +14,9 @@
         <x-slot name="title">{{ __('care-plan.care_plans') }}</x-slot>
 
         <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
-            <a href="{{ route('care-plans.create', legalEntity()) }}" class="button-primary">
-                + {{ __('care-plan.new_care_plan') }}
-            </a>
+            <x-buttons.create :href="route('care-plans.create', legalEntity())">
+                {{ __('care-plan.new_care_plan') }}
+            </x-buttons.create>
 
             <button
                 wire:click.prevent="sync"
@@ -78,8 +78,12 @@
                             id="filterStatus"
                             class="input-select peer w-full"
                         >
-                            <option value="{{ CarePlanStatusFilter::CURRENT->value }}">{{ __('care-plan.current_and_drafts') }}</option>
-                            <option value="{{ CarePlanStatusFilter::ALL->value }}">{{ __('care-plan.all_statuses') }}</option>
+                            <option value="{{ CarePlanStatusFilter::CURRENT->value }}">
+                                {{ __('care-plan.current_and_drafts') }}
+                            </option>
+                            <option value="{{ CarePlanStatusFilter::ALL->value }}">
+                                {{ __('care-plan.all_statuses') }}
+                            </option>
                             @foreach (CarePlanStatus::filterOptions() as $status)
                                 <option value="{{ $status->value }}">{{ $status->label() }}</option>
                             @endforeach
@@ -105,14 +109,7 @@
                         >
                             {{ __('forms.reset_all_filters') }}
                         </button>
-                        <button
-                            type="button"
-                            class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
-                            @click.prevent="showAdditionalParams = ! showAdditionalParams"
-                        >
-                            @icon('adjustments', 'w-4 h-4 text-gray-500')
-                            <span>{{ __('forms.additional_search_parameters') }}</span>
-                        </button>
+                        <x-buttons.additional-filters @click.prevent="showAdditionalParams = ! showAdditionalParams" />
                     </div>
                 </div>
 
@@ -158,18 +155,16 @@
             </div>
 
             <div class="form-group group mb-6">
-                <select
-                    wire:model.live="filterCompleteness"
-                    id="filterCompleteness"
-                    class="input-select peer w-full"
-                >
-                    <option value="{{ CarePlanCompletenessFilter::COMPLETE->value }}">{{ __('care-plan.list_complete') }}</option>
+                <select wire:model.live="filterCompleteness" id="filterCompleteness" class="input-select peer w-full">
+                    <option value="{{ CarePlanCompletenessFilter::COMPLETE->value }}">
+                        {{ __('care-plan.list_complete') }}
+                    </option>
                     <option value="{{ CarePlanCompletenessFilter::ALL->value }}">{{ __('care-plan.list_all') }}</option>
-                    <option value="{{ CarePlanCompletenessFilter::INCOMPLETE->value }}">{{ __('care-plan.list_incomplete') }}</option>
+                    <option value="{{ CarePlanCompletenessFilter::INCOMPLETE->value }}">
+                        {{ __('care-plan.list_incomplete') }}
+                    </option>
                 </select>
-                <label for="filterCompleteness" class="label">
-                    {{ __('care-plan.list_completeness') }}
-                </label>
+                <label for="filterCompleteness" class="label"> {{ __('care-plan.list_completeness') }} </label>
             </div>
 
             <div class="space-y-4">

@@ -106,36 +106,6 @@ class HealthcareService extends Model
     }
 
     /**
-     * List of healthcare services for the current legal entity.
-     *
-     * @param  Builder  $query
-     * @param  int  $legalEntityId
-     * @return Builder
-     */
-    #[Scope]
-    protected function filterByLegalEntity(Builder $query, int $legalEntityId): Builder
-    {
-        return $query->where('legal_entity_id', $legalEntityId)
-            ->select([
-                'id',
-                'uuid',
-                'legal_entity_id',
-                'division_id',
-                'category_id',
-                'type_id',
-                'speciality_type',
-                'providing_condition',
-                'licensed_healthcare_service',
-                'ehealth_inserted_at',
-                'status',
-                'created_at',
-            ])
-            ->with(['division:id,name,status', 'category.coding', 'type.coding'])
-            ->orderByRaw('COALESCE(ehealth_inserted_at, created_at) DESC')
-            ->orderByDesc('created_at');
-    }
-
-    /**
      * Healthcare services of the category with the given code.
      *
      * @param  Builder  $query
@@ -161,14 +131,15 @@ class HealthcareService extends Model
         return $query->whereHas('type.coding', static fn(Builder $coding): Builder => $coding->where('code', $typeCode));
     }
 
+    /**
+     * Active healthcare services: the ACTIVE status with the is_active flag set.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
     #[Scope]
     protected function active(Builder $query): Builder
     {
-        return $query->whereLegalEntityId(legalEntity()->id)
-            ->whereIsActive(true)
-            ->whereStatus(Status::ACTIVE)
-            ->with('division:id,name')
-            ->select(['division_id', 'uuid', 'speciality_type'])
-            ->orderBy('speciality_type');
+        return $query->whereIsActive(true)->whereStatus(Status::ACTIVE);
     }
 }

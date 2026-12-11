@@ -12,13 +12,9 @@
 
         <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
             @can('create', Equipment::class)
-                <a
-                    href="{{ route('equipment.create', [legalEntity()]) }}"
-                    class="button-primary flex items-center gap-2"
-                >
-                    @icon('plus', 'w-4 h-4')
+                <x-buttons.create :href="route('equipment.create', [legalEntity()])">
                     {{ __('equipments.new') }}
-                </a>
+                </x-buttons.create>
             @endcan
 
             @can('sync', Equipment::class)
@@ -55,9 +51,7 @@
                             wire:model="searchByName"
                             autocomplete="off"
                         />
-                        <label for="searchByName" class="label">
-                            {{ __('forms.name') }}
-                        </label>
+                        <label for="searchByName" class="label"> {{ __('forms.name') }} </label>
                     </div>
                 </div>
 
@@ -72,23 +66,15 @@
                         <span>{{ __('forms.search') }}</span>
                     </button>
 
-                    <button
-                        type="button"
-                        wire:click="resetFilters"
-                        class="button-primary-outline-red"
-                    >
+                    <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
                         {{ __('forms.reset_all_filters') }}
                     </button>
 
-                    <button
-                        type="button"
+                    <x-buttons.additional-filters
                         @click="showFilter = ! showFilter"
-                        :aria-expanded="showFilter"
-                        class="button-minor flex items-center justify-center gap-2"
-                    >
-                        @icon('adjustments', 'w-4 h-4')
-                        <span>{{ __('forms.additional_search_parameters') }}</span>
-                    </button>
+                        x-bind:aria-expanded="showFilter"
+                        class="justify-center"
+                    />
                 </div>
 
                 {{-- Additional filters --}}
@@ -96,12 +82,7 @@
                     <div class="form-row-3">
                         {{-- Filter by equipment type --}}
                         <div class="form-group group">
-                            <select
-                                wire:model="typeFilter"
-                                name="type"
-                                id="type"
-                                class="peer input-select"
-                            >
+                            <select wire:model="typeFilter" name="type" id="type" class="peer input-select">
                                 <option value="">{{ __('forms.select') }}</option>
 
                                 @foreach ($this->dictionaries['device_definition_classification_type'] as $key => $type)
@@ -129,9 +110,7 @@
                                 <option value="">{{ __('forms.select') }}</option>
 
                                 @foreach ($divisions as $division)
-                                    <option value="{{ $division['uuid'] }}">
-                                        {{ $division['name'] }}
-                                    </option>
+                                    <option value="{{ $division['uuid'] }}">{{ $division['name'] }}</option>
                                 @endforeach
                             </select>
 
@@ -146,11 +125,7 @@
 
                         {{-- Filter by status --}}
                         <div class="form-group group">
-                            <select
-                                wire:model="statusFilter"
-                                id="statusFilter"
-                                class="peer input-select"
-                            >
+                            <select wire:model="statusFilter" id="statusFilter" class="peer input-select">
                                 <option value="">{{ __('forms.select') }}</option>
 
                                 @foreach (Status::searchableOptions() as $value => $label)
@@ -158,9 +133,7 @@
                                 @endforeach
                             </select>
 
-                            <label for="statusFilter" class="label">
-                                {{ __('forms.status.label') }}
-                            </label>
+                            <label for="statusFilter" class="label"> {{ __('forms.status.label') }} </label>
 
                             @error('statusFilter')
                                 <p class="text-error">{{ $message }}</p>
@@ -231,9 +204,7 @@
                                 autocomplete="off"
                             />
 
-                            <label for="modelNumberFilter" class="label">
-                                {{ __('equipments.model_number') }}
-                            </label>
+                            <label for="modelNumberFilter" class="label"> {{ __('equipments.model_number') }} </label>
 
                             @error('modelNumberFilter')
                                 <p class="text-error">{{ $message }}</p>
@@ -251,9 +222,7 @@
                                 autocomplete="off"
                             />
 
-                            <label for="manufacturerFilter" class="label">
-                                {{ __('equipments.manufacturer') }}
-                            </label>
+                            <label for="manufacturerFilter" class="label"> {{ __('equipments.manufacturer') }} </label>
 
                             @error('manufacturerFilter')
                                 <p class="text-error">{{ $message }}</p>
@@ -262,11 +231,7 @@
 
                         {{-- Filter by recorder --}}
                         <div class="form-group group">
-                            <select
-                                wire:model="recorderFilter"
-                                id="recorderFilter"
-                                class="peer input-select"
-                            >
+                            <select wire:model="recorderFilter" id="recorderFilter" class="peer input-select">
                                 <option value="">{{ __('forms.select') }}</option>
 
                                 @foreach ($this->recorders as $employee)
@@ -274,9 +239,7 @@
                                 @endforeach
                             </select>
 
-                            <label for="recorderFilter" class="label">
-                                {{ __('equipments.recorded_by') }}
-                            </label>
+                            <label for="recorderFilter" class="label"> {{ __('equipments.recorded_by') }} </label>
 
                             @error('recorderFilter')
                                 <p class="text-error">{{ $message }}</p>
@@ -294,9 +257,7 @@
                                 autocomplete="off"
                             />
 
-                            <label for="serialNumberFilter" class="label">
-                                {{ __('equipments.serial_number') }}
-                            </label>
+                            <label for="serialNumberFilter" class="label"> {{ __('equipments.serial_number') }} </label>
 
                             @error('serialNumberFilter')
                                 <p class="text-error">{{ $message }}</p>
@@ -311,7 +272,7 @@
                                     from: $wire.entangle('createdFromFilter'),
                                     to: $wire.entangle('createdToFilter'),
                                 }"
-                                x-effect="if (!from && !to) $refs.input?._flatpickr?.clear(false)"
+                                x-effect="if (! from && ! to) $refs.input?._flatpickr?.clear(false);"
                             >
                                 <input
                                     x-ref="input"
@@ -323,7 +284,11 @@
                                     autocomplete="off"
                                     :value="[from, to]
                                         .filter(Boolean)
-                                        .map(date => /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.split('-').reverse().join('.') : date)
+                                        .map((date) =>
+                                            /^\d{4}-\d{2}-\d{2}$/.test(date)
+                                                ? date.split('-').reverse().join('.')
+                                                : date,
+                                        )
                                         .join(' — ')"
                                     @date-range-change="
                                         from = $event.detail.from;
@@ -371,12 +336,12 @@
                 >
                     @foreach ($equipments as $equipment)
                         @php
-                            $localEquipment = $this->isSearching ? $this->localEquipments->get($equipment->uuid) : $equipment;
-                            $division = $this->isSearching ? $this->divisionsByUuid->get($equipment->divisionUuid) : $equipment->division;
-                            $status = $this->isSearching ? Status::from($equipment->status) : $equipment->status;
-                            $availability = $this->isSearching ? (filled($equipment->availabilityStatus) ? AvailabilityStatus::tryFrom($equipment->availabilityStatus) : null) : $equipment->availabilityStatus;
-                            $names = $this->isSearching ? array_column($equipment->names, 'name') : $equipment->names->pluck('name')->all();
-                            $insertedAt = $this->isSearching ? ($equipment->ehealthInsertedAt ? Carbon::parse($equipment->ehealthInsertedAt) : null) : ($equipment->ehealthInsertedAt ?? $equipment->createdAt);
+                            $localEquipment = $this->isEHealthSearch ? $this->localEquipments->get($equipment->uuid) : $equipment;
+                            $division = $this->isEHealthSearch ? $this->divisionsByUuid->get($equipment->divisionUuid) : $equipment->division;
+                            $status = $this->isEHealthSearch ? Status::from($equipment->status) : $equipment->status;
+                            $availability = $this->isEHealthSearch ? (filled($equipment->availabilityStatus) ? AvailabilityStatus::tryFrom($equipment->availabilityStatus) : null) : $equipment->availabilityStatus;
+                            $names = $this->isEHealthSearch ? array_column($equipment->names, 'name') : $equipment->names->pluck('name')->all();
+                            $insertedAt = $this->isEHealthSearch ? ($equipment->ehealthInsertedAt ? Carbon::parse($equipment->ehealthInsertedAt) : null) : ($equipment->ehealthInsertedAt ?? $equipment->createdAt);
                             $showActions = $localEquipment ? auth()->user()->canAny(['view', 'edit', 'updateStatus', 'updateAvailabilityStatus'], $localEquipment) : (filled($equipment->uuid) && auth()->user()->can('sync', Equipment::class));
                         @endphp
 
@@ -429,7 +394,7 @@
                                         >
                                             <button
                                                 type="button"
-                                                @click="open = !open"
+                                                @click="open = ! open"
                                                 :aria-expanded="open"
                                                 class="hover:text-primary cursor-pointer"
                                             >
@@ -461,8 +426,7 @@
                                                                 @click.prevent="$dispatch('open-update-status-modal', {
                                                                     uuid: @js($localEquipment->uuid),
                                                                     name: @js($names[0] ?? ''),
-                                                                    status: @js($status->value),
-                                                                    availabilityStatus: @js($availability?->value)
+                                                                    status: @js($status->value)
                                                                 })"
                                                                 class="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-600 hover:bg-gray-50"
                                                             >

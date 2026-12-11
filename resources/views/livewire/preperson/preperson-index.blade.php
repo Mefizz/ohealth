@@ -35,13 +35,9 @@
         <x-slot name="navigation">
             <div class="mb-8 flex items-center justify-end gap-4">
                 @can('create', Preperson::class)
-                    <a
-                        href="{{ route('persons.create', [legalEntity(), 'type' => 'preperson']) }}"
-                        class="button-primary flex items-center gap-2"
-                    >
-                        @icon('plus', 'w-4 h-4')
+                    <x-buttons.create :href="route('persons.create', [legalEntity(), 'type' => 'preperson'])">
                         {{ __('preperson.label_single') }}
-                    </a>
+                    </x-buttons.create>
                 @endcan
             </div>
 
@@ -120,16 +116,16 @@
                         <span>{{ __('preperson.external_id') }}: {{ $preperson->externalId ?? '-' }}</span>
 
                         @if ($preperson->birthDate)
-                            <span class="flex items-center gap-1.5">
-                                @icon('calendar-outline', 'w-6 h-6 text-gray-800 dark:text-white')
+                            <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                                @icon('calendar-outline', 'w-6 h-6')
                                 <span>{{ __('forms.birth_date_abbreviated') }} {{ Carbon::parse($preperson->birthDate)->format(config('app.date_format')) }}</span>
                             </span>
                         @endif
 
                         @php($phone = data_get($preperson->emergencyContact, 'phones.0.number'))
                         @if ($phone)
-                            <span class="flex min-w-0 items-center gap-1.5">
-                                @icon('tabler-phone', 'w-6 h-6 text-gray-800 dark:text-white')
+                            <span class="flex min-w-0 items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                                @icon('tabler-phone', 'w-6 h-6')
                                 <a
                                     href="tel:{{ $phone }}"
                                     class="truncate text-base font-medium text-gray-900 hover:underline dark:text-gray-200"
@@ -139,8 +135,8 @@
                             </span>
                         @endif
 
-                        <span class="flex items-center gap-1.5">
-                            @icon($preperson->gender->icon(), 'w-6 h-6 text-gray-800 dark:text-white')
+                        <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                            @icon($preperson->gender->icon(), 'w-6 h-6')
                             <span>{{ $preperson->gender->label() }}</span>
                         </span>
                     </div>

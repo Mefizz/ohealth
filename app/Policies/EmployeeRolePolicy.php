@@ -59,6 +59,41 @@ class EmployeeRolePolicy
     }
 
     /**
+     * User allowed to synchronize employee roles with eHealth, or the given one only. The synchronization stores
+     * eHealth data, so it needs both the read and the write scope.
+     */
+    public function sync(User $user, ?EmployeeRole $employeeRole = null): Response
+    {
+        if ($user->cannot('employee_role:read') || $user->cannot('employee_role:write')) {
+            return Response::denyWithStatus(404);
+        }
+
+        if ($employeeRole === null) {
+            return Response::allow();
+        }
+
+        // Legal entity can synchronize only its own employee roles
+        if (!$employeeRole->healthcareService()->whereLegalEntityId(legalEntity()->id)->exists()) {
+            return Response::denyWithStatus(404);
+        }
+
+        return Response::allow();
+    }
+
+    /**
+     * User allowed to get an employee role found in eHealth by its ID and store it. Unlike the whole synchronization,
+     * the read scope is enough, so that a user without the write scope can open the found roles.
+     */
+    public function syncByUuid(User $user): Response
+    {
+        if ($user->cannot('employee_role:read')) {
+            return Response::denyWithStatus(404);
+        }
+
+        return Response::allow();
+    }
+
+    /**
      * User allow to add an employee role
      */
     public function create(User $user): Response
@@ -81,9 +116,10 @@ class EmployeeRolePolicy
     }
 
     /**
-     * Determine whether the user can deactivate employee role.
+     * Determine whether the user can deactivate employee roles, or the given one only. Without a role only the user
+     * and the legal entity are checked: a role found in eHealth is stored before it is deactivated.
      */
-    public function deactivate(User $user, EmployeeRole $employeeRole): Response
+    public function deactivate(User $user, ?EmployeeRole $employeeRole = null): Response
     {
         if ($user->cannot('employee_role:write')) {
             return Response::denyWithStatus(404);
@@ -94,13 +130,17 @@ class EmployeeRolePolicy
             return Response::denyWithStatus(404);
         }
 
-        // Legal entity can deactivate only its own employee roles
-        if ($employeeRole->healthcareService->legalEntity->id !== legalEntity()->id) {
+        // Can be created for legal entities with the following statuses.
+        if (!in_array(legalEntity()->status, ['ACTIVE', 'SUSPENDED'], true)) {
             return Response::denyWithStatus(404);
         }
 
-        // Can be created for legal entities with the following statuses.
-        if (!in_array(legalEntity()->status, ['ACTIVE', 'SUSPENDED'], true)) {
+        if ($employeeRole === null) {
+            return Response::allow();
+        }
+
+        // Legal entity can deactivate only its own employee roles
+        if ($employeeRole->healthcareService->legalEntity->id !== legalEntity()->id) {
             return Response::denyWithStatus(404);
         }
 

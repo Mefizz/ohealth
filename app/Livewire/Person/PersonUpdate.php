@@ -15,7 +15,6 @@ use App\Livewire\Person\Traits\ManagesConfidantPersonRelationships;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\Person\PersonRequest;
-use App\Notifications\NhsVerificationNeededNotification;
 use App\Repositories\Repository;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -163,12 +162,11 @@ class PersonUpdate extends PersonComponent
                 'documents',
                 'phones',
                 'authenticationMethods',
-                'confidantPersons.person:id,uuid,gender,tax_id,unzr',
-                'confidantPersons.person.names',
                 'confidantPersons.documentsRelationship',
+                'confidantPersons.person.names',
                 'confidantPersons.person.phones',
-                'confidantPersons.person.documents'
-            ])->toArray()
+                'confidantPersons.person.documents',
+            ])->toArray(),
         );
         $this->form->person['confidantPersons'] = $this->loadConfidantPersons($person);
 
@@ -244,7 +242,7 @@ class PersonUpdate extends PersonComponent
         try {
             Repository::personRequest()->update(
                 removeEmptyKeys($this->withSettlementTypes($response->map($response->validate()))),
-                $this->personId
+                $this->personId,
             );
         } catch (Throwable $exception) {
             $this->handleDatabaseErrors($exception, 'Failed to update person request');
@@ -260,7 +258,10 @@ class PersonUpdate extends PersonComponent
         $this->showAuthMethodModal = false;
 
         if ($this->form->needsNhsVerification()) {
-            Auth::user()->notify(new NhsVerificationNeededNotification());
+            Session::flash(
+                'warning',
+                __('patient-verifications.warning_title') . ' ' . __('patient-verifications.warning_message'),
+            );
         }
     }
 
@@ -297,7 +298,7 @@ class PersonUpdate extends PersonComponent
 
         if (!in_array($status, [Status::NEW, Status::APPROVED], true)) {
             Session::flash('error', __('patients.messages.person_request_cannot_be_continued', [
-                'status' => $status->label()
+                'status' => $status->label(),
             ]));
             $this->redirectRoute('persons.index', [legalEntity()], navigate: true);
 

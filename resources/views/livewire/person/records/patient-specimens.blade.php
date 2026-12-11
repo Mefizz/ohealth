@@ -9,17 +9,22 @@
 >
     <x-slot name="headerActions">
         @if ($this->canCreateMedicalEvent(Specimen::class))
-            <a
-                href="{{ $prepersonId ? route('prepersons.specimens.create', [legalEntity(), 'preperson' => $prepersonId]) : route('persons.specimens.create', [legalEntity(), 'person' => $personId]) }}"
-                class="button-primary"
+            <x-buttons.create
+                :href="
+                    $prepersonId
+                    ? route('prepersons.specimens.create', [legalEntity(), 'preperson' => $prepersonId])
+                    : route('persons.specimens.create', [legalEntity(), 'person' => $personId])
+                "
                 wire:navigate
             >
                 {{ __('specimens.new_specimen') }}
-            </a>
+            </x-buttons.create>
         @endif
+
         <button type="button" class="button-primary-outline px-5 py-2 text-sm whitespace-nowrap">
             {{ __('patients.data_access') }}
         </button>
+
         <button
             wire:click.prevent="sync"
             wire:loading.attr="disabled"
@@ -50,6 +55,7 @@
                     </select>
                     <label class="label" for="filterStatus">{{ __('forms.status.label') }}</label>
                 </div>
+
                 <div class="form-group group">
                     <select id="filterType" wire:model="filterType" class="input-select peer w-full">
                         <option value="" selected>{{ __('forms.select') }}</option>
@@ -59,6 +65,7 @@
                     </select>
                     <label class="label" for="filterType">{{ __('specimens.specimen_type') }}</label>
                 </div>
+
                 <div class="form-group group">
                     <div class="datepicker-wrapper">
                         <input
@@ -93,14 +100,7 @@
                     >
                         {{ __('forms.reset_all_filters') }}
                     </button>
-                    <button
-                        type="button"
-                        class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
-                        @click.prevent="showAdditionalParams = ! showAdditionalParams"
-                    >
-                        @icon('adjustments', 'w-4 h-4 text-gray-500')
-                        <span>{{ __('forms.additional_search_parameters') }}</span>
-                    </button>
+                    <x-buttons.additional-filters @click.prevent="showAdditionalParams = ! showAdditionalParams" />
                 </div>
                 <div
                     class="relative"
@@ -354,7 +354,7 @@
                             <div class="record-inner-grid-container">
                                 <div class="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-3">
                                     <div>
-                                        <div class="record-inner-label text-[10px] uppercase">
+                                        <div class="record-inner-label text-2xs uppercase">
                                             {{ __('specimens.collection') }}
                                         </div>
                                         <div class="record-inner-value font-semibold">
@@ -371,7 +371,7 @@
                                         </div>
                                     </div>
                                     <div>
-                                        <div class="record-inner-label text-[10px] uppercase">
+                                        <div class="record-inner-label text-2xs uppercase">
                                             {{ __('specimens.parent_specimen') }}
                                         </div>
                                         <div class="record-inner-value font-semibold">
@@ -383,7 +383,7 @@
                                         </div>
                                     </div>
                                     <div>
-                                        <div class="record-inner-label text-[10px] uppercase">
+                                        <div class="record-inner-label text-2xs uppercase">
                                             {{ __('specimens.containers_and_type') }}
                                         </div>
                                         <div class="record-inner-value font-semibold">
@@ -397,7 +397,7 @@
                                         </div>
                                     </div>
                                     <div>
-                                        <div class="record-inner-label text-[10px] uppercase">
+                                        <div class="record-inner-label text-2xs uppercase">
                                             {{ __('specimens.created_by') }}
                                         </div>
                                         <div class="record-inner-value font-semibold">
@@ -405,7 +405,7 @@
                                         </div>
                                     </div>
                                     <div>
-                                        <div class="record-inner-label text-[10px] uppercase">
+                                        <div class="record-inner-label text-2xs uppercase">
                                             {{ __('specimens.electronic_referral') }}
                                         </div>
                                         <div class="record-inner-value font-semibold">

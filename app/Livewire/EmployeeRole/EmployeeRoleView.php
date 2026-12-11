@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Livewire\EmployeeRole;
 
 use App\Classes\eHealth\EHealth;
+use App\Dto\EmployeeRole\Model as EmployeeRoleData;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Models\EmployeeRole;
 use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use App\Traits\FormTrait;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\View\View;
 use Livewire\Attributes\Locked;
@@ -47,7 +49,8 @@ class EmployeeRoleView extends Component
     protected $dictionaryNames = ['SPECIALITY_TYPE'];
 
     /**
-     * Load the dictionaries and remember the employee role being displayed.
+     * Load the dictionaries with deactivated values too, since the page only shows the role, and remember the employee
+     * role being displayed.
      *
      * @param  LegalEntity  $legalEntity
      * @param  EmployeeRole  $employeeRole
@@ -55,7 +58,9 @@ class EmployeeRoleView extends Component
      */
     public function mount(LegalEntity $legalEntity, EmployeeRole $employeeRole): void
     {
-        $this->getDictionary();
+        $this->dictionaries = dictionary()->basics()
+            ->getMultipleFormatted($this->dictionaryNames, onlyActive: false)
+            ->toArray();
 
         $this->employeeRoleId = $employeeRole->id;
         $this->employeeRoleUuid = $employeeRole->uuid;
@@ -68,6 +73,12 @@ class EmployeeRoleView extends Component
      */
     public function sync(): void
     {
+        if (Auth::user()->cannot('sync', $this->employeeRole())) {
+            Session::flash('error', __('employee-roles.policy.sync'));
+
+            return;
+        }
+
         try {
             $response = EHealth::employeeRole()->getById($this->employeeRoleUuid);
         } catch (EHealthException|EHealthConnectionException $exception) {
@@ -77,7 +88,10 @@ class EmployeeRoleView extends Component
         }
 
         try {
-            Repository::employeeRole()->update($this->employeeRole(), $response->validate());
+            Repository::employeeRole()->update(
+                $this->employeeRole(),
+                objectMapper()->map($response->validate(), EmployeeRoleData::class),
+            );
         } catch (Throwable $exception) {
             $this->handleDatabaseErrors($exception, 'Error while synchronizing the employee role');
 
@@ -102,7 +116,7 @@ class EmployeeRoleView extends Component
             'employee.party',
             'healthcareService.division',
             'insertedByUser.party',
-            'updatedByUser.party'
+            'updatedByUser.party',
         ])
             ->findOrFail($this->employeeRoleId);
     }

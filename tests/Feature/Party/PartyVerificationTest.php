@@ -12,6 +12,7 @@ use App\Enums\Party\VerificationStatus;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\PartyVerificationDetailsUpsert;
 use App\Jobs\PartyVerificationSync;
+use App\Listeners\PartyVerificationSyncStatusOnLogin;
 use App\Livewire\Party\PartyVerificationIndex;
 use App\Livewire\Party\PartyVerify;
 use App\Models\Employee\Employee;
@@ -21,11 +22,11 @@ use App\Models\User;
 use App\Models\Relations\PartyVerificationDetail;
 use App\Dto\Party\Verification as VerificationData;
 use App\Repositories\Repository;
-use App\Services\Party\PartyVerificationBulkAccess;
 use GuzzleHttp\Psr7\Response;
 use ReflectionMethod;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -813,7 +814,7 @@ class PartyVerificationTest extends TestCase
             });
 
         $this->assertSame(JobStatus::FAILED->value, $legalEntity->fresh()->getEntityStatus(LegalEntity::ENTITY_PARTY_VERIFICATION));
-        $this->assertFalse(PartyVerificationBulkAccess::wasSyncedRecently($legalEntity));
+        $this->assertFalse(Cache::has(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id));
     }
 
     public function test_party_verification_list_validation_rejects_the_page_with_an_invalid_item(): void

@@ -13,17 +13,18 @@ use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\PartyVerificationDetailsUpsert;
 use App\Jobs\PartyVerificationSync;
+use App\Listeners\PartyVerificationSyncStatusOnLogin;
 use App\Models\LegalEntity;
 use App\Enums\Party\VerificationDirection;
 use App\Models\Relations\Party;
 use App\Models\Relations\PartyVerificationDetail;
 use Illuminate\Database\Eloquent\Builder;
-use App\Services\Party\PartyVerificationBulkAccess;
 use App\Traits\BatchLegalEntityQueries;
 use App\Traits\ProcessesPartyVerificationResponses;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
@@ -148,7 +149,7 @@ class PartyVerificationIndex extends Component
 
         $this->processPartyVerificationResponse($verifications, $this->legalEntity);
 
-        PartyVerificationBulkAccess::markSynced($this->legalEntity);
+        Cache::put(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $this->legalEntity->id, true, now()->addDay());
 
         if ($response->isNotLast()) {
             Bus::batch([
@@ -271,8 +272,8 @@ class PartyVerificationIndex extends Component
     private function refreshSyncCapabilities(): void
     {
         $scopes = app(TokenStorage::class)->getTokenScopes();
-        $this->canBulkSync = PartyVerificationBulkAccess::canBulkSync($scopes);
-        $this->canDetailsSync = PartyVerificationBulkAccess::canDetailsSync($scopes);
+        $this->canBulkSync = in_array(PartyVerificationSync::SCOPE_REQUIRED, $scopes, true);
+        $this->canDetailsSync = in_array(PartyVerificationDetailsUpsert::SCOPE_REQUIRED, $scopes, true);
     }
 
     /**

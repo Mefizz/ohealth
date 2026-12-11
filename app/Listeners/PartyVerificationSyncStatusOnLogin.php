@@ -7,11 +7,12 @@ namespace App\Listeners;
 use App\Events\EHealthUserLogin;
 use App\Jobs\PartyVerificationSync;
 use App\Models\LegalEntity;
+use App\Enums\JobStatus;
 use App\Notifications\SyncNotification;
-use App\Services\Party\PartyVerificationBulkAccess;
 use Illuminate\Bus\Batch;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use JsonException;
@@ -24,7 +25,12 @@ use Throwable;
  */
 class PartyVerificationSyncStatusOnLogin
 {
-    public const string SCOPE_REQUIRED = PartyVerificationBulkAccess::BULK_SCOPE;
+    public const string SCOPE_REQUIRED = PartyVerificationSync::SCOPE_REQUIRED;
+
+    /**
+     * Cache key prefix of the mark that the bulk sync of a legal entity ran within the last day.
+     */
+    public const string LAST_SYNC_CACHE_KEY = 'party_verification_last_run:';
 
     /**
      * @throws JsonException
@@ -37,7 +43,7 @@ class PartyVerificationSyncStatusOnLogin
 
         $legalEntity = $event->legalEntity;
 
-        if (!PartyVerificationBulkAccess::canBulkSync($event->scopes)) {
+        if (!in_array(self::SCOPE_REQUIRED, $event->scopes, true)) {
             Log::info('Party verification sync skipped: missing party_verification:read on token.', [
                 'legal_entity_id' => $legalEntity->id,
                 'user_id' => $event->user->id,
@@ -46,7 +52,7 @@ class PartyVerificationSyncStatusOnLogin
             return;
         }
 
-        if (PartyVerificationBulkAccess::wasSyncedRecently($legalEntity)) {
+        if (Cache::has(self::LAST_SYNC_CACHE_KEY . $legalEntity->id)) {
             Log::info('Party verification sync skipped: Already ran today.', [
                 'legal_entity_id' => $legalEntity->id,
             ]);
@@ -54,7 +60,11 @@ class PartyVerificationSyncStatusOnLogin
             return;
         }
 
-        if (PartyVerificationBulkAccess::isBulkSyncInProgress($legalEntity)) {
+        if (in_array(
+            $legalEntity->getEntityStatus(LegalEntity::ENTITY_PARTY_VERIFICATION),
+            [JobStatus::PROCESSING, JobStatus::PROCESSING->value],
+            true
+        )) {
             Log::info('Party verification sync skipped: already PROCESSING.', [
                 'legal_entity_id' => $legalEntity->id,
             ]);
@@ -90,7 +100,7 @@ class PartyVerificationSyncStatusOnLogin
                 ->onQueue('sync')
                 ->dispatch();
 
-            PartyVerificationBulkAccess::markSynced($legalEntity);
+            Cache::put(self::LAST_SYNC_CACHE_KEY . $legalEntity->id, true, now()->addDay());
             $user->notify(new SyncNotification('party_verification', 'started'));
         } catch (Throwable $e) {
             Log::error('Failed to queue party verification sync on login.', [

@@ -7,9 +7,10 @@ namespace App\Policies;
 use App\Auth\EHealth\Services\TokenStorage;
 use App\Enums\Status;
 use App\Enums\User\Role;
+use App\Jobs\PartyVerificationDetailsUpsert;
+use App\Jobs\PartyVerificationSync;
 use App\Models\Relations\Party;
 use App\Models\User;
-use App\Services\Party\PartyVerificationBulkAccess;
 use Illuminate\Auth\Access\Response;
 
 class PartyPolicy
@@ -52,7 +53,7 @@ class PartyPolicy
         // ADMIN without party_verification:read never hits getMany (uses details or is denied).
         $scopes = app(TokenStorage::class)->getTokenScopes();
 
-        if (!PartyVerificationBulkAccess::canManualSync($scopes)) {
+        if (array_intersect([PartyVerificationSync::SCOPE_REQUIRED, PartyVerificationDetailsUpsert::SCOPE_REQUIRED], $scopes) === []) {
             return Response::deny(__('party_verification.messages.sync_requires_details_or_read'));
         }
 

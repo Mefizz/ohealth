@@ -122,6 +122,18 @@ class PartyPolicyTest extends TestCase
         $this->assertTrue($policy->updateVerification($user, $party)->allowed());
     }
 
+    public function test_policy_allows_sync_with_read_scope_only(): void
+    {
+        ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture();
+        $this->instance('legalEntity', $legalEntity);
+
+        $this->withSession([
+            config('ehealth.api.oauth.token_scopes') => ['party_verification:read'],
+        ]);
+
+        $this->assertTrue((new PartyPolicy())->syncVerification($user)->allowed());
+    }
+
     public function test_policy_denies_sync_without_token_scopes(): void
     {
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture();

@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Forms;
 
-use Illuminate\Support\Facades\Validator;
-
 use App\Core\Arr;
 use App\Core\BaseForm;
-
+use App\Rules\MedicalEvents\CarePlanPeriodEnd;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
+use Livewire\Attributes\Locked;
 
 class CarePlanForm extends BaseForm
 {
@@ -36,33 +37,132 @@ class CarePlanForm extends BaseForm
     public ?string $part_of = null;
 
     /**
-     * Get the default validation rules.
+     * UUID of the care plan document, generated when the form is opened.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $uuid = '';
+
+    /**
+     * eHealth UUID of the employee who authors the care plan, resolved by the component before mapping.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $authorUuid = '';
+
+    /**
+     * eHealth UUID of the patient, resolved by the component before mapping.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $patientUuid = '';
+
+    /**
+     * eHealth UUID of the current legal entity, resolved by the component before mapping.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $legalEntityUuid = '';
+
+    /**
+     * Conditions of the selected encounter the care plan addresses, as codeable concepts.
+     *
+     * @var list<array<string, mixed>>
+     */
+    #[Locked]
+    public array $addresses = [];
+
+    /**
+     * UUIDs of the employees who may be co-authors, filled by the component.
+     *
+     * @var list<string>
+     */
+    #[Locked]
+    public array $allowedCoAuthors = [];
+
+    /**
+     * UUIDs of the episodes which may be attached, filled by the component.
+     *
+     * @var list<string>
+     */
+    #[Locked]
+    public array $allowedEpisodes = [];
+
+    /**
+     * Rules of a care plan: its fields and the selections allowed for the patient, encounter and facility.
+     * The fields the component fills (author, patient, facility, addresses) must be present as well.
+     * The period must not end before it starts: the dates are compared by `after_or_equal`,
+     * and the times by CarePlanPeriodEnd when both of them are given.
+     * Medical records cannot be attached yet, since the picker does not select a record of eHealth.
+     *
+     * @return array<string, mixed>
      */
     public function rules(): array
     {
         return [
-            'category' => 'required|string',
-            'context' => 'nullable|string',
-            'title' => 'required|string',
+            'category' => ['required', 'string', Rule::in($this->categoryCodes())],
+            'context' => 'nullable|string|max:255',
+            'title' => 'required|string|max:255',
             'intent' => 'required|in:order',
             'periodStart' => 'required|date_format:'.config('app.date_format'),
+            'periodStartTime' => 'nullable|date_format:H:i',
             'periodEnd' => 'nullable|date_format:'.config('app.date_format').'|after_or_equal:periodStart',
+            'periodEndTime' => [
+                'nullable',
+                'date_format:H:i',
+                new CarePlanPeriodEnd($this->periodEnd, $this->periodStart, $this->periodStartTime)
+            ],
             'encounter' => 'required|uuid',
             'description' => 'nullable|string',
             'note' => 'nullable|string',
             'informWith' => 'nullable|string',
             'termsOfService' => 'required|in:INPATIENT,OUTPATIENT',
-            'episodes' => 'nullable|array',
-            'medicalRecords' => 'nullable|array',
+            'coAuthors' => 'array|list',
+            'coAuthors.*' => ['nullable', 'uuid', Rule::in($this->allowedCoAuthors)],
+            'episodes' => 'array|list',
+            'episodes.*' => 'array',
+            'episodes.*.uuid' => ['required', 'uuid', 'distinct', Rule::in($this->allowedEpisodes)],
+            'medicalRecords' => 'prohibited',
+            'authorUuid' => 'required|uuid',
+            'patientUuid' => 'required|uuid',
+            'legalEntityUuid' => 'required|uuid',
+            'addresses' => 'required|array|min:1',
         ];
     }
 
     /**
-     * Validation rules for signing.
+     * Rules of a care plan together with the KEP fields, to validate it before it is signed.
+     *
+     * @return array<string, mixed>
      */
     public function rulesForSigning(): array
     {
-        return array_merge($this->rules(), $this->signingRules());
+        return [...$this->rules(), ...$this->signingRules()];
+    }
+
+    /**
+     * Categories the care plan may have for the conditions it addresses, by the official allowlists
+     * of the care plan configuration: https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19626885125
+     *
+     * @return list<string>
+     */
+    public function categoryCodes(): array
+    {
+        $allowlists = json_decode(file_get_contents(resource_path('care-plan-category-conditions.json')), true, 512, JSON_THROW_ON_ERROR);
+
+        return collect($this->addresses)
+            ->flatMap(static fn (array $address): array => $address['coding'] ?? [])
+            ->flatMap(static fn (array $coding): array => array_keys(array_filter(
+                ($allowlists[($coding['system'] ?? '')] ?? []),
+                static fn (array $codes): bool => in_array($coding['code'] ?? null, $codes, true)
+            )))
+            ->unique()
+            ->values()
+            ->all();
     }
 
     public function periodStartIsoDate(): string
@@ -90,6 +190,12 @@ class CarePlanForm extends BaseForm
             'periodStart' => __('care-plan.date_and_time_start'),
             'periodEnd' => __('care-plan.date_and_time_end'),
             'encounter' => __('care-plan.encounter'),
+            'periodStartTime' => __('care-plan.date_and_time_start'),
+            'periodEndTime' => __('care-plan.date_and_time_end'),
+            'coAuthors.*' => __('care-plan.co-author'),
+            'episodes.*' => __('care-plan.episode'),
+            'episodes.*.uuid' => __('care-plan.episode'),
+            'medicalRecords.*' => __('care-plan.medical_record'),
             'description' => __('care-plan.extended_description'),
             'note' => __('care-plan.notes'),
             'informWith' => __('care-plan.inform_with'),
@@ -101,12 +207,17 @@ class CarePlanForm extends BaseForm
     }
 
     /**
-     * Custom validation messages.
+     * Custom validation messages. The fields the component fills cannot be fixed by the user,
+     * so their messages tell what is missing for the care plan.
      */
     public function messages(): array
     {
         return [
             'periodEnd.after_or_equal' => __('care-plan.period_end_before_start'),
+            'authorUuid.required' => __('care-plan.referral_api_no_active_employee'),
+            'addresses.required' => __('care-plan.category_diagnosis_unavailable'),
+            'addresses.min' => __('care-plan.category_diagnosis_unavailable'),
+            'medicalRecords.prohibited' => __('care-plan.medical_records_unavailable'),
         ];
     }
 

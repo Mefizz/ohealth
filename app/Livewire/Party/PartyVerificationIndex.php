@@ -245,7 +245,11 @@ class PartyVerificationIndex extends Component
         $this->refreshSyncCapabilities();
 
         return view('livewire.party.party-verification-index', [
-            'verifications' => $this->canBulkSync ? $this->verificationsFromList() : $this->verificationsFromDetails(),
+            'verifications' => match (true) {
+                $this->canBulkSync => $this->verificationsFromList(),
+                $this->canDetailsSync => $this->verificationsFromDetails(),
+                default => $this->paginateItems(collect()),
+            },
         ]);
     }
 

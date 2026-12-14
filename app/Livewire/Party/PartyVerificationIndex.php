@@ -132,7 +132,8 @@ class PartyVerificationIndex extends Component
 
         try {
             // LE comes from the OAuth token; the list schema rejects legal_entity_id as an additional property.
-            $response = EHealth::party()->getMany([], 1);
+            $firstStatus = VerificationStatus::LIST_FILTER_STATUSES[0];
+            $response = EHealth::party()->getMany(['verification_status' => $firstStatus->value], 1);
             $eHealthStatuses = $response->map($response->validate());
         } catch (EHealthConnectionException $e) {
             Log::error('Party verification bulk sync failed: no connection.', ['error' => $e->getMessage()]);
@@ -159,31 +160,31 @@ class PartyVerificationIndex extends Component
 
         PartyVerificationBulkAccess::markSynced($this->legalEntity);
 
-        if ($response->isNotLast()) {
-            Bus::batch([
-                new PartyVerificationSync(
-                    legalEntity: $this->legalEntity,
-                    page: 2,
-                    standalone: true
-                ),
-            ])
-                ->name('Party Verification Status Sync')
-                ->withOption('legal_entity_id', $this->legalEntity->id)
-                ->withOption('token', Crypt::encryptString($token))
-                ->withOption('user', $user)
-                ->withOption('sync_entity', LegalEntity::ENTITY_PARTY_VERIFICATION)
-                ->onQueue('sync')
-                ->dispatch();
+        $nextJob = $response->isNotLast()
+            ? new PartyVerificationSync(
+                legalEntity: $this->legalEntity,
+                page: 2,
+                standalone: true,
+                verificationStatus: $firstStatus
+            )
+            : new PartyVerificationSync(
+                legalEntity: $this->legalEntity,
+                standalone: true,
+                verificationStatus: VerificationStatus::LIST_FILTER_STATUSES[1]
+            );
 
-            $this->notifyFlash(__('party_verification.messages.sync_page_done'));
+        Bus::batch([$nextJob])
+            ->name('Party Verification Status Sync')
+            ->withOption('legal_entity_id', $this->legalEntity->id)
+            ->withOption('token', Crypt::encryptString($token))
+            ->withOption('user', $user)
+            ->withOption('sync_entity', LegalEntity::ENTITY_PARTY_VERIFICATION)
+            ->onQueue('sync')
+            ->dispatch();
 
-            Auth::user()->notify(new SyncNotification('party_verification', 'started'));
+        $this->notifyFlash(__('party_verification.messages.sync_page_done'));
 
-            return;
-        }
-
-        $this->legalEntity->setEntityStatus(JobStatus::COMPLETED, LegalEntity::ENTITY_PARTY_VERIFICATION);
-        $this->notifyFlash(__('party_verification.messages.sync_success'));
+        Auth::user()->notify(new SyncNotification('party_verification', 'started'));
     }
 
     /**
@@ -254,21 +255,24 @@ class PartyVerificationIndex extends Component
     }
 
     /**
-     * Request every page of the eHealth party verification list and paginate the filtered result.
+     * Request every page of the eHealth party verification list for each verification status and paginate the filtered result.
      *
      * @return LengthAwarePaginator
      */
     protected function verificationsFromList(): LengthAwarePaginator
     {
         $statuses = [];
-        $page = 1;
 
         try {
-            do {
-                $response = EHealth::party()->getMany([], $page);
-                $statuses += $response->map($response->validate());
-                $page++;
-            } while ($response->isNotLast());
+            foreach (VerificationStatus::LIST_FILTER_STATUSES as $verificationStatus) {
+                $page = 1;
+
+                do {
+                    $response = EHealth::party()->getMany(['verification_status' => $verificationStatus->value], $page);
+                    $statuses += $response->map($response->validate());
+                    $page++;
+                } while ($response->isNotLast());
+            }
         } catch (EHealthConnectionException $e) {
             $this->flashLoadError(__('errors.ehealth.messages.no_connection'), $e);
 

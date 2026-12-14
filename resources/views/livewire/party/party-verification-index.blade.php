@@ -57,33 +57,23 @@
                 <x-tables.index
                     :paginator="$verifications"
                     :columns="[
-                        ['label' => __('forms.employee'), 'class' => 'w-[19%] px-4!'],
-                        ['label' => __('party_verification.status'), 'class' => 'w-[12%] px-3!'],
-                        ...array_map(
-                            fn (VerificationDirection $direction) => ['label' => $direction->label(), 'class' => 'w-[12%] px-3!'],
-                            VerificationDirection::cases()
-                        ),
-                        ['label' => __('forms.action'), 'class' => 'w-[9%] px-3!'],
+                        ['label' => __('forms.employee'), 'class' => 'w-[45%]'],
+                        ['label' => VerificationDirection::DRFO->label(), 'class' => 'w-[25%]'],
+                        ['label' => VerificationDirection::DRACS_DEATH->label(), 'class' => 'w-[22%]'],
+                        ['label' => __('forms.action'), 'class' => 'w-[8%]'],
                     ]"
                 >
                     @foreach ($verifications as $item)
                         <tr wire:key="verif-{{ $item['party_id'] }}">
-                            <td class="index-table-td-primary px-4!">
+                            <td class="index-table-td-primary">
                                 <span title="{{ $item['party_id'] }}">{{ $item['party_name'] }}</span>
                             </td>
 
-                            <td class="px-3! *:inline-block *:whitespace-normal">
-                                <x-verification-status-badge
-                                    :status="$item['verification_status']"
-                                    :label="$dictionaries[VerificationStatus::DICTIONARY][$item['verification_status']] ?? null"
-                                />
-                            </td>
-
-                            @foreach (VerificationDirection::cases() as $direction)
+                            @foreach ([VerificationDirection::DRFO, VerificationDirection::DRACS_DEATH] as $direction)
                                 @php
                                     $directionStatus = $item['details'][$direction->value]['verification_status'] ?? '-';
                                 @endphp
-                                <td class="px-3! *:inline-block *:whitespace-normal">
+                                <td>
                                     <x-verification-status-badge
                                         :status="$directionStatus"
                                         :label="$dictionaries[VerificationStatus::DICTIONARY][$directionStatus] ?? null"
@@ -91,7 +81,7 @@
                                 </td>
                             @endforeach
 
-                            <td class="index-table-td-actions px-3!">
+                            <td class="index-table-td-actions">
                                 @if ($item['local_id'])
                                     <x-patient.record-actions
                                         :href="route('party.verification.show', ['legalEntity' => $legalEntity->id, 'party' => $item['local_id']])"

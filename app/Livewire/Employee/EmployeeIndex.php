@@ -20,7 +20,6 @@ use App\Models\User;
 use App\Notifications\EmployeeSyncCompleted;
 use App\Notifications\SyncNotification;
 use App\Repositories\Repository;
-use App\Services\Party\PartyVerificationCache;
 use App\Models\Relations\Party;
 use App\Traits\BatchLegalEntityQueries;
 use App\Livewire\Employee\Concerns\DeletesEmployeeRequestDraft;
@@ -71,7 +70,6 @@ class EmployeeIndex extends EmployeeComponent
         'position' => '',
         'division_id' => '',
         'tax_id' => '',
-        'verification_status' => '',
     ];
 
     // --- State for Modals ---
@@ -159,18 +157,6 @@ class EmployeeIndex extends EmployeeComponent
     }
 
     /**
-     * @return array<string, array{verification_status: mixed}>
-     */
-    public function partyVerificationDetails(Party $party): array
-    {
-        if (empty($party->uuid)) {
-            return [];
-        }
-
-        return PartyVerificationCache::get($party->uuid)['details'] ?? [];
-    }
-
-    /**
      * Main computed property to fetch and filter parties.
      */
     #[Computed]
@@ -226,20 +212,14 @@ class EmployeeIndex extends EmployeeComponent
             $query->whereHas('phones', fn ($q) => $q->where('number', 'like', '%' . $this->filter['phone'] . '%'));
         }
 
-        // 5–6. tax_id / verification_status — 3.23.3.1.1 (OWNER/HR/ADMIN/PHARMACY_OWNER only)
-        if ($this->canViewPartyVerificationMeta()) {
-            if (!empty($this->filter['tax_id'])) {
-                $query->where('tax_id', 'ILIKE', '%' . trim($this->filter['tax_id']) . '%');
-            }
-
-            if (!empty($this->filter['verification_status'])) {
-                $query->where('verification_status', $this->filter['verification_status']);
-            }
+        // 5. tax_id — 3.23.3.1.1 (OWNER/HR/ADMIN/PHARMACY_OWNER only)
+        if ($this->canViewPartyVerificationMeta() && !empty($this->filter['tax_id'])) {
+            $query->where('tax_id', 'ILIKE', '%' . trim($this->filter['tax_id']) . '%');
         }
     }
 
     /**
-     * Party tax_id / verification_status in list UI — TZ 3.23.3.1 (elevated roles only).
+     * Party tax_id in list UI — TZ 3.23.3.1 (elevated roles only).
      */
     private function canViewPartyVerificationMeta(): bool
     {

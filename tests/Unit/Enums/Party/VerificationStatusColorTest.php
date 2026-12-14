@@ -20,13 +20,13 @@ class VerificationStatusColorTest extends TestCase
     }
 
     #[Test]
-    public function employee_index_shows_stream_statuses_and_uses_color(): void
+    public function employee_index_does_not_show_party_verification_statuses(): void
     {
         $blade = file_get_contents(resource_path('views/livewire/employee/employee-index.blade.php'));
 
         $this->assertNotFalse($blade);
-        $this->assertStringContainsString('$partyVerification?->color()', $blade);
-        $this->assertStringContainsString("partyVerificationDetails(\$party)", $blade);
-        $this->assertStringContainsString('@foreach (VerificationDirection::cases() as $direction)', $blade);
+        $this->assertStringNotContainsString('VerificationStatus', $blade);
+        $this->assertStringNotContainsString('VerificationDirection', $blade);
+        $this->assertStringNotContainsString('filter.verification_status', $blade);
     }
 }

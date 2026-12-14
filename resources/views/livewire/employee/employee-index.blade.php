@@ -1,8 +1,6 @@
 @use('App\Enums\Status')
 @use('App\Enums\User\Role')
 @use('App\Enums\JobStatus')
-@use('App\Enums\Party\VerificationDirection')
-@use('App\Enums\Party\VerificationStatus')
 @use('App\Models\Employee\Employee')
 @use('App\Models\Employee\EmployeeRequest')
 
@@ -233,26 +231,6 @@
                                         placeholder="Оберіть статуси"
                                     />
                                 </div>
-                                @if ($permissions['employee_admin_hr'])
-                                    <div class="form-group group">
-                                        <select
-                                            wire:model.defer="filter.verification_status"
-                                            wire:keydown.enter="applyFilters"
-                                            id="filter_verification_status"
-                                            class="input-select peer"
-                                        >
-                                            <option value="">{{ __('forms.all_verification_statuses') }}</option>
-                                            @foreach (VerificationStatus::cases() as $verificationStatus)
-                                                <option value="{{ $verificationStatus->value }}">
-                                                    {{ $dictionaries[VerificationStatus::DICTIONARY][$verificationStatus->value] ?? $verificationStatus->label() }}
-                                                </option>
-                                            @endforeach
-                                        </select>
-                                        <label for="filter_verification_status" class="label">
-                                            {{ __('employees.overall_verification_status') }}
-                                        </label>
-                                    </div>
-                                @endif
                             </div>
                         </div>
                     </div>
@@ -293,47 +271,13 @@
                                             {{ $mobilePhone->number }}
                                         </a>
                                     @endif
-                                    @if ($permissions['employee_admin_hr'])
-                                        @if ($party->taxId)
-                                            <span class="inline-flex flex-wrap items-center gap-2">
-                                                <strong>{{ __('forms.rnokpp') }}</strong>
-                                                {{ $party->taxId }}
-                                            </span>
-                                        @endif
-                                        @if ($party->verificationStatus)
-                                            @php
-                                                $partyVerification = VerificationStatus::tryFrom($party->verificationStatus);
-                                            @endphp
-                                            <span class="inline-flex flex-wrap items-center gap-2">
-                                                <strong>{{ __('employees.overall_verification_status') }}</strong>
-                                                <span class="{{ $partyVerification?->color() ?? 'badge-dark' }} inline-block whitespace-nowrap">
-                                                    {{ $dictionaries[VerificationStatus::DICTIONARY][$party->verificationStatus] ?? ($partyVerification?->label() ?? $party->verificationStatus) }}
-                                                </span>
-                                            </span>
-                                        @endif
+                                    @if ($permissions['employee_admin_hr'] && $party->taxId)
+                                        <span class="inline-flex flex-wrap items-center gap-2">
+                                            <strong>{{ __('forms.rnokpp') }}</strong>
+                                            {{ $party->taxId }}
+                                        </span>
                                     @endif
                                 </div>
-
-                                @if ($permissions['employee_admin_hr'])
-                                    @php
-                                        $verificationDetails = $this->partyVerificationDetails($party);
-                                    @endphp
-                                    <dl class="grid gap-x-4 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
-                                        @foreach (VerificationDirection::cases() as $direction)
-                                            @php
-                                                $streamStatus = $verificationDetails[$direction->value]['verification_status'] ?? null;
-                                            @endphp
-                                            <div @class(['order-last' => $direction === VerificationDirection::MVS_PASSPORT])>
-                                                <dt class="inline">
-                                                    {{ $direction->label() }}:
-                                                </dt>
-                                                <dd class="inline">
-                                                    {{ $streamStatus ? ($dictionaries[VerificationStatus::DICTIONARY][$streamStatus] ?? (VerificationStatus::tryFrom($streamStatus)?->label() ?? $streamStatus)) : '—' }}
-                                                </dd>
-                                            </div>
-                                        @endforeach
-                                    </dl>
-                                @endif
                             </div>
 
                             @if ($employees->isNotEmpty())

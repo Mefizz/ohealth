@@ -701,7 +701,7 @@ class PartyVerificationTest extends TestCase
         $this->assertSame('VERIFICATION_NEEDED', $details['dracs_name_change']['verification_status']);
     }
 
-    public function test_verification_index_shows_a_column_for_every_verification_direction(): void
+    public function test_verification_index_shows_only_drfo_and_dracs_death_columns(): void
     {
         ['legalEntity' => $legalEntity, 'party' => $party] = $this->createVerificationFixture('VERIFIED');
 
@@ -721,13 +721,15 @@ class PartyVerificationTest extends TestCase
         $mockPartyApi->shouldReceive('getDetails')->with($party->uuid)->once()->andReturn($mockResponse);
         $this->instance(PartyApi::class, $mockPartyApi);
 
-        $component = Livewire::test(PartyVerificationIndex::class, ['legalEntity' => $legalEntity])
-            ->assertSee($party->fullName)
-            ->assertSeeHtml('VERIFICATION_NEEDED');
-
-        foreach (VerificationDirection::cases() as $direction) {
-            $component->assertSee($direction->label());
-        }
+        Livewire::test(PartyVerificationIndex::class, ['legalEntity' => $legalEntity])
+            ->assertSeeTextInOrder([
+                VerificationDirection::DRFO->label(),
+                VerificationDirection::DRACS_DEATH->label(),
+                $party->fullName,
+            ])
+            ->assertDontSee(VerificationDirection::MVS_PASSPORT->label())
+            ->assertDontSee(VerificationDirection::DMS_PASSPORT->label())
+            ->assertDontSee(VerificationDirection::DRACS_NAME_CHANGE->label());
     }
 
     public function test_party_verify_keeps_every_verification_direction_and_recommends_only_for_not_verified(): void
@@ -793,19 +795,15 @@ class PartyVerificationTest extends TestCase
         $mockPartyApi->shouldNotReceive('getDetails');
         $this->instance(PartyApi::class, $mockPartyApi);
 
-        $component = Livewire::test(PartyVerificationIndex::class, ['legalEntity' => $legalEntity]);
-        $notVerifiedLabel = $component->get('dictionaries')['PARTY_VERIFICATION_STATUSES']['NOT_VERIFIED']
-            ?? __('party_verification.statuses.NOT_VERIFIED');
-
-        $component
-            ->assertSee($party->fullName)
+        Livewire::test(PartyVerificationIndex::class, ['legalEntity' => $legalEntity])
             ->assertSeeTextInOrder([
-                __('party_verification.status'),
-                VerificationDirection::DRACS_NAME_CHANGE->label(),
+                VerificationDirection::DRFO->label(),
+                VerificationDirection::DRACS_DEATH->label(),
                 $party->fullName,
-                $notVerifiedLabel,
+                '-',
                 '-',
             ])
+            ->assertDontSeeHtml(VerificationStatus::NOT_VERIFIED->color())
             ->set('dracsDeathStatus', 'NOT_VERIFIED')
             ->assertDontSee($party->fullName);
     }

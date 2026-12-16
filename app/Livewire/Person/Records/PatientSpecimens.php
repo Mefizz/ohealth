@@ -25,6 +25,8 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\WithPagination;
 use Throwable;
 
@@ -37,23 +39,40 @@ class PatientSpecimens extends BasePatientComponent
 
     public EncounterCancellationForm $form;
 
+    #[Url(as: 'status', except: '')]
     public string $filterStatus = '';
 
+    #[Url(as: 'type', except: '')]
     public string $filterType = '';
 
+    #[Url(as: 'collected', except: '')]
     public string $filterCollectedRange = '';
 
+    #[Url(as: 'registered_by', except: '')]
     public string $filterRegisteredBy = '';
 
+    #[Url(as: 'container_identifier', except: '')]
     public string $filterContainerIdentifier = '';
 
+    #[Url(as: 'container_type', except: '')]
     public string $filterContainerType = '';
 
+    #[Url(as: 'parent', except: '')]
     public string $filterParent = '';
 
+    #[Url(as: 'request', except: '')]
     public string $filterRequest = '';
 
+    #[Url(as: 'encounter', except: '')]
     public string $filterEncounter = '';
+
+    /**
+     * Validated filters of the active eHealth search, used for every page of its results.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     public bool $showAdditionalParams = false;
 
@@ -91,7 +110,7 @@ class PatientSpecimens extends BasePatientComponent
         'specimen_types',
         'specimen_container_types',
         'POSITION',
-        'eHealth/cancellation_reasons'
+        'eHealth/cancellation_reasons',
     ];
 
     protected function getSyncStatus(string $entityType): ?string
@@ -122,7 +141,15 @@ class PatientSpecimens extends BasePatientComponent
     protected function initializeComponent(): void
     {
         $this->getDictionary();
+
+        $this->syncStatus = legalEntity()->getEntityStatus(LegalEntity::ENTITY_SPECIMEN) ?? '';
+
         $this->loadFilterOptions();
+
+        if ($this->isEHealthSearch) {
+            $this->isEHealthSearch = false;
+            $this->applySearchFilters();
+        }
     }
 
     /**
@@ -138,12 +165,12 @@ class PatientSpecimens extends BasePatientComponent
             ->notDraft()
             ->with('type.coding')
             ->get(['id', 'uuid', 'accession_identifier', 'type_id'])
-            ->map(fn (Specimen $specimen): array => [
+            ->map(fn(Specimen $specimen): array => [
                 'uuid' => $specimen->uuid,
                 'name' => collect([
                     $specimen->accessionIdentifier,
-                    data_get($this->dictionaries, 'specimen_types.' . $specimen->type->coding->first()?->code)
-                ])->filter()->implode(' - ') ?: $specimen->uuid
+                    data_get($this->dictionaries, 'specimen_types.' . $specimen->type->coding->first()?->code),
+                ])->filter()->implode(' - ') ?: $specimen->uuid,
             ])
             ->toArray();
 
@@ -151,9 +178,9 @@ class PatientSpecimens extends BasePatientComponent
         $this->referrals = $this->personId === null
             ? []
             : collect(Repository::serviceRequest()->getByPersonId($this->personId))
-                ->map(static fn (array $referral): array => [
+                ->map(static fn(array $referral): array => [
                     'uuid' => $referral['uuid'],
-                    'name' => $referral['requestNumber'] ?: $referral['uuid']
+                    'name' => $referral['requestNumber'] ?: $referral['uuid'],
                 ])
                 ->toArray();
 
@@ -162,10 +189,10 @@ class PatientSpecimens extends BasePatientComponent
             ->select(['uuid', 'party_id', 'position'])
             ->with('party:id,last_name,first_name,second_name')
             ->get()
-            ->map(fn (Employee $employee): array => [
+            ->map(fn(Employee $employee): array => [
                 'uuid' => $employee->uuid,
                 'name' => $employee->fullName . ' - '
-                    . ($this->dictionaries['POSITION'][$employee->position] ?? $employee->position)
+                    . ($this->dictionaries['POSITION'][$employee->position] ?? $employee->position),
             ])
             ->toArray();
     }
@@ -173,16 +200,14 @@ class PatientSpecimens extends BasePatientComponent
     #[Computed]
     public function paginatedSpecimens(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchSpecimensFromEHealth()
             : $this->paginateLocalSpecimens();
     }
 
     public function search(): void
     {
-        $this->validate($this->filterValidationRules());
-
-        $this->isSearching = true;
+        $this->applySearchFilters();
         $this->resetPage();
     }
 
@@ -227,7 +252,7 @@ class PatientSpecimens extends BasePatientComponent
 
         $this->loadFilterOptions();
 
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 
@@ -251,7 +276,7 @@ class PatientSpecimens extends BasePatientComponent
             $this->redirectRoute(
                 'prepersons.specimens.view',
                 [legalEntity(), 'preperson' => $this->prepersonId, 'specimen' => $specimen->id],
-                navigate: true
+                navigate: true,
             );
 
             return;
@@ -260,7 +285,7 @@ class PatientSpecimens extends BasePatientComponent
         $this->redirectRoute(
             'persons.specimens.view',
             [legalEntity(), 'person' => $this->personId, 'specimen' => $specimen->id],
-            navigate: true
+            navigate: true,
         );
     }
 
@@ -303,7 +328,8 @@ class PatientSpecimens extends BasePatientComponent
             'filterParent',
             'filterRequest',
             'filterEncounter',
-            'isSearching'
+            'isEHealthSearch',
+            'appliedFilters',
         ]);
 
         $this->resetValidation();
@@ -325,7 +351,7 @@ class PatientSpecimens extends BasePatientComponent
 
         // The id is hidden on the model but the list links to the specimen page by it
         $paginator->setCollection(
-            collect(Arr::toCamelCase($paginator->getCollection()->makeVisible('id')->toArray()))
+            collect(Arr::toCamelCase($paginator->getCollection()->makeVisible('id')->toArray())),
         );
 
         return $paginator;
@@ -340,22 +366,11 @@ class PatientSpecimens extends BasePatientComponent
     {
         $perPage = config('pagination.per_page');
         $page = $this->getPage();
-        // The range picker keeps both bounds in one field
-        $collectedBounds = array_map('trim', explode('—', $this->filterCollectedRange));
 
         $params = array_filter([
-            'status' => $this->filterStatus ?: null,
-            'type' => $this->filterType ?: null,
-            'registered_by' => $this->filterRegisteredBy ?: null,
-            'collected_from' => $collectedBounds[0] ?: null,
-            'collected_to' => $collectedBounds[1] ?? null,
-            'container_identifier' => $this->filterContainerIdentifier ?: null,
-            'container_type' => $this->filterContainerType ?: null,
-            'parent' => $this->filterParent ?: null,
-            'request' => $this->filterRequest ?: null,
-            'encounter' => $this->filterEncounter ?: null,
+            ...$this->appliedFilters,
             'page' => $page,
-            'page_size' => $perPage
+            'page_size' => $perPage,
         ]);
 
         try {
@@ -369,8 +384,36 @@ class PatientSpecimens extends BasePatientComponent
         }
 
         return new LengthAwarePaginator(collect($specimens), $total, $perPage, $page, [
-            'path' => LengthAwarePaginator::resolveCurrentPath()
+            'path' => LengthAwarePaginator::resolveCurrentPath(),
         ]);
+    }
+
+    /**
+     * Validate the search filters and keep them for every page of the eHealth search.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->validate($this->filterValidationRules());
+
+        // The range picker keeps both bounds in one field
+        $collectedBounds = array_map('trim', explode('—', $this->filterCollectedRange));
+
+        $this->appliedFilters = array_filter([
+            'status' => $this->filterStatus ?: null,
+            'type' => $this->filterType ?: null,
+            'registered_by' => $this->filterRegisteredBy ?: null,
+            'collected_from' => $collectedBounds[0] ?: null,
+            'collected_to' => $collectedBounds[1] ?? null,
+            'container_identifier' => $this->filterContainerIdentifier ?: null,
+            'container_type' => $this->filterContainerType ?: null,
+            'parent' => $this->filterParent ?: null,
+            'request' => $this->filterRequest ?: null,
+            'encounter' => $this->filterEncounter ?: null,
+        ]);
+
+        $this->isEHealthSearch = true;
     }
 
     protected function filterValidationRules(): array
@@ -378,13 +421,37 @@ class PatientSpecimens extends BasePatientComponent
         return [
             'filterStatus' => ['nullable', Rule::enum(Status::class)->except(Status::DRAFT)],
             'filterType' => ['nullable', 'string', new InDictionary('specimen_types')],
-            'filterCollectedRange' => ['nullable', 'string'],
+            'filterCollectedRange' => [
+                'nullable',
+                'string',
+                'regex:/^(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4}( — (0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4})?$/u',
+            ],
             'filterRegisteredBy' => ['nullable', 'uuid'],
             'filterContainerIdentifier' => ['nullable', 'string'],
             'filterContainerType' => ['nullable', 'string', new InDictionary('specimen_container_types')],
             'filterParent' => ['nullable', 'uuid'],
             'filterRequest' => ['nullable', 'uuid'],
-            'filterEncounter' => ['nullable', 'uuid']
+            'filterEncounter' => ['nullable', 'uuid'],
+        ];
+    }
+
+    /**
+     * Name the filter fields the way they are labeled for the user.
+     *
+     * @return array
+     */
+    protected function validationAttributes(): array
+    {
+        return [
+            'filterStatus' => __('forms.status.label'),
+            'filterType' => __('specimens.specimen_type'),
+            'filterCollectedRange' => __('specimens.collection_date_range'),
+            'filterRegisteredBy' => __('specimens.employee_created_record'),
+            'filterContainerIdentifier' => __('specimens.container_id'),
+            'filterContainerType' => __('specimens.container_type'),
+            'filterParent' => __('specimens.parent_specimen'),
+            'filterRequest' => __('specimens.electronic_referral'),
+            'filterEncounter' => __('specimens.encounter'),
         ];
     }
 
@@ -401,7 +468,7 @@ class PatientSpecimens extends BasePatientComponent
      */
     protected function afterEncounterCancelled(): void
     {
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 

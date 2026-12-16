@@ -3,7 +3,8 @@
 @use('App\Enums\JobStatus')
 @use('App\Models\EmployeeRole')
 
-<div>
+{{-- One deactivation dialog serves every row: a row opens it with its role id and label --}}
+<div x-data="{ employeeRoleId: 0, employeeRoleLabel: '', pendingEmployeeRoleUuid: '' }">
     <x-header-navigation class="items-start">
         <x-slot name="title">{{ __('employee-roles.label') }}</x-slot>
 
@@ -15,15 +16,11 @@
             @endcan
 
             @can('sync', EmployeeRole::class)
-                <button
-                    type="button"
-                    wire:click="{{ !$this->isSync ? 'sync' : '' }}"
-                    class="{{ $this->isSync ? 'button-sync-disabled' : 'button-sync' }} flex items-center gap-2 whitespace-nowrap"
-                    {{ $this->isSync ? 'disabled' : '' }}
-                >
-                    @icon('refresh', 'w-4 h-4')
-                    <span>{{ ($syncStatus === JobStatus::PAUSED->value || $syncStatus === JobStatus::FAILED->value) ? __('forms.sync_retry') : __('forms.synchronise_with_eHealth') }}</span>
-                </button>
+                <x-buttons.sync
+                    wire:click="sync"
+                    :disabled="$this->isSync"
+                    :retry="$syncStatus === JobStatus::PAUSED->value || $syncStatus === JobStatus::FAILED->value"
+                />
             @endcan
         </div>
 
@@ -99,7 +96,7 @@
                     @foreach ($employeeRoles as $employeeRole)
                         @php
                             // After a search the rows hold the found data: names come from the stored records, dates are UTC strings
-                            if ($this->isSearching) {
+                            if ($this->isEHealthSearch) {
                                 $localRole = $this->localEmployeeRoles->get($employeeRole->uuid);
                                 $employee = $this->employeesByUuid->get($employeeRole->employeeUuid);
                                 $healthcareService = $this->healthcareServicesByUuid->get($employeeRole->healthcareServiceUuid);
@@ -114,16 +111,16 @@
                                 $startDate = formatDisplayDate($employeeRole->startDate);
                                 $endDate = formatDisplayDate($employeeRole->endDate);
                             }
+
+                            $specialityLabel = $this->dictionaryLabels['SPECIALITY_TYPE'][$healthcareService->specialityType ?? ''] ?? '-';
                         @endphp
 
                         <tr wire:key="{{ $employeeRole->uuid }}">
                             <td class="index-table-td-primary">{{ $employee?->fullName ?? '-' }}</td>
-                            <td>
-                                {{ $dictionaries['SPECIALITY_TYPE'][$healthcareService->specialityType ?? ''] ?? '-' }}
-                            </td>
+                            <td>{{ $specialityLabel }}</td>
                             <td>{{ $healthcareService?->division?->name ?? '-' }}</td>
                             <td>
-                                {{ $dictionaries['PROVIDING_CONDITION'][$healthcareService->providingCondition ?? ''] ?? '-' }}
+                                {{ $this->dictionaryLabels['PROVIDING_CONDITION'][$healthcareService->providingCondition ?? ''] ?? '-' }}
                             </td>
                             <td>{{ $startDate }}</td>
                             <td>{{ $endDate ?: '-' }}</td>
@@ -135,7 +132,6 @@
                                     <div
                                         x-data="{
                                             open: false,
-                                            show: false,
                                             toggle() {
                                                 this.open
                                                     ? this.close()
@@ -187,14 +183,19 @@
                                                 @if ($status === Status::ACTIVE)
                                                     @can('deactivate', $localRole)
                                                         <button
-                                                            @click.prevent="show = true"
+                                                            type="button"
+                                                            data-id="{{ $localRole->getKey() }}"
+                                                            data-label="{{ $employee?->fullName ?? '-' }} - {{ $specialityLabel }}"
+                                                            @click.prevent="
+                                                                pendingEmployeeRoleUuid = '';
+                                                                employeeRoleLabel = $el.dataset.label;
+                                                                employeeRoleId = Number($el.dataset.id);
+                                                            "
                                                             class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-red-600 last-of-type:rounded-b-md hover:bg-red-50 dark:text-red-400 dark:hover:bg-gray-600"
                                                         >
                                                             @icon('delete', 'w-5 h-5 text-red-600 dark:text-red-400')
                                                             {{ __('forms.deactivate') }}
                                                         </button>
-
-                                                        @include('livewire.employee-role.modals.deactivate-modal', ['employeeRole' => $localRole])
                                                     @endcan
                                                 @endif
                                             @else
@@ -209,15 +210,23 @@
                                                     {{ __('forms.view') }}
                                                 </button>
 
-                                                {{-- The confirmation opens once the role is stored --}}
+                                                {{-- The confirmation opens once the role is stored, unless another role was chosen meanwhile --}}
                                                 @if ($status === Status::ACTIVE)
                                                     @can('deactivate', EmployeeRole::class)
                                                         <button
                                                             type="button"
                                                             data-uuid="{{ $employeeRole->uuid }}"
+                                                            data-label="{{ $employee?->fullName ?? '-' }} - {{ $specialityLabel }}"
                                                             @click="
-                                                                show =
-                                                                    (await $wire.syncByUuid($el.dataset.uuid)) !== null
+                                                                const uuid = $el.dataset.uuid;
+                                                                const label = $el.dataset.label;
+                                                                pendingEmployeeRoleUuid = uuid;
+                                                                const id = await $wire.syncByUuid(uuid);
+
+                                                                if (pendingEmployeeRoleUuid === uuid) {
+                                                                    employeeRoleLabel = label;
+                                                                    employeeRoleId = id;
+                                                                }
                                                             "
                                                             class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-red-600 last-of-type:rounded-b-md hover:bg-red-50 dark:text-red-400 dark:hover:bg-gray-600"
                                                         >
@@ -239,6 +248,8 @@
             @endif
         </div>
     </div>
+
+    @include('livewire.employee-role.modals.deactivate-modal')
 
     <livewire:components.x-message :key="now()->timestamp" />
 </div>

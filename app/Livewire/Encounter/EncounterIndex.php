@@ -27,6 +27,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 use Throwable;
@@ -47,15 +49,28 @@ class EncounterIndex extends BasePatientComponent
 
     public string $syncStatus = '';
 
+    #[Url(as: 'period_start', except: '')]
     public string $filterStartDateRange = '';
 
+    #[Url(as: 'period_end', except: '')]
     public string $filterEndDateRange = '';
 
+    #[Url(as: 'episode', except: '')]
     public string $filterEpisodeId = '';
 
+    #[Url(as: 'incoming_referral', except: '')]
     public string $filterIncomingReferralId = '';
 
+    #[Url(as: 'origin_episode', except: '')]
     public string $filterOriginEpisodeId = '';
+
+    /**
+     * Validated filters of the active eHealth search, used for every page of its results.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     public bool $showAdditionalParams = false;
 
@@ -65,7 +80,7 @@ class EncounterIndex extends BasePatientComponent
         'eHealth/encounter_classes',
         'eHealth/encounter_types',
         'eHealth/cancellation_reasons',
-        'SPECIALITY_TYPE'
+        'SPECIALITY_TYPE',
     ];
 
     protected function initializeComponent(): void
@@ -75,6 +90,11 @@ class EncounterIndex extends BasePatientComponent
         $this->syncStatus = legalEntity()->getEntityStatus(LegalEntity::ENTITY_ENCOUNTER) ?? '';
 
         $this->loadFilterOptions();
+
+        if ($this->isEHealthSearch) {
+            $this->isEHealthSearch = false;
+            $this->applySearchFilters();
+        }
     }
 
     /**
@@ -92,7 +112,7 @@ class EncounterIndex extends BasePatientComponent
     #[Computed]
     public function paginatedEncounters(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchEncountersFromEHealth()
             : $this->paginateLocalEncounters();
     }
@@ -135,7 +155,7 @@ class EncounterIndex extends BasePatientComponent
         try {
             $response = EHealth::encounter()->getBySearchParams(
                 $this->uuid,
-                $this->hasPatientAccess ? [] : ['managing_organization_id' => legalEntity()->uuid]
+                $this->hasPatientAccess ? [] : ['managing_organization_id' => legalEntity()->uuid],
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while synchronizing encounters');
@@ -161,14 +181,13 @@ class EncounterIndex extends BasePatientComponent
 
         $this->loadFilterOptions();
 
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 
     public function search(): void
     {
-        $this->validate($this->filterValidationRules());
-        $this->isSearching = true;
+        $this->applySearchFilters();
         $this->resetPage();
     }
 
@@ -180,7 +199,8 @@ class EncounterIndex extends BasePatientComponent
             'filterEpisodeId',
             'filterIncomingReferralId',
             'filterOriginEpisodeId',
-            'isSearching'
+            'isEHealthSearch',
+            'appliedFilters',
         ]);
         $this->resetValidation();
         $this->resetPage();
@@ -216,6 +236,32 @@ class EncounterIndex extends BasePatientComponent
     }
 
     /**
+     * Validate the search filters and keep them for every page of the eHealth search.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->validate($this->filterValidationRules());
+
+        // The pickers keep both bounds in one field, the API takes them as separate params
+        $periodStart = array_map('trim', explode('—', $this->filterStartDateRange));
+        $periodEnd = array_map('trim', explode('—', $this->filterEndDateRange));
+
+        $this->appliedFilters = array_filter([
+            'episode_id' => $this->filterEpisodeId ?: null,
+            'incoming_referral_id' => $this->filterIncomingReferralId ?: null,
+            'origin_episode_id' => $this->filterOriginEpisodeId ?: null,
+            'period_start_from' => convertToYmd($periodStart[0] ?? ''),
+            'period_start_to' => convertToYmd($periodStart[1] ?? ''),
+            'period_end_from' => convertToYmd($periodEnd[0] ?? ''),
+            'period_end_to' => convertToYmd($periodEnd[1] ?? ''),
+        ]);
+
+        $this->isEHealthSearch = true;
+    }
+
+    /**
      * Validation rules for the encounter search filters.
      *
      * @return array
@@ -226,16 +272,16 @@ class EncounterIndex extends BasePatientComponent
             'filterStartDateRange' => [
                 'nullable',
                 'string',
-                'regex:/^\d{2}\.\d{2}\.\d{4}( — \d{2}\.\d{2}\.\d{4})?$/u'
+                'regex:/^(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4}( — (0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4})?$/u',
             ],
             'filterEndDateRange' => [
                 'nullable',
                 'string',
-                'regex:/^\d{2}\.\d{2}\.\d{4}( — \d{2}\.\d{2}\.\d{4})?$/u'
+                'regex:/^(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4}( — (0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4})?$/u',
             ],
             'filterEpisodeId' => ['nullable', 'uuid'],
             'filterIncomingReferralId' => ['nullable', 'uuid'],
-            'filterOriginEpisodeId' => ['nullable', 'uuid']
+            'filterOriginEpisodeId' => ['nullable', 'uuid'],
         ];
     }
 
@@ -249,7 +295,9 @@ class EncounterIndex extends BasePatientComponent
         return [
             'filterStartDateRange' => __('forms.filter_period_start_range'),
             'filterEndDateRange' => __('forms.filter_period_end_range'),
-            'filterEpisodeId' => __('episodes.label')
+            'filterEpisodeId' => __('episodes.label'),
+            'filterIncomingReferralId' => __('encounters.incoming_referral'),
+            'filterOriginEpisodeId' => __('encounters.origin_episode'),
         ];
     }
 
@@ -272,9 +320,9 @@ class EncounterIndex extends BasePatientComponent
         // Name from the record, with the value as a fallback.
         $this->incomingReferrals = $encounters->pluck('incomingReferral')
             ->filter()
-            ->map(static fn (Identifier $referral): array => [
+            ->map(static fn(Identifier $referral): array => [
                 'uuid' => $referral->value,
-                'displayValue' => $referral->displayValue ?? $referral->value
+                'displayValue' => $referral->displayValue ?? $referral->value,
             ])
             ->unique('uuid')
             ->values()
@@ -283,9 +331,9 @@ class EncounterIndex extends BasePatientComponent
         // Name from the record, with the value as a fallback.
         $this->originEpisodes = $encounters->pluck('originEpisode')
             ->filter()
-            ->map(static fn (Identifier $episode): array => [
+            ->map(static fn(Identifier $episode): array => [
                 'uuid' => $episode->value,
-                'displayValue' => $episode->displayValue ?? $episode->value
+                'displayValue' => $episode->displayValue ?? $episode->value,
             ])
             ->unique('uuid')
             ->values()
@@ -312,8 +360,8 @@ class EncounterIndex extends BasePatientComponent
                     $data['canDelete'] = Auth::user()->can('delete', $encounter);
 
                     return $data;
-                })
-            )
+                }),
+            ),
         );
 
         return $paginator;
@@ -329,21 +377,11 @@ class EncounterIndex extends BasePatientComponent
         $perPage = config('pagination.per_page');
         $page = $this->getPage();
 
-        // The pickers keep both bounds in one field, the API takes them as separate params
-        $periodStart = array_map('trim', explode('—', $this->filterStartDateRange));
-        $periodEnd = array_map('trim', explode('—', $this->filterEndDateRange));
-
         $params = array_filter([
             'managing_organization_id' => $this->hasPatientAccess ? null : legalEntity()->uuid,
-            'episode_id' => $this->filterEpisodeId ?: null,
-            'incoming_referral_id' => $this->filterIncomingReferralId ?: null,
-            'origin_episode_id' => $this->filterOriginEpisodeId ?: null,
-            'period_start_from' => convertToYmd($periodStart[0] ?? ''),
-            'period_start_to' => convertToYmd($periodStart[1] ?? ''),
-            'period_end_from' => convertToYmd($periodEnd[0] ?? ''),
-            'period_end_to' => convertToYmd($periodEnd[1] ?? ''),
+            ...$this->appliedFilters,
             'page' => $page,
-            'page_size' => $perPage
+            'page_size' => $perPage,
         ]);
 
         try {
@@ -362,8 +400,8 @@ class EncounterIndex extends BasePatientComponent
             $perPage,
             $page,
             [
-                'path' => LengthAwarePaginator::resolveCurrentPath()
-            ]
+                'path' => LengthAwarePaginator::resolveCurrentPath(),
+            ],
         );
     }
 
@@ -396,7 +434,7 @@ class EncounterIndex extends BasePatientComponent
      */
     protected function afterEncounterCancelled(): void
     {
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 

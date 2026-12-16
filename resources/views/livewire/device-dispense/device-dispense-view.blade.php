@@ -10,65 +10,25 @@
     $dispenseDate = $dispenseDate ?: '-';
     $insertedDate = $insertedDate ?: '-';
     $updatedDate = $updatedDate ?: '-';
+
+    $supportingTypes = [
+        'episode' => __('episodes.label'),
+        'episode_of_care' => __('episodes.label'),
+        'encounter' => __('encounters.label'),
+        'procedure' => __('procedures.label'),
+        'diagnostic_report' => __('diagnostic-reports.label'),
+        'condition' => __('conditions.label'),
+        'observation' => __('observations.label'),
+    ];
 @endphp
 
-<div
-    x-data="{
-        supportingInfoName(supporting) {
-            const dictName =
-                $wire.dictionaries['eHealth/LOINC/observation_codes']?.[supporting.code] ||
-                $wire.dictionaries['eHealth/ICF/classifiers']?.[supporting.code] ||
-                $wire.dictionaries['eHealth/ICPC2/condition_codes']?.[supporting.code];
-
-            if (dictName) {
-                return `${supporting.code} - ${dictName}`;
-            }
-
-            const service = Object.values(
-                $wire.dictionaries['custom/services'] ?? {}
-            ).find(
-                (service) => service.id === supporting.code
-            );
-
-            return service
-                ? `${service.code} / ${service.name}`
-                : supporting.code || supporting.uuid || '-';
-        },
-
-        supportingInfoTypeName(type) {
-            const types = {
-                episode: '{{ __('episodes.label') }}',
-                encounter: '{{ __('encounters.label') }}',
-                procedure: '{{ __('procedures.label') }}',
-                diagnostic_report: '{{ __('diagnostic-reports.label') }}',
-                condition: '{{ __('conditions.label') }}',
-                observation: '{{ __('observations.label') }}'
-            };
-
-            return types[type] || '-';
-        }
-    }"
->
+<div>
     <section class="section-form p-6">
-        <x-header-navigation
-            class="breadcrumb-form"
-            title="{{ __('device-dispenses.medical_device') }}"
-        >
-            <x-slot name="title">
-                {{ __('device-dispenses.medical_device') }}
-            </x-slot>
+        <x-header-navigation class="breadcrumb-form" title="{{ __('device-dispenses.medical_device') }}">
+            <x-slot name="title">{{ __('device-dispenses.medical_device') }}</x-slot>
 
             <x-slot name="actions">
-                <button
-                    wire:click.prevent="sync"
-                    wire:loading.attr="disabled"
-                    wire:target="sync"
-                    type="button"
-                    class="button-sync flex items-center gap-2 px-4 py-2 text-sm shadow-sm"
-                >
-                    @icon('refresh', 'w-4 h-4')
-                    <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-                </button>
+                <x-buttons.sync wire:click.prevent="sync" wire:loading.attr="disabled" wire:target="sync" />
             </x-slot>
         </x-header-navigation>
 
@@ -82,12 +42,10 @@
                 />
             @endif
 
-            <fieldset disabled>
+            <fieldset disabled @class(['mt-8' => $encounter !== null])>
                 <div class="relative">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.general_information') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.general_information') }}</legend>
 
                         <div class="form-row-2">
                             <div class="form-group group">
@@ -100,9 +58,7 @@
                                     disabled
                                 />
 
-                                <label for="deviceDispenseStatus" class="label">
-                                    {{ __('forms.status.label') }}
-                                </label>
+                                <label for="deviceDispenseStatus" class="label"> {{ __('forms.status.label') }} </label>
                             </div>
 
                             <div class="form-group group">
@@ -188,7 +144,7 @@
                                     type="text"
                                     id="deviceDispenseBasedOn"
                                     class="input peer"
-                                    value="{{ $deviceDispense->basedOn?->displayValue ?: ($deviceDispense->basedOn?->value ?? '-') }}"
+                                    value="{{ $deviceRequestNumber ?? '-' }}"
                                     placeholder=" "
                                     disabled
                                 />
@@ -203,12 +159,13 @@
 
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.medical_device') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.medical_device') }}</legend>
 
                         @forelse ($deviceDispense->details as $detail)
-                            <div wire:key="device-dispense-detail-{{ $detail->id }}" @class(['mt-6 border-t border-gray-200 pt-6 dark:border-gray-700' => !$loop->first])>
+                            <div
+                                wire:key="device-dispense-detail-{{ $detail->id }}"
+                                @class(['mt-6 border-t border-gray-200 pt-6 dark:border-gray-700' => !$loop->first])
+                            >
                                 <div class="form-row-2">
                                     <div class="form-group group">
                                         <input
@@ -268,9 +225,7 @@
 
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.issuer_information') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.issuer_information') }}</legend>
 
                         <div class="form-row-2">
                             <div class="form-group group">
@@ -340,16 +295,20 @@
                     </fieldset>
                 </div>
 
+                {{--
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.payment') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.payment') }}</legend>
 
                         @foreach ($deviceDispense->details as $detail)
-                            <div wire:key="device-dispense-payment-{{ $detail->id }}" @class(['mt-6 border-t border-gray-200 pt-6 dark:border-gray-700' => !$loop->first])>
+                            <div
+                                wire:key="device-dispense-payment-{{ $detail->id }}"
+                                @class(['mt-6 border-t border-gray-200 pt-6 dark:border-gray-700' => !$loop->first])
+                            >
                                 @if ($deviceDispense->details->count() > 1)
-                                    <p class="default-p mb-6 font-medium">{{ $deviceNames->get($detail->id) ?? '-' }}</p>
+                                    <p class="default-p mb-6 font-medium">
+                                        {{ $deviceNames->get($detail->id) ?? '-' }}
+                                    </p>
                                 @endif
 
                                 <div class="form-row-2">
@@ -436,34 +395,34 @@
                         </div>
                     </fieldset>
                 </div>
+                --}}
 
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.supporting_info') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.supporting_info') }}</legend>
 
                         @forelse (array_chunk($supportingInfo, 2) as $supportingRow)
                             <div @class(['form-row-2', 'mt-6' => !$loop->first])>
                                 @foreach ($supportingRow as $supporting)
                                     <div
                                         class="form-group group"
-                                        x-data="{ supporting: @js($supporting) }"
                                         wire:key="device-dispense-supporting-{{ $supporting['uuid'] }}-{{ $loop->parent->index }}-{{ $loop->index }}"
                                     >
                                         <input
                                             type="text"
                                             id="deviceDispenseSupporting-{{ $loop->parent->index }}-{{ $loop->index }}"
                                             class="input peer"
-                                            x-bind:value="[supporting.recordDate, supportingInfoName(supporting)].filter(Boolean).join(' - ') || '-'"
+                                            value="{{ implode(' - ', array_filter([$supporting['recordDate'], $supporting['name']])) ?: '-' }}"
                                             placeholder=" "
                                             disabled
                                         />
+
                                         <label
                                             for="deviceDispenseSupporting-{{ $loop->parent->index }}-{{ $loop->index }}"
                                             class="label"
-                                            x-text="supportingInfoTypeName(supporting.type)"
-                                        ></label>
+                                        >
+                                            {{ $supportingTypes[$supporting['type'] ?? ''] ?? '-' }}
+                                        </label>
                                     </div>
                                 @endforeach
                             </div>
@@ -475,9 +434,7 @@
 
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.additional') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.additional') }}</legend>
 
                         <div class="form-row-1">
                             <div>
@@ -487,8 +444,8 @@
 
                                 <textarea
                                     id="deviceDispenseNote"
-                                    class="textarea"
-                                    rows="4"
+                                    class="textarea min-h-10 resize-none field-sizing-content"
+                                    rows="1"
                                     disabled
                                 >{{ $deviceDispense->note ?? '-' }}</textarea>
                             </div>
@@ -526,11 +483,10 @@
                             </div>
                         </div>
 
+                        {{--
                         <div class="form-row-2 mt-6">
                             <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
-                                <h2 class="default-p font-bold">
-                                    {{ __('medical-events.information_source') }}
-                                </h2>
+                                <h2 class="default-p font-bold">{{ __('medical-events.information_source') }}</h2>
 
                                 <div class="flex items-center">
                                     <input
@@ -590,9 +546,7 @@
                         @if ($deviceDispense->externalProvider !== null)
                             <div class="relative mt-6">
                                 <fieldset class="fieldset">
-                                    <legend class="legend">
-                                        {{ __('device-dispenses.external_provider') }}
-                                    </legend>
+                                    <legend class="legend">{{ __('device-dispenses.external_provider') }}</legend>
 
                                     <div class="form-row-2">
                                         <div class="form-group group">
@@ -628,6 +582,7 @@
                                 </fieldset>
                             </div>
                         @endif
+                        --}}
 
                         @if ($deviceDispense->explanatoryLetter)
                             <div class="form-row-1 mt-6">
@@ -652,9 +607,7 @@
 
                 <div class="relative mt-10">
                     <fieldset class="fieldset">
-                        <legend class="legend">
-                            {{ __('device-dispenses.audit_information') }}
-                        </legend>
+                        <legend class="legend">{{ __('device-dispenses.audit_information') }}</legend>
 
                         <div class="form-row-2">
                             <div class="form-group group relative flex justify-between">

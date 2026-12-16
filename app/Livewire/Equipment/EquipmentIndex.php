@@ -34,6 +34,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -53,32 +54,33 @@ class EquipmentIndex extends Component
      *
      * @var bool
      */
-    #[Url(as: 'search')]
-    public bool $isSearching = false;
+    #[Locked]
+    #[Url(as: 'search', except: false)]
+    public bool $isEHealthSearch = false;
 
     /**
      * Search by equipment name.
      *
      * @var string
      */
-    #[Url(as: 'name')]
+    #[Url(as: 'name', except: '')]
     public string $searchByName = '';
 
     /**
      * Search by inventory number.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'inventory_number')]
-    public ?string $inventoryNumberFilter = null;
+    #[Url(as: 'inventory_number', except: '')]
+    public string $inventoryNumberFilter = '';
 
     /**
      * Search by equipment type.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'type')]
-    public ?string $typeFilter = null;
+    #[Url(as: 'type', except: '')]
+    public string $typeFilter = '';
 
     /**
      * List of divisions in the current legal entity.
@@ -90,82 +92,90 @@ class EquipmentIndex extends Component
     /**
      * Search by eHealth division UUID.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'division')]
-    public ?string $divisionFilter = null;
+    #[Url(as: 'division', except: '')]
+    public string $divisionFilter = '';
 
     /**
      * Search by equipment status.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'status')]
-    public ?string $statusFilter = null;
+    #[Url(as: 'status', except: '')]
+    public string $statusFilter = '';
 
     /**
      * Search by equipment availability status.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'availability_status')]
-    public ?string $availabilityStatusFilter = null;
+    #[Url(as: 'availability_status', except: '')]
+    public string $availabilityStatusFilter = '';
 
     /**
      * Search by device definition UUID.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'device_definition')]
-    public ?string $deviceDefinitionFilter = null;
+    #[Url(as: 'device_definition', except: '')]
+    public string $deviceDefinitionFilter = '';
 
     /**
      * Search by equipment model number.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'model_number')]
-    public ?string $modelNumberFilter = null;
+    #[Url(as: 'model_number', except: '')]
+    public string $modelNumberFilter = '';
 
     /**
      * Search by manufacturer.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'manufacturer')]
-    public ?string $manufacturerFilter = null;
+    #[Url(as: 'manufacturer', except: '')]
+    public string $manufacturerFilter = '';
 
     /**
      * Search by recorder UUID.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'recorder')]
-    public ?string $recorderFilter = null;
+    #[Url(as: 'recorder', except: '')]
+    public string $recorderFilter = '';
 
     /**
      * Search by equipment serial number.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'serial_number')]
-    public ?string $serialNumberFilter = null;
+    #[Url(as: 'serial_number', except: '')]
+    public string $serialNumberFilter = '';
 
     /**
      * Search by creation date from.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'created_from')]
-    public ?string $createdFromFilter = null;
+    #[Url(as: 'created_from', except: '')]
+    public string $createdFromFilter = '';
 
     /**
      * Search by creation date to.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'created_to')]
-    public ?string $createdToFilter = null;
+    #[Url(as: 'created_to', except: '')]
+    public string $createdToFilter = '';
+
+    /**
+     * Validated filters of the active eHealth search, used for every page of its results.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     /**
      * Represents the current synchronization status for the component.
@@ -246,6 +256,11 @@ class EquipmentIndex extends Component
 
         $this->divisions = $legalEntity->divisions()->select(['uuid', 'name'])->whereNotNull('uuid')->get()->toArray();
         $this->syncStatus = $this->getSyncStatus();
+
+        if ($this->isEHealthSearch) {
+            $this->isEHealthSearch = false;
+            $this->applySearchFilters();
+        }
     }
 
     /**
@@ -271,12 +286,12 @@ class EquipmentIndex extends Component
     public function search(): void
     {
         if (Auth::user()->cannot('viewAny', Equipment::class)) {
+            Session::flash('error', __('equipments.policy.view_any'));
+
             return;
         }
 
-        $this->validateSearchFilters();
-
-        $this->isSearching = true;
+        $this->applySearchFilters();
         $this->resetPage();
     }
 
@@ -301,7 +316,8 @@ class EquipmentIndex extends Component
             'createdToFilter',
             'statusFilter',
             'availabilityStatusFilter',
-            'isSearching',
+            'isEHealthSearch',
+            'appliedFilters',
         ]);
 
         $this->resetValidation();
@@ -431,6 +447,58 @@ class EquipmentIndex extends Component
     }
 
     /**
+     * Name the filter fields the way they are labeled for the user.
+     *
+     * @return array
+     */
+    protected function validationAttributes(): array
+    {
+        return [
+            'searchByName' => __('forms.name'),
+            'inventoryNumberFilter' => __('equipments.inventory_number'),
+            'typeFilter' => __('equipments.type_medical_device'),
+            'divisionFilter' => __('forms.division_name'),
+            'statusFilter' => __('forms.status.label'),
+            'availabilityStatusFilter' => __('equipments.availability_status.label'),
+            'deviceDefinitionFilter' => __('equipments.device_definition'),
+            'modelNumberFilter' => __('equipments.model_number'),
+            'manufacturerFilter' => __('equipments.manufacturer'),
+            'recorderFilter' => __('equipments.recorded_by'),
+            'serialNumberFilter' => __('equipments.serial_number'),
+            'createdFromFilter' => __('forms.created_at'),
+            'createdToFilter' => __('forms.created_at'),
+        ];
+    }
+
+    /**
+     * Validate the search filters and keep them for every page of the eHealth search.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->validateSearchFilters();
+
+        $this->appliedFilters = array_filter([
+            'name' => trim($this->searchByName),
+            'inventory_number' => $this->inventoryNumberFilter,
+            'division_id' => $this->divisionFilter,
+            'device_definition_id' => $this->deviceDefinitionFilter,
+            'type' => $this->typeFilter,
+            'model_number' => $this->modelNumberFilter,
+            'manufacturer' => $this->manufacturerFilter,
+            'recorder' => $this->recorderFilter,
+            'serial_number' => $this->serialNumberFilter,
+            'created_from' => $this->createdFromFilter,
+            'created_to' => $this->createdToFilter,
+            'status' => $this->statusFilter,
+            'availability_status' => $this->availabilityStatusFilter,
+        ], static fn(mixed $value): bool => filled($value));
+
+        $this->isEHealthSearch = true;
+    }
+
+    /**
      * Resume the synchronization process for a user with the provided token.
      *
      * This method handles the continuation of a previously initiated synchronization
@@ -469,9 +537,13 @@ class EquipmentIndex extends Component
     #[Computed]
     public function equipments(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchEquipmentsFromEHealth()
-            : Equipment::filterByLegalEntity(legalEntity()->id)
+            : legalEntity()->equipments()
+                ->with(['names', 'division'])
+                ->orderByDesc('ehealth_inserted_at')
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
                 ->paginate(config('pagination.per_page'));
     }
 
@@ -484,46 +556,15 @@ class EquipmentIndex extends Component
     {
         $perPage = config('pagination.per_page');
         $page = $this->getPage();
-
-        if (Auth::user()->cannot('viewAny', Equipment::class)) {
-            abort(403);
-        }
-
-        try {
-            $this->validateSearchFilters();
-        } catch (ValidationException $exception) {
-            $this->setErrorBag($exception->validator->errors());
-
-            return new LengthAwarePaginator(
-                collect(),
-                0,
-                $perPage,
-                $page,
-                ['path' => LengthAwarePaginator::resolveCurrentPath()],
-            );
-        }
-
         $equipments = [];
         $total = 0;
 
         try {
-            $response = EHealth::equipment()->getMany(array_filter([
-                'name' => trim($this->searchByName),
-                'inventory_number' => $this->inventoryNumberFilter,
-                'division_id' => $this->divisionFilter,
-                'device_definition_id' => $this->deviceDefinitionFilter,
-                'type' => $this->typeFilter,
-                'model_number' => $this->modelNumberFilter,
-                'manufacturer' => $this->manufacturerFilter,
-                'recorder' => $this->recorderFilter,
-                'serial_number' => $this->serialNumberFilter,
-                'created_from' => $this->createdFromFilter,
-                'created_to' => $this->createdToFilter,
-                'status' => $this->statusFilter,
-                'availability_status' => $this->availabilityStatusFilter,
+            $response = EHealth::equipment()->getMany([
+                ...$this->appliedFilters,
                 'page' => $page,
                 'page_size' => $perPage,
-            ], static fn(mixed $value): bool => filled($value)));
+            ]);
 
             $equipments = array_map(
                 static fn(EquipmentDetails $details): EquipmentData
@@ -542,15 +583,9 @@ class EquipmentIndex extends Component
             Session::flash('error', __('equipments.errors.search_failed'));
         }
 
-        return new LengthAwarePaginator(
-            collect($equipments),
-            $total,
-            $perPage,
-            $page,
-            [
-                'path' => LengthAwarePaginator::resolveCurrentPath(),
-            ],
-        );
+        return new LengthAwarePaginator(collect($equipments), $total, $perPage, $page, [
+            'path' => LengthAwarePaginator::resolveCurrentPath(),
+        ]);
     }
 
     /**
@@ -561,7 +596,7 @@ class EquipmentIndex extends Component
     #[Computed]
     public function localEquipments(): Collection
     {
-        return Equipment::filterByLegalEntity(legalEntity()->id)
+        return legalEntity()->equipments()
             ->whereIn('uuid', $this->equipments->pluck('uuid'))
             ->get()
             ->keyBy('uuid');
@@ -578,9 +613,7 @@ class EquipmentIndex extends Component
         return legalEntity()->divisions()
             ->whereIn(
                 'uuid',
-                $this->equipments->pluck('divisionUuid')
-                    ->filter()
-                    ->unique(),
+                $this->equipments->pluck('divisionUuid')->filter()->unique(),
             )
             ->get()
             ->keyBy('uuid');
@@ -615,11 +648,13 @@ class EquipmentIndex extends Component
                 resolveParents: true,
             );
 
-            $equipment = Equipment::filterByLegalEntity(legalEntity()->id)
-                ->whereUuid($uuid)
-                ->firstOrFail();
+            $equipment = legalEntity()->equipments()->whereUuid($uuid)->firstOrFail();
         } catch (Throwable $exception) {
-            $this->handleDatabaseErrors($exception, "Failed to store equipment $uuid found in eHealth", __('equipments.errors.sync_failed'));
+            $this->handleDatabaseErrors(
+                $exception,
+                "Failed to store equipment $uuid found in eHealth",
+                __('equipments.errors.sync_failed'),
+            );
 
             return;
         }

@@ -35,6 +35,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\WithPagination;
 use Throwable;
 
@@ -46,11 +48,22 @@ class EpisodeIndex extends BasePatientComponent
 
     public string $syncStatus = '';
 
+    #[Url(as: 'period', except: '')]
     public string $filterPeriodDateRange = '';
 
+    #[Url(as: 'code', except: '')]
     public string $filterCode = '';
 
+    #[Url(as: 'status', except: '')]
     public string $filterStatus = '';
+
+    /**
+     * Validated filters of the active eHealth search, used for every page of its results.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     public bool $showAdditionalParams = false;
 
@@ -73,6 +86,11 @@ class EpisodeIndex extends BasePatientComponent
         $this->getDictionary();
 
         $this->syncStatus = legalEntity()->getEntityStatus(LegalEntity::ENTITY_EPISODE) ?? '';
+
+        if ($this->isEHealthSearch) {
+            $this->isEHealthSearch = false;
+            $this->applySearchFilters();
+        }
     }
 
     /**
@@ -90,7 +108,7 @@ class EpisodeIndex extends BasePatientComponent
     #[Computed]
     public function paginatedEpisodes(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchEpisodesFromEHealth()
             : $this->paginateLocalEpisodes();
     }
@@ -184,21 +202,42 @@ class EpisodeIndex extends BasePatientComponent
             Session::flash('success', __('episodes.messages.synced_successfully'));
         }
 
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 
     public function resetFilters(): void
     {
-        $this->reset(['filterPeriodDateRange', 'filterCode', 'filterStatus', 'isSearching']);
+        $this->reset(['filterPeriodDateRange', 'filterCode', 'filterStatus', 'isEHealthSearch', 'appliedFilters']);
         $this->resetPage();
     }
 
     public function search(): void
     {
-        $this->validate($this->filterValidationRules());
-        $this->isSearching = true;
+        $this->applySearchFilters();
         $this->resetPage();
+    }
+
+    /**
+     * Validate the search filters and keep them for every page of the eHealth search.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->validate($this->filterValidationRules());
+
+        // The picker keeps both bounds in one field, the API takes them as separate params
+        $period = array_map('trim', explode('—', $this->filterPeriodDateRange));
+
+        $this->appliedFilters = array_filter([
+            'code' => $this->filterCode ?: null,
+            'status' => $this->filterStatus ?: null,
+            'period_from' => convertToYmd($period[0] ?? ''),
+            'period_to' => convertToYmd($period[1] ?? ''),
+        ]);
+
+        $this->isEHealthSearch = true;
     }
 
     /**
@@ -218,7 +257,7 @@ class EpisodeIndex extends BasePatientComponent
             'filterPeriodDateRange' => [
                 'nullable',
                 'string',
-                'regex:/^\d{2}\.\d{2}\.\d{4}( — \d{2}\.\d{2}\.\d{4})?$/u',
+                'regex:/^(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4}( — (0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.\d{4})?$/u',
             ],
         ];
     }
@@ -273,14 +312,8 @@ class EpisodeIndex extends BasePatientComponent
         $perPage = config('pagination.per_page');
         $page = $this->getPage();
 
-        // The picker keeps both bounds in one field, the API takes them as separate params
-        $period = array_map('trim', explode('—', $this->filterPeriodDateRange));
-
         $params = array_filter([
-            'code' => $this->filterCode ?: null,
-            'status' => $this->filterStatus ?: null,
-            'period_from' => convertToYmd($period[0] ?? ''),
-            'period_to' => convertToYmd($period[1] ?? ''),
+            ...$this->appliedFilters,
             'managing_organization_id' => $this->hasPatientAccess ? null : legalEntity()->uuid,
             'page' => $page,
             'page_size' => $perPage,

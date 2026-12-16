@@ -122,7 +122,7 @@ class HealthcareServiceForm extends Form
                     ->where('legal_entity_id', legalEntity()->id)
                     ->where('is_active', true)
                     ->where(function (QueryBuilder $query) {
-                        $query->where('expiry_date', '>=', now())->orWhereNull('expiry_date');
+                        $query->where('expiry_date', '>=', now()->toDateString())->orWhereNull('expiry_date');
                     })->when($isLicenseRequiredForType, fn(Exists $rule) => $rule->where('type', $licenseType)),
             ],
         ], $this->rulesForUpdating());
@@ -139,7 +139,7 @@ class HealthcareServiceForm extends Form
             'comment' => ['nullable', 'string'],
             'availableTime' => ['array', 'nullable'],
             'availableTime.*.daysOfWeek' => ['required', 'array', 'min:1', 'max:7'],
-            'availableTime.*.allDay' => ['required', 'boolean'],
+            'availableTime.*.allDay' => ['nullable', 'boolean'],
             'availableTime.*.availableStartTime' => [
                 'nullable',
                 'required_unless:availableTime.*.allDay,true',
@@ -204,7 +204,11 @@ class HealthcareServiceForm extends Form
             'typeCode.prohibited' => __('healthcare-services.validation.type_coding.prohibited_unless'),
             'licenseId.required' => __('healthcare-services.validation.license_id.required_if'),
             'licenseId.prohibited' => __('healthcare-services.validation.license_id.prohibited_if'),
+            'availableTime.*.availableStartTime.required_unless' => __('healthcare-services.validation.available_time.time_required'),
+            'availableTime.*.availableEndTime.required_unless' => __('healthcare-services.validation.available_time.time_required'),
             'availableTime.*.availableEndTime.after' => __('healthcare-services.validation.available_time.end_after_start'),
+            'availableTime.*.availableStartTime.date_format' => __('healthcare-services.validation.time_format'),
+            'availableTime.*.availableEndTime.date_format' => __('healthcare-services.validation.time_format'),
             'notAvailable.*.during.endDate.after_or_equal' => __('healthcare-services.validation.not_available.end_date_after_start_date'),
         ];
     }

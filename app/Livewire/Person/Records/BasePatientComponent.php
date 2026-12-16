@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 
 abstract class BasePatientComponent extends Component
@@ -50,11 +51,13 @@ abstract class BasePatientComponent extends Component
     public string $patientFullName;
 
     /**
-     * Whether the list is showing eHealth API search results instead of local observations.
+     * Whether the list is showing eHealth API search results instead of the local records.
      *
      * @var bool
      */
-    public bool $isSearching = false;
+    #[Locked]
+    #[Url(as: 'search', except: false)]
+    public bool $isEHealthSearch = false;
 
     /**
      * Patient declaration number.

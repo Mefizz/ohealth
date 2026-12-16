@@ -1,5 +1,5 @@
 @use(App\Enums\Party\DracsDeathVerificationReason)
-@use(App\Models\Relations\Party)
+@use(App\Enums\Party\VerificationStatus)
 
 <div x-data="{ showUpdateModal: false }" x-effect="showUpdateModal = $wire.showUpdateModal">
     {{-- Breadcrumb Navigation --}}
@@ -9,6 +9,16 @@
 
     {{-- Main Content Section --}}
     <x-section class="form shift-content mt-6">
+        @if (!empty($verificationDetails['verification_status']))
+            <div class="mb-4 flex items-center gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300">
+                <span>{{ __('party_verification.status') }}:</span>
+                <x-verification-status-badge
+                    :status="$verificationDetails['verification_status']"
+                    :label="$dictionaries[VerificationStatus::DICTIONARY][$verificationDetails['verification_status']] ?? null"
+                />
+            </div>
+        @endif
+
         {{-- 1. Verification Details Table --}}
         <x-tables.index
             :columns="[
@@ -20,7 +30,7 @@
             class="overflow-x-auto"
             table-class="min-w-full! table-auto!"
         >
-            {{-- String filtering occurs at the PHP level (drfo/dracs_death), so here we simply output --}}
+            {{-- Verification directions are limited by the response validation in Party::validateDetails() --}}
             @forelse ($verificationDetails['details'] ?? [] as $key => $details)
                 @php
                     $status = data_get($details, 'verification_status');
@@ -28,35 +38,22 @@
                     $comment = data_get($details, 'verification_comment'); // Або 'reason' з API
                     $result = data_get($details, 'result');
                 @endphp
-                <tr
-                    wire:key="details-{{ $key }}"
-                >
+                <tr wire:key="details-{{ $key }}">
                     {{-- Column 1: Type --}}
-                    <td class="index-table-td-primary">
-                        {{ __('party_verification.types.' . $key) }}
-                    </td>
+                    <td class="index-table-td-primary">{{ __('party_verification.types.' . $key) }}</td>
 
                     {{-- Column 2: Status --}}
-                    <td>
-                        @if ($status === 'VERIFIED')
-                            <span class="badge-green">{{ __('party_verification.statuses.VERIFIED') }}</span>
-                        @elseif ($status === 'NOT_VERIFIED')
-                            <span class="badge-red">{{ __('party_verification.statuses.NOT_VERIFIED') }}</span>
-                        @elseif ($status === 'VERIFICATION_NEEDED')
-                            <span class="badge-yellow">{{ __('party_verification.statuses.VERIFICATION_NEEDED') }}</span>
-                        @elseif ($status === 'VERIFICATION_NOT_NEEDED')
-                            <span class="badge-gray">{{ __('party_verification.statuses.VERIFICATION_NOT_NEEDED') }}</span>
-                        @elseif ($status)
-                            <span class="badge-red">{{ $status }}</span>
-                        @else
-                            <span>-</span>
-                        @endif
+                    <td class="*:inline-block">
+                        <x-verification-status-badge
+                            :status="$status"
+                            :label="$dictionaries[VerificationStatus::DICTIONARY][$status] ?? null"
+                        />
                     </td>
 
                     {{-- Column 3: Reason --}}
                     <td class="text-gray-500 dark:text-gray-400">
                         <div>
-                            {{ $reason ? (__('party_verification.reasons.' . $reason) ?? $reason) : '-' }}
+                            {{ $reason ? ($dictionaries[VerificationStatus::REASONS_DICTIONARY][$reason] ?? __('party_verification.reasons.' . $reason)) : '-' }}
                         </div>
                         @if ($result)
                             <div class="text-xs text-gray-400">({{ __('forms.code') }}: {{ $result }})</div>
@@ -67,7 +64,7 @@
                     <td class="text-gray-500 dark:text-gray-400">
                         @if (!empty($comment))
                             <span class="font-semibold text-gray-700 dark:text-gray-300">{{ $comment }}</span>
-                        @elseif ($status !== 'VERIFIED')
+                        @elseif ($status === VerificationStatus::NOT_VERIFIED->value)
                             {{ __('party_verification.recommendations.' . $key, ['result' => $result]) }}
                         @else
                             <span>-</span>
@@ -86,7 +83,7 @@
         {{-- 2. Warning Block (3.23 п.3.2.2: drfo / dracs_death / dms_passport) --}}
         @php
             $warningStreams = collect(['drfo', 'dracs_death', 'dms_passport'])
-                ->filter(fn (string $stream) => data_get($verificationDetails, "details.{$stream}.verification_status") === 'NOT_VERIFIED')
+                ->filter(fn(string $stream) => data_get($verificationDetails, "details.{$stream}.verification_status") === VerificationStatus::NOT_VERIFIED->value)
                 ->values();
         @endphp
         @if ($warningStreams->isNotEmpty())
@@ -107,19 +104,6 @@
         {{-- 3. Action Buttons --}}
         <div class="mt-8 flex items-center justify-start gap-4">
             <a href="{{ $backUrl }}" class="button-minor"> {{ __('forms.back') }} </a>
-
-            @can('syncVerification', Party::class)
-                <button
-                    type="button"
-                    wire:click="{{ !$isSyncing ? 'syncOne' : '' }}"
-                    wire:loading.attr="disabled"
-                    @disabled($isSyncing)
-                    class="{{ $isSyncing ? 'button-sync-disabled' : 'button-sync' }} flex items-center gap-2 whitespace-nowrap"
-                >
-                    @icon('refresh', 'w-4 h-4')
-                    {{ __('forms.synchronise_with_eHealth') }}
-                </button>
-            @endcan
 
             <button type="button" wire:click="checkAndOpenModal" class="button-primary-outline">
                 {{ __('forms.update_data') }}

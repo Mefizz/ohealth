@@ -4,7 +4,6 @@
 @import "./responsive.css";
 
 @config "../../tailwind.config.js"; /* imports old configuration from transition form v3 to v4 */
-@source "../../node_modules/flowbite-datepicker/js";
 
 /* Keep the app font, border radius and teal that the Flowbite theme overrides */
 @theme {
@@ -68,8 +67,12 @@ input[required] ~ label:after {
     @apply text-blue-600;
 }
 
-.breadcrumb-form {
-    @apply md:max-w-6xl
+.steps,
+.form-width,
+.breadcrumb-form,
+.form,
+.fieldset {
+    @apply min-w-0 max-w-7xl;
 }
 
 .section-form {
@@ -77,11 +80,11 @@ input[required] ~ label:after {
 }
 
 .form {
-    @apply py-6 px-4 md:max-w-6xl lg:py-10
+    @apply py-6 px-4 lg:py-10
 }
 
 .fieldset {
-    @apply p-4 sm:p-8 sm:pb-10 mb-16 border border-gray-200 rounded-lg shadow dark:bg-gray-800 dark:border-gray-700 max-w-280;
+    @apply p-4 sm:p-8 sm:pb-10 mb-16 border border-gray-200 rounded-lg shadow dark:bg-gray-800 dark:border-gray-700;
 }
 
 .fieldset-card {
@@ -345,15 +348,11 @@ input:-webkit-autofill ~ .label {
 }
 
 .button-sync {
-    @apply cursor-pointer inline-flex items-center justify-center font-medium rounded-lg text-sm px-5 py-2.5 text-white bg-green-700 hover:bg-green-800 focus:ring-4 focus:ring-green-300 dark:bg-green-600 dark:hover:bg-green-700 dark:focus:ring-green-800;
+    @apply cursor-pointer inline-flex items-center justify-center font-medium rounded-lg text-sm px-5 py-2.5 text-white bg-green-700 hover:bg-green-800 focus:ring-4 focus:ring-green-300 dark:bg-green-600 dark:hover:bg-green-700 dark:focus:ring-green-800 disabled:opacity-30 disabled:cursor-default;
 }
 
 .button-success {
     @apply cursor-pointer inline-flex items-center justify-center font-medium rounded-lg text-sm px-5 py-2.5 me-2 text-white bg-green-700 hover:bg-green-800 focus:outline-none focus:ring-4 focus:ring-green-300 dark:bg-green-600 dark:hover:bg-green-700 dark:focus:ring-green-900;
-}
-
-.button-sync-disabled {
-    @apply inline-flex items-center justify-center font-medium rounded-lg text-sm px-5 py-2.5 text-white bg-green-700 hover:bg-green-800 focus:ring-4 focus:ring-green-300 dark:bg-green-600 dark:hover:bg-green-700 dark:focus:ring-green-800 opacity-30 cursor-default;
 }
 
 .button-danger {

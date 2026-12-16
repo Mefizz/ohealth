@@ -13,7 +13,6 @@ use App\Jobs\DeclarationDetailsSync;
 use App\Jobs\DeclarationRequestDetailsSync;
 use App\Jobs\EmployeeDetailsUpsert;
 use App\Jobs\EmployeeRequestDetailsUpsert;
-use App\Jobs\PartyVerificationDetailsUpsert;
 use App\Jobs\PersonAuthMethodSync;
 use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Models\Connection as ConnectionModel;
@@ -27,11 +26,11 @@ use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Models\Relations\AuthenticationMethod;
 use App\Models\Relations\ConfidantPerson;
-use App\Models\Relations\Party;
 use App\Models\User;
 use Closure;
 use Exception;
 use Illuminate\Bus\BatchRepository;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -301,38 +300,8 @@ trait BatchLegalEntityQueries
     }
 
     /**
-     * Creates a chain of PartyVerificationDetailsUpsert jobs for the given parties.
-     *
-     * Jobs are created in reverse order so execution follows the original collection order.
-     *
-     * @param  LegalEntity  $legalEntity
-     * @param  Collection<int, Party>  $parties
-     * @param  EHealthJob|null  $nextEntity  Job after the chain completes (or null)
-     * @return EHealthJob|null First job in the chain, or $nextEntity when parties is empty
-     */
-    protected function getPartyVerificationDetailsStartJob(
-        LegalEntity $legalEntity,
-        Collection $parties,
-        ?EHealthJob $nextEntity = null
-    ): ?EHealthJob {
-        $job = null;
-        $previousJob = $nextEntity;
-
-        foreach ($parties->reverse() as $party) {
-            $job = new PartyVerificationDetailsUpsert(
-                party: $party,
-                legalEntity: $legalEntity,
-                nextEntity: $previousJob
-            );
-
-            $previousJob = $job;
-        }
-
-        return $job ?? $previousJob;
-    }
-
-    /**
-     * Creates a chain of EmployeeDetailsUpsert jobs for all employees with PARTIAL sync status.
+     * Creates a chain of EmployeeDetailsUpsert jobs for all employees with PARTIAL or no sync status.
+     * A position created from an applied employee request has no sync status until Get Employee details is stored.
      *
      * Jobs are created in reverse order, each next job receives the previous one as nextEntity.
      * Returns the first job in the chain (or null if there are no employees).
@@ -351,7 +320,7 @@ trait BatchLegalEntityQueries
 
         $models = Employee::with('party')
             ->filterByLegalEntityId($legalEntity->id)
-            ->filterBySyncStatus(JobStatus::PARTIAL)
+            ->where(static fn (Builder $query) => $query->filterBySyncStatus(JobStatus::PARTIAL)->orWhereNull('sync_status'))
             ->get();
 
         foreach ($models->reverse() as $index => $model) {

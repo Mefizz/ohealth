@@ -37,11 +37,10 @@ use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
-use Livewire\Component;
 use Livewire\WithPagination;
 use Throwable;
 
-class EmployeeRoleIndex extends Component
+class EmployeeRoleIndex extends EmployeeRoleComponent
 {
     use BatchLegalEntityQueries;
     use FormTrait;
@@ -54,31 +53,32 @@ class EmployeeRoleIndex extends Component
      *
      * @var bool
      */
-    #[Url(as: 'search')]
+    #[Locked]
+    #[Url(as: 'search', except: false)]
     public bool $isEHealthSearch = false;
 
     /**
      * Selected employee, sent as employee_id.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'employee')]
-    public ?string $filterEmployeeId = null;
+    #[Url(as: 'employee', except: '')]
+    public string $filterEmployeeId = '';
 
     /**
      * Selected healthcare service, sent as healthcare_service_id.
      *
-     * @var string|null
+     * @var string
      */
-    #[Url(as: 'healthcare_service')]
-    public ?string $filterHealthcareServiceId = null;
+    #[Url(as: 'healthcare_service', except: '')]
+    public string $filterHealthcareServiceId = '';
 
     /**
      * Selected status, active roles by default.
      *
      * @var string|null
      */
-    #[Url(as: 'status')]
+    #[Url(as: 'status', except: Status::ACTIVE->value)]
     public ?string $filterStatus = Status::ACTIVE->value;
 
     /**
@@ -141,17 +141,12 @@ class EmployeeRoleIndex extends Component
     }
 
     /**
-     * Load the dictionaries with deactivated values too: the list only names the values of the stored records and
-     * offers none of them for selection.
+     * Read the synchronization status and repeat the eHealth search the URL asks for.
      *
      * @return void
      */
     public function mount(): void
     {
-        $this->dictionaries = dictionary()->basics()
-            ->getMultipleFormatted($this->dictionaryNames, onlyActive: false)
-            ->toArray();
-
         $this->syncStatus = $this->getSyncStatus();
 
         if ($this->isEHealthSearch) {
@@ -180,7 +175,7 @@ class EmployeeRoleIndex extends Component
             ->map(function (Employee $employee): array {
                 $officioSpeciality = $employee->specialities->firstWhere('specialityOfficio', true)?->speciality;
                 $specialitySuffix = $officioSpeciality
-                    ? ' - ' . ($this->dictionaries['SPECIALITY_TYPE'][$officioSpeciality] ?? $officioSpeciality)
+                    ? ' - ' . ($this->dictionaryLabels['SPECIALITY_TYPE'][$officioSpeciality] ?? $officioSpeciality)
                     : '';
 
                 return [
@@ -188,30 +183,6 @@ class EmployeeRoleIndex extends Component
                     'label' => $employee->fullName . $specialitySuffix,
                 ];
             })
-            ->toArray();
-    }
-
-    /**
-     * Healthcare services of the current legal entity an employee role can belong to (filter options).
-     * Not limited to the stored roles, so a search in eHealth works before the roles are synchronized.
-     * The label names the providing condition too, since one division can have services of the same speciality with
-     * different conditions.
-     *
-     * @return array
-     */
-    #[Computed]
-    public function healthcareServices(): array
-    {
-        return Repository::healthcareService()
-            ->forEmployeeRoles(legalEntity())
-            ->map(fn(HealthcareService $healthcareService): array => [
-                'uuid' => $healthcareService->uuid,
-                'label' => $this->dictionaries['SPECIALITY_TYPE'][$healthcareService->specialityType]
-                    . ' - ' . $healthcareService->division->name
-                    . ($healthcareService->providingCondition
-                        ? ' - ' . $this->dictionaries['PROVIDING_CONDITION'][$healthcareService->providingCondition]
-                        : ''),
-            ])
             ->toArray();
     }
 

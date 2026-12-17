@@ -11,11 +11,11 @@ use App\Jobs\EmployeeRequestsSyncAll;
 use App\Jobs\EmployeeSync;
 use App\Jobs\PartyVerificationSync;
 use App\Listeners\FirstLoginOwnerSynchronization;
+use App\Listeners\PartyVerificationSyncStatusOnLogin;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
 use App\Models\User;
-use App\Services\Party\PartyVerificationBulkAccess;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -147,7 +147,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
         // An ADMIN token can omit party_verification:read even when its role supports the scope.
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('ADMIN');
 
-        Cache::forget(PartyVerificationBulkAccess::cacheKey($legalEntity->id));
+        Cache::forget(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id);
 
         $event = new EHealthUserLogin(
             user: $user,
@@ -170,7 +170,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
         // Scope presence alone decides; fixture role is incidental.
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('OWNER');
 
-        Cache::forget(PartyVerificationBulkAccess::cacheKey($legalEntity->id));
+        Cache::forget(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id);
 
         $event = new EHealthUserLogin(
             user: $user,
@@ -189,7 +189,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
                 && ($batch->options['sync_entity'] ?? null) === LegalEntity::ENTITY_PARTY_VERIFICATION;
         });
 
-        $this->assertTrue(PartyVerificationBulkAccess::wasSyncedRecently($legalEntity));
+        $this->assertTrue(Cache::has(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id));
     }
 
     #[Test]
@@ -199,7 +199,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
 
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('HR');
 
-        Cache::forget(PartyVerificationBulkAccess::cacheKey($legalEntity->id));
+        Cache::forget(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id);
 
         $event = new EHealthUserLogin(
             user: $user,
@@ -218,7 +218,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
                 && ($batch->options['sync_entity'] ?? null) === LegalEntity::ENTITY_PARTY_VERIFICATION;
         });
 
-        $this->assertTrue(Cache::has(PartyVerificationBulkAccess::cacheKey($legalEntity->id)));
+        $this->assertTrue(Cache::has(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id));
     }
 
     #[Test]
@@ -228,7 +228,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
 
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('HR');
 
-        PartyVerificationBulkAccess::markSynced($legalEntity);
+        Cache::put(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id, true, now()->addDay());
 
         $event = new EHealthUserLogin(
             user: $user,
@@ -250,7 +250,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
 
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('HR');
 
-        Cache::forget(PartyVerificationBulkAccess::cacheKey($legalEntity->id));
+        Cache::forget(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id);
         $legalEntity->setEntityStatus(JobStatus::PROCESSING, LegalEntity::ENTITY_PARTY_VERIFICATION);
 
         $event = new EHealthUserLogin(
@@ -273,7 +273,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
 
         ['legalEntity' => $legalEntity, 'user' => $user] = $this->createFixture('OWNER', syncStatus: null);
 
-        Cache::forget(PartyVerificationBulkAccess::cacheKey($legalEntity->id));
+        Cache::forget(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id);
 
         $event = new EHealthUserLogin(
             user: $user,
@@ -318,7 +318,7 @@ class PartyVerificationSyncStatusOnLoginTest extends TestCase
             return $partyVerification instanceof PartyVerificationSync;
         });
 
-        $this->assertTrue(PartyVerificationBulkAccess::wasSyncedRecently($legalEntity));
+        $this->assertTrue(Cache::has(PartyVerificationSyncStatusOnLogin::LAST_SYNC_CACHE_KEY . $legalEntity->id));
     }
 
     #[Test]

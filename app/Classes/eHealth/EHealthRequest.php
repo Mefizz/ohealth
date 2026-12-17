@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth;
 
+use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\Errors\BaseErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Traits\EHealthApiFormatter;
@@ -15,6 +17,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HigherOrderTapProxy;
 use Illuminate\Support\Str;
@@ -35,6 +38,11 @@ abstract class EHealthRequest extends PendingRequest
     protected ?Closure $validator = null;
 
     protected ?Closure $mapper = null;
+
+    /**
+     * MIS access token set by asMis(), null when the request uses the user token.
+     */
+    protected ?string $misToken = null;
 
     public function __construct(?Factory $factory = null, $middleware = [])
     {
@@ -65,13 +73,15 @@ abstract class EHealthRequest extends PendingRequest
      * - Returns the response if it is not an EHealthResponse instance.
      * - Returns the response if it is successful.
      * - Throws EHealthValidationException if the response status is 422 (validation error).
+     * - Renews a rejected MIS token and repeats the request once.
+     * - Throws EHealthMisTokenException if the MIS token is still rejected.
      * - Throws EHealthResponseException for all other unsuccessful responses.
      *
      * @param  string  $method  The HTTP method (e.g., 'GET', 'POST', etc.).
      * @param  string  $url  The endpoint URL.
      * @param  array  $options  Additional request options (query, body, headers, etc.).
      * @return EHealthResponse|Response
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException|EHealthMisTokenException
      */
     public function send(string $method, string $url, array $options = []): EHealthResponse|Response
     {
@@ -81,6 +91,13 @@ abstract class EHealthRequest extends PendingRequest
 
         try {
             $response = parent::send($method, $url, $options);
+
+            if ($this->isMisTokenRejected($response)) {
+                $this->misToken = EHealth::auth()->renewMisToken($this->misToken);
+                $this->withToken($this->misToken);
+
+                $response = parent::send($method, $url, $options);
+            }
         } catch (ConnectionException $exception) {
             throw new EHealthConnectionException($exception->getMessage(), $exception->getCode(), $exception);
         }
@@ -91,6 +108,13 @@ abstract class EHealthRequest extends PendingRequest
 
         if ($response->successful() || $response->redirect()) {
             return $response;
+        }
+
+        if ($this->isMisTokenRejected($response)) {
+            throw new EHealthMisTokenException(
+                EHealthMisTokenException::TOKEN_REJECTED,
+                new EHealthResponseException($response, $this->errorTranslator())
+            );
         }
 
         if ($response->status() === 422) {
@@ -112,6 +136,17 @@ abstract class EHealthRequest extends PendingRequest
     }
 
     /**
+     * Determine whether eHealth answered a request sent with the MIS token with 401.
+     *
+     * @param  mixed  $response
+     * @return bool
+     */
+    protected function isMisTokenRejected(mixed $response): bool
+    {
+        return $this->misToken !== null && $response instanceof EHealthResponse && $response->status() === 401;
+    }
+
+    /**
      * Remove sensitive and too-large values from HTTP client logs.
      */
     protected function sanitizeOptionsForLog(array $options): array
@@ -128,6 +163,12 @@ abstract class EHealthRequest extends PendingRequest
             // Composition sign/cancel carry the PKCS#7 blob in `data`.
             if (isset($json['data']) && is_string($json['data']) && strlen($json['data']) > 512) {
                 $json['data'] = '[base64_signed_content_redacted length=' . strlen($json['data']) . ']';
+            }
+
+            foreach (['token.password', 'token.client_secret', 'token.code', 'token.refresh_token'] as $credentialKey) {
+                if (Arr::has($json, $credentialKey)) {
+                    Arr::set($json, $credentialKey, '[redacted]');
+                }
             }
 
             $options['json'] = $json;
@@ -201,24 +242,28 @@ abstract class EHealthRequest extends PendingRequest
         });
     }
 
+    /**
+     * Send the request on behalf of the MIS client: with the MIS access token and the MIS API key.
+     *
+     * The browser User-Agent is required by the eHealth WAF (Cloudflare).
+     *
+     * @return self
+     * @throws EHealthMisTokenException When the MIS API key or a valid MIS token is unavailable.
+     * @throws EHealthConnectionException When eHealth is unreachable while an expired MIS token is renewed.
+     */
     public function asMis(): self
     {
-        $misToken = config('ehealth.api.mis_token');
         $misApiKey = config('ehealth.api.mis_api_key');
 
         if (empty($misApiKey)) {
-            throw new \RuntimeException('CRITICAL: MIS API Key is missing!');
+            throw new EHealthMisTokenException(EHealthMisTokenException::API_KEY_MISSING);
         }
 
-        if (empty($misToken)) {
-            throw new \RuntimeException('CRITICAL: MIS Token is missing! Check if it is expired.');
-        }
+        $this->misToken = EHealth::auth()->misAccessToken();
 
-        // 1. We forcibly replace the Bearer Token with the MIS token
-        $this->withToken($misToken);
+        $this->withToken($this->misToken);
 
-        // 2. Update the API-key and add a User-Agent to bypass WAF (Cloudflare)
-        $this->withHeaders([
+        $this->replaceHeaders([
             'API-key' => $misApiKey,
             'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept' => 'application/json',

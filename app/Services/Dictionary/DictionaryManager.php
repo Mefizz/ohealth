@@ -6,6 +6,7 @@ namespace App\Services\Dictionary;
 
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\UpdateDictionaryCache;
@@ -204,6 +205,10 @@ class DictionaryManager
                 return collect($freshData);
             } catch (EHealthConnectionException $exception) {
                 $exception->handle("Dictionary '$key' connection failed");
+
+                return collect(Cache::get($cacheKey, []));
+            } catch (EHealthMisTokenException $exception) {
+                $exception->handle("Dictionary '$key' MIS token is unavailable");
 
                 return collect(Cache::get($cacheKey, []));
             } catch (EHealthResponseException|EHealthValidationException $e) {

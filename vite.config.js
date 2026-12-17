@@ -14,6 +14,7 @@ export default defineConfig({
                 'resources/js/app.js',
                 'resources/js/responsive.js',
                 'resources/js/base.js',
+                'resources/js/echo.js',
                 'resources/js/home.js',
             ],
             refresh: [

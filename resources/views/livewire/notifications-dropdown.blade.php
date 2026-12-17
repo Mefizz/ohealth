@@ -1,5 +1,6 @@
 <div
     data-total-unread-count="{{ $this->totalUnreadCount }}"
+    data-livewire-background-actions="event:{{ $this->notificationEvent }}"
     x-data="{
         open: false,
 

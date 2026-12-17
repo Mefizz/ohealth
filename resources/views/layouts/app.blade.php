@@ -61,6 +61,10 @@
 
         @vite(['resources/js/app.js', 'resources/js/responsive.js'])
 
+        @if (config('broadcasting.default') === 'reverb')
+            @vite('resources/js/echo.js')
+        @endif
+
         @yield('scripts')
     </div>
 

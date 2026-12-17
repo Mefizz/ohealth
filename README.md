@@ -157,6 +157,35 @@ redirect_stderr=true
 stdout_logfile=/Users/myuser/mis/storage/logs/worker.log
 stopwaitsecs=3600
 ```
+## Real-time notifications
+[Laravel Reverb](https://laravel.com/docs/13.x/reverb) pushes new notifications to the bell in the header without a page reload. It is optional: with any other `BROADCAST_DRIVER` the list is updated on the next page load.
+
+1. Set `BROADCAST_DRIVER=reverb` in `.env` and fill the `REVERB_*` variables from `.env.example`. `REVERB_APP_ID`, `REVERB_APP_KEY` and `REVERB_APP_SECRET` are arbitrary values generated for the installation.
+2. Run `npm run build`: the `VITE_REVERB_*` values are compiled into the frontend.
+3. Start the WebSocket server next to the queue worker, which delivers the broadcasts:
+```
+php artisan reverb:start
+```
+After code or configuration changes restart both with `php artisan reverb:restart` and `php artisan queue:restart`.
+
+In production keep `reverb:start` running with Supervisor (one process) and proxy WebSocket connections to it from the web server over HTTPS:
+```
+location /app {
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "Upgrade";
+    proxy_read_timeout 120s;
+    proxy_pass http://127.0.0.1:8081;
+}
+
+location /apps {
+    proxy_set_header Host $http_host;
+    proxy_pass http://127.0.0.1:8081;
+}
+```
+With such a proxy use the public host name in `REVERB_HOST` and `REVERB_ALLOWED_ORIGINS`, `REVERB_PORT=443`, `REVERB_SCHEME=https` and `REVERB_SERVER_HOST=127.0.0.1`.
+
 ## Login Methods
 After the initial setup and legal entity registration, you can access the application using one of the following methods:
 

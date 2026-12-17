@@ -21,6 +21,28 @@ class NotificationsDropdown extends Component
     }
 
     /**
+     * Subscribe to the user's private channel when Reverb is the broadcast driver.
+     *
+     * @return array<string, string>
+     */
+    protected function getListeners(): array
+    {
+        return config('broadcasting.default') === 'reverb'
+            ? [$this->notificationEvent => 'refreshNotifications']
+            : [];
+    }
+
+    /**
+     * Reload the latest unread notifications.
+     *
+     * @return void
+     */
+    public function refreshNotifications(): void
+    {
+        $this->notifications = Auth::user()->unreadNotifications()->take(4)->get();
+    }
+
+    /**
      * Mark notification as read.
      *
      * @param  string  $id
@@ -50,6 +72,17 @@ class NotificationsDropdown extends Component
     public function totalUnreadCount(): int
     {
         return Auth::user()->unreadNotifications()->count();
+    }
+
+    /**
+     * Livewire event name of broadcast notifications on the user's private channel.
+     *
+     * @return string
+     */
+    #[Computed]
+    public function notificationEvent(): string
+    {
+        return 'echo-notification:App.Models.User.' . Auth::id();
     }
 
     public function getNotificationIconType(DatabaseNotification $notification): string

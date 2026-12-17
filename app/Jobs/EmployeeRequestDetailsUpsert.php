@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Jobs;
 
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use RuntimeException;
@@ -95,7 +96,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
                 $employeeUuid = EHealth::employeeRequest()
                     ->getEmployeeIdWithMisToken($this->employeeRequest->uuid)
                     ->validate()['employee_id'] ?? null;
-            } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $e) {
+            } catch (EHealthConnectionException|EHealthMisTokenException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $e) {
                 Log::warning('[EmployeeRequestDetailsUpsert] Employee id lookup failed', [
                     'employee_request_id' => $this->employeeRequest->id,
                     'error' => $e->getMessage(),

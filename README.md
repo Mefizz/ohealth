@@ -56,6 +56,9 @@ EHEALTH_REDIRECT_URI=
 EHEALTH_OAUTH_REDIRECT_URI=
 EHEALTH_X_CUSTOM_PSK=
 EHEALTH_API_KEY=
+EHEALTH_MIS_ID=
+EHEALTH_MIS_API_KEY=
+EHEALTH_MIS_REDIRECT_URI=
 ```
 `EHEALTH_API_URL` - URL to the eHealth API environment, `https://api-preprod.ehealth.gov.ua` is URL to the preproduction instance.
 
@@ -66,6 +69,23 @@ EHEALTH_API_KEY=
 `EHEALTH_OAUTH_REDIRECT_URI` - URL to the application endpoint, which handles user authentication. It receives authentication code from eHealth, which later is exchanged to the token. Contact eHealth to provide the redirect URL of the application.
 
 `EHEALTH_X_CUSTOM_PSK` and `EHEALTH_API_KEY` - are provided by the eHealth and are used in the authentication process. For more details see eHealth [API documentation](https://uaehealthapi.docs.apiary.io/#reference/public.-medical-service-provider-integration-layer/oauth/login).
+
+`EHEALTH_MIS_ID` and `EHEALTH_MIS_API_KEY` - ID and secret key of the MIS client, provided by the eHealth. The secret key is sent both as the `API-key` header and as the OAuth `client_secret`.
+
+`EHEALTH_MIS_REDIRECT_URI` - redirect URL registered in eHealth for the MIS client. It must match the registered value exactly.
+
+##### MIS token
+Medical programs and the employee ID of an approved employee request are read with the token of the MIS client, not of the signed-in user. Authorize the MIS client once per environment:
+```
+php artisan ehealth:mis-token --email=<MIS user email>
+```
+Open the printed link, sign in as the user with the `MIS USER` role, then paste the URL you were redirected to. The `code` in it expires and works only once. If the redirect URL is served by an application that redirects further, take the URL with `code` from the Network tab of the browser.
+
+The tokens are stored encrypted with `APP_KEY` in the `mis_tokens` table. The access token is renewed on use in the last 10% of its lifetime, or when eHealth rejects it. Failed renewals are written to the `e_health_errors` log channel. Repeat the command when the refresh token has expired or access was revoked.
+
+`php artisan ehealth:mis-token --status` shows the dates and scopes, `--refresh` renews the access token immediately.
+
+`EHEALTH_MIS_TOKEN` is used only while no token is stored and is never renewed.
 #### Other
 ```
 CIPHER_API_URL=

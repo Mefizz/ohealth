@@ -128,6 +128,11 @@ final class Repository
         return app(CarePlanActivityRepository::class);
     }
 
+    public static function misToken(): MisTokenRepository
+    {
+        return app(MisTokenRepository::class);
+    }
+
     public static function observationConfig(): ObservationConfigRepository
     {
         return app(ObservationConfigRepository::class);

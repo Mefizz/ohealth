@@ -4,30 +4,44 @@ declare(strict_types=1);
 
 namespace App\Traits;
 
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
 use App\Repositories\Repository;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 trait SynchronizesCarePlans
 {
-    protected function synchronizeResources(array $summaries, ?int $personId, int $legalEntityId, ?string $patientUuid = null, ?string $token = null): void
+    /**
+     * Fetch the details and the activities of the given care plans and store them.
+     *
+     * @param  CarePlanGetMany|list<array{id: string}>  $carePlans
+     * @param  int|null  $personId
+     * @param  int  $legalEntityId
+     * @param  string|null  $patientUuid
+     * @param  string|null  $token
+     * @return void
+     * @throws Throwable
+     */
+    protected function synchronizeResources(CarePlanGetMany|array $carePlans, ?int $personId, int $legalEntityId, ?string $patientUuid = null, ?string $token = null): void
     {
-        $summaries = $summaries['data'] ?? $summaries;
         $repository = Repository::carePlan();
         $planApi = EHealth::carePlan();
-        foreach ($summaries as $summary) {
-            $summary = Arr::toCamelCase($summary);
+        foreach ($carePlans as $summary) {
             $patient = $repository->resolvePatientContext($personId, $patientUuid ?? data_get($summary, 'subject.identifier.value'));
             if ($token !== null) {
                 $planApi->withToken($token);
             }
-            $resource = $planApi->getDetails($patient['uuid'], $summary['id'])->validate();
-            if ($resource['id'] !== $summary['id']) {
+            /** @var CarePlanDetails $details */
+            $details = $planApi->getDetails($patient['uuid'], $summary['id'])->validate();
+            if ($details->get('id') !== $summary['id']) {
                 throw ValidationException::withMessages(['id' => 'Care Plan details do not match the requested resource.']);
             }
-            $activities = $this->fetchAllActivityResources($patient['uuid'], $resource['id'], token: $token);
-            $repository->storeAggregate($resource, $activities, $patient['id'], $legalEntityId);
+            $activities = $this->fetchAllActivityResources($patient['uuid'], $summary['id'], token: $token);
+            $repository->syncWithActivities($details, $activities, $patient['id'], $legalEntityId);
         }
     }
 
@@ -43,15 +57,22 @@ trait SynchronizesCarePlans
         $this->synchronizeResources($summaries, null, $legalEntityId);
     }
 
-    private function collectSummaries(callable $fetch): array
+    /**
+     * Collect the care plans of every page of a list.
+     *
+     * @param  callable(int): EHealthResponse  $fetch  Request of the given page
+     * @return CarePlanGetMany
+     * @throws ValidationException When eHealth repeats a care plan on another page
+     */
+    protected function collectSummaries(callable $fetch): CarePlanGetMany
     {
         $summaries = [];
         $seen = [];
         for ($page = 1; ; $page++) {
             $response = $fetch($page);
+            /** @var CarePlanGetMany $items */
             $items = $response->validate();
             foreach ($items as $item) {
-                $item = Arr::toCamelCase($item);
                 if (isset($seen[$item['id']])) {
                     throw ValidationException::withMessages(['paging' => 'Care Plan pagination repeated a resource.']);
                 }
@@ -59,12 +80,12 @@ trait SynchronizesCarePlans
                 $summaries[] = $item;
             }
             $lastPage = $response->getPaging()['total_pages'] ?? null;
-            if ($items === [] || ($lastPage !== null && $page >= (int) $lastPage)) {
+            if ($items->isEmpty() || ($lastPage !== null && $page >= (int) $lastPage)) {
                 break;
             }
         }
 
-        return $summaries;
+        return new CarePlanGetMany($summaries);
     }
 
     protected function fetchAllActivityResources(string $patientUuid, string $planUuid, array $query = [], ?string $token = null): array

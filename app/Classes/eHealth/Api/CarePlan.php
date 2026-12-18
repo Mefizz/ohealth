@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace App\Classes\eHealth\Api;
 
 use App\Classes\eHealth\Api\Patient\PatientApiBase;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\MedicalEventsErrorTranslator;
 use App\Contracts\ApiErrorTranslator;
-use App\Core\Arr;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -61,10 +62,12 @@ class CarePlan extends PatientApiBase
      * @param  array  $query
      * @return PromiseInterface|EHealthResponse
      * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/medical-events/tag/care-plan/GET/api/patients/%7Bpatient_id%7D/care_plans/%7Bid%7D
      */
-    public function getDetails(string $patientId, string $id, array $query = [], bool $preserveApiKeys = false): PromiseInterface|EHealthResponse
+    public function getDetails(string $patientId, string $id, array $query = []): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(fn (EHealthResponse $response): array => $this->validateDetails($response, $preserveApiKeys));
+        $this->setValidator($this->validateResponse(...));
 
         return $this->get("/api/patients/{$patientId}/care_plans/{$id}", $query);
     }
@@ -139,29 +142,31 @@ class CarePlan extends PatientApiBase
         return $this->get("/api/patients/$patientId/summary/care_plans", $mergedQuery);
     }
 
-    protected function validateDetails(EHealthResponse $response, bool $preserveApiKeys = false): array
+    /**
+     * Validate the whole care plan, which eHealth returns by id and for a request it processes at once.
+     *
+     * @param  EHealthResponse  $response
+     * @return CarePlanDetails
+     * @throws ValidationException
+     */
+    protected function validateResponse(EHealthResponse $response): CarePlanDetails
     {
-        $native = $response->getData();
-        if (array_is_list($native) && count($native) === 1) {
-            $native = $native[0];
-        }
-        $data = Arr::toCamelCase($native);
+        return new CarePlanDetails($this->validateCarePlan($response->getData(), $this->validationRules()));
+    }
 
-        $validator = Validator::make($data, [
-            'id' => 'required|uuid',
-            'status' => 'required|string',
-            'title' => 'required|string',
-        ]);
-
-        if ($validator->fails()) {
-            Log::channel('e_health_errors')->error(
-                'CarePlan details validation failed: ' . implode(', ', $validator->errors()->all())
-            );
-            throw new ValidationException($validator);
-        }
-
-        // Signed snapshots retain the API's keys; both forms pass the same validator.
-        return $preserveApiKeys ? $native : $data;
+    /**
+     * Validate the list of care plans, each holding only a part of the care plan fields.
+     *
+     * @param  EHealthResponse  $response
+     * @return CarePlanGetMany
+     * @throws ValidationException
+     */
+    protected function validateMany(EHealthResponse $response): CarePlanGetMany
+    {
+        return new CarePlanGetMany(array_map(
+            fn (array $carePlan): array => $this->validateCarePlan($carePlan, $this->listValidationRules()),
+            $response->getData()
+        ));
     }
 
     /**
@@ -169,41 +174,136 @@ class CarePlan extends PatientApiBase
      * the request at once and returns the care plan (201), or returns the job processing it (202).
      *
      * @param  EHealthResponse  $response
-     * @return array
+     * @return CarePlanDetails|array
      * @throws ValidationException
      */
-    protected function validateSubmission(EHealthResponse $response): array
+    protected function validateSubmission(EHealthResponse $response): CarePlanDetails|array
     {
         return $response->getStatusCode() === Response::HTTP_CREATED
-            ? $this->validateDetails($response)
+            ? $this->validateResponse($response)
             : $this->validateSubmittedJob($response);
     }
 
-    protected function validateMany(EHealthResponse $response): array
+    /**
+     * Validate a care plan against the given rules.
+     *
+     * @param  array  $carePlan
+     * @param  array  $rules
+     * @return array
+     * @throws ValidationException
+     */
+    protected function validateCarePlan(array $carePlan, array $rules): array
     {
-        $transformedData = [];
-        foreach ($response->getData() as $item) {
-            $transformedData[] = Arr::toCamelCase($item);
-        }
-
-        $validator = Validator::make($transformedData, [
-            '*' => 'array',
-            '*.id' => 'required|uuid',
-            '*.status' => 'required|string',
-            '*.title' => 'nullable|string',
-            '*.managingOrganization' => ['required', 'array'],
-            '*.managingOrganization.identifier.value' => ['required', 'uuid'],
-            '*.managingOrganization.displayValue' => ['required', 'string']
-        ]);
+        $validator = Validator::make($carePlan, $rules);
 
         if ($validator->fails()) {
             Log::channel('e_health_errors')->error(
-                'CarePlan validation failed: ' . implode(', ', $validator->errors()->all())
+                'Care plan validation failed: ' . implode(', ', $validator->errors()->all())
             );
-            throw new ValidationException($validator);
         }
 
-        return $transformedData;
+        return $validator->validate();
+    }
+
+    /**
+     * List of validation rules for the whole care plan.
+     *
+     * @return array
+     */
+    protected function validationRules(): array
+    {
+        return [
+            ...$this->listValidationRules(),
+            'title' => 'required|string',
+            'description' => 'nullable|string',
+            'note' => 'nullable|string',
+            'category' => 'required|array',
+            'category.coding' => 'required|array',
+            'category.coding.*.system' => 'required|string',
+            'category.coding.*.code' => 'required|string',
+            'category.text' => 'nullable|string',
+            'addresses' => 'present|array',
+            'addresses.*.coding' => 'nullable|array',
+            'addresses.*.coding.*.system' => 'required|string',
+            'addresses.*.coding.*.code' => 'required|string',
+            'addresses.*.text' => 'nullable|string',
+            'supporting_info' => 'nullable|array',
+            ...$this->referenceRules('supporting_info.*'),
+            'contributor' => 'nullable|array',
+            ...$this->referenceRules('contributor.*'),
+            'inform_with' => 'nullable|array',
+            'inform_with.auth_method_id' => 'nullable|string',
+            'status_history' => 'nullable|array',
+            'status_history.*.status' => 'required|string',
+            'status_history.*.status_reason' => 'nullable|array',
+            'status_history.*.status_reason.coding' => 'required_with:status_history.*.status_reason|array',
+            'status_history.*.status_reason.coding.*.system' => 'required|string',
+            'status_history.*.status_reason.coding.*.code' => 'required|string',
+            'status_history.*.status_reason.text' => 'nullable|string',
+            'status_history.*.inserted_at' => 'required|date',
+            'status_history.*.inserted_by' => 'required|string',
+            'inserted_at' => 'required|date',
+            'inserted_by' => 'required|string',
+            'updated_at' => 'required|date',
+            'updated_by' => 'required|string',
+        ];
+    }
+
+    /**
+     * List of validation rules for the fields a care plan has in a list.
+     * The title is not documented for a list, so it is accepted but not required.
+     *
+     * @return array
+     */
+    protected function listValidationRules(): array
+    {
+        return [
+            'id' => 'required|uuid',
+            'status' => 'required|string',
+            'title' => 'nullable|string',
+            'requisition' => 'required|string',
+            'intent' => 'required|string',
+            'period' => 'required|array',
+            'period.start' => 'required|date',
+            'period.end' => 'nullable|date',
+            'terms_of_service' => 'required|array',
+            'terms_of_service.coding' => 'required|array',
+            'terms_of_service.coding.*.system' => 'required|string',
+            'terms_of_service.coding.*.code' => 'required|string',
+            'terms_of_service.text' => 'nullable|string',
+            'author' => 'required|array',
+            ...$this->referenceRules('author'),
+            'subject' => 'required|array',
+            ...$this->referenceRules('subject'),
+            'encounter' => 'required|array',
+            ...$this->referenceRules('encounter'),
+            'managing_organization' => 'required|array',
+            ...$this->referenceRules('managing_organization'),
+            'based_on' => 'nullable|array',
+            ...$this->referenceRules('based_on'),
+            'part_of' => 'nullable|array',
+            ...$this->referenceRules('part_of'),
+        ];
+    }
+
+    /**
+     * List of validation rules for the reference the given field holds.
+     *
+     * @param  string  $field
+     * @return array
+     */
+    protected function referenceRules(string $field): array
+    {
+        return [
+            "$field.identifier" => "required_with:$field|array",
+            "$field.identifier.value" => "required_with:$field|uuid",
+            "$field.identifier.type" => "required_with:$field|array",
+            "$field.identifier.type.coding" => "required_with:$field|array",
+            "$field.identifier.type.coding.*.system" => 'required|string',
+            "$field.identifier.type.coding.*.code" => 'required|string',
+            "$field.identifier.type.text" => 'nullable|string',
+            "$field.display_value" => 'nullable|string',
+        ];
     }
 
     /**

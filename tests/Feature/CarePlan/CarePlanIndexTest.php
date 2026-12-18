@@ -12,6 +12,7 @@ use App\Models\Relations\Party;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 use Tests\Concerns\MocksBasicDictionaries;
 use Mockery;
@@ -21,6 +22,7 @@ use App\Classes\eHealth\EHealthResponse;
 
 class CarePlanIndexTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
 
@@ -168,14 +170,14 @@ class CarePlanIndexTest extends TestCase
         $resource['id'] = $carePlanUuid;
         $resource['title'] = 'Synced Care Plan';
         $resource['author']['identifier']['value'] = $employee->uuid;
-        $carePlanData = [$resource];
+        $carePlanData = $this->carePlanList([$this->carePlanResponseData($resource)]);
 
         $cpSyncResponse = Mockery::mock(EHealthResponse::class);
         $cpSyncResponse->shouldReceive('validate')->andReturn($carePlanData);
         $cpSyncResponse->shouldReceive('getPaging')->andReturn(['total_pages' => 1]);
         $cpSyncResponse->shouldReceive('isNotLast')->andReturn(false);
         $detailsResponse = Mockery::mock(EHealthResponse::class);
-        $detailsResponse->shouldReceive('validate')->andReturn($resource);
+        $detailsResponse->shouldReceive('validate')->andReturn($this->carePlanDetails($resource));
         $mockCarePlanApi->shouldReceive('getDetails')->with($person->uuid, $carePlanUuid)->andReturn($detailsResponse);
         $mockCarePlanApi->shouldReceive('getBySearchParams')->with($person->uuid, ['page' => 1])->andReturn($cpSyncResponse);
 

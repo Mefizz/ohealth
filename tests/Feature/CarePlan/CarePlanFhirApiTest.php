@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 use App\Classes\eHealth\Api\CarePlanActivity as ActivityApi;
@@ -15,12 +16,15 @@ use App\Exceptions\EHealth\EHealthResponseException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Mockery;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Jobs\CarePlanFullSync;
 use App\Models\LegalEntity;
 
 class CarePlanFhirApiTest extends TestCase
 {
+    use BuildsCarePlanResponses;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -205,24 +209,28 @@ class CarePlanFhirApiTest extends TestCase
             'identifier' => ['value' => '346aad58-6164-4e32-98b5-d178cbf850db'],
             'displayValue' => 'Synthetic clinic',
         ];
-        Http::fake(['*' => Http::response(['data' => [Arr::toSnakeCase($plan)]])]);
+        $plan['managingOrganization'] += $this->carePlanReference('legal_entity');
+        $plan['managingOrganization']['identifier'] += $this->carePlanReference('legal_entity')['identifier'];
+        Http::fake(['*' => Http::response(['data' => [$this->carePlanResponseData($plan)]])]);
 
         $items = $this->fakeApi(CarePlanApi::class)->getSummary('patient-test')->validate();
 
-        $this->assertSame($plan['managingOrganization'], $items[0]['managingOrganization']);
+        $this->assertInstanceOf(CarePlanGetMany::class, $items);
+        $this->assertEquals(Arr::toSnakeCase($plan['managingOrganization']), $items[0]['managing_organization']);
         $this->assertSame($plan['period'], $items[0]['period']);
     }
 
     public function test_sync_job_passes_its_patient_and_token_to_the_integration(): void
     {
         $plan = $this->fixture('plan');
-        $data = [['id' => $plan['id']]];
+        $data = $this->carePlanList([['id' => $plan['id']]]);
+        $planDetails = $this->carePlanDetails($plan);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn($data);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('queue-token')->andReturnSelf();
         $details = Mockery::mock(EHealthResponse::class);
-        $details->shouldReceive('validate')->once()->andReturn($plan);
+        $details->shouldReceive('validate')->once()->andReturn($planDetails);
         $api->shouldReceive('getDetails')->once()->with('patient-test', $plan['id'])->andReturn($details);
         $activities = Mockery::mock(ActivityApi::class);
         $activities->shouldReceive('withToken')->once()->with('queue-token')->andReturnSelf();
@@ -233,7 +241,7 @@ class CarePlanFhirApiTest extends TestCase
         $this->instance(ActivityApi::class, $activities);
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class);
         $repository->shouldReceive('resolvePatientContext')->once()->andReturn(['id' => 1, 'uuid' => 'patient-test']);
-        $repository->shouldReceive('storeAggregate')->once()->with($plan, [], 1, 2);
+        $repository->shouldReceive('syncWithActivities')->once()->with($planDetails, [], 1, 2);
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
         $this->instance(CarePlanApi::class, $api);
         $legalEntity = new LegalEntity();
@@ -257,9 +265,10 @@ class CarePlanFhirApiTest extends TestCase
     {
         $ids = [$this->fixture('plan')['id'], '7a78997f-3b7b-4b7b-b1b1-40dd57ad982a'];
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn(array_map(static fn ($id): array => ['id' => $id], $ids));
+        $summaries = $this->carePlanList(array_map(static fn ($id): array => ['id' => $id], $ids));
+        $response->shouldReceive('validate')->once()->andReturn($summaries);
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class);
-        $repository->shouldReceive('storeSummaries')->once()->with(array_map(static fn ($id): array => ['id' => $id], $ids), 1, 2);
+        $repository->shouldReceive('syncSummaries')->once()->with($summaries, 1, 2);
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldNotReceive('getDetails');
@@ -307,13 +316,17 @@ class CarePlanFhirApiTest extends TestCase
         $api = Mockery::mock(CarePlanApi::class)->makePartial();
         foreach ($ids as $index => $id) {
             $response = Mockery::mock(EHealthResponse::class);
-            $response->shouldReceive('validate')->once()->andReturn([['id' => $id]]);
+            $response->shouldReceive('validate')->once()->andReturn($this->carePlanList([['id' => $id]]));
             $response->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 2]);
             $api->shouldReceive('getMany')->once()->with(['requisition' => 'TEST', 'page' => $index + 1])->andReturn($response);
         }
         $this->instance(CarePlanApi::class, $api);
         $harness = Mockery::mock(CarePlanFhirSynchronizationHarness::class)->makePartial();
-        $harness->shouldReceive('synchronizeResources')->once()->with([['id' => $ids[0]], ['id' => $ids[1]]], null, 1);
+        $harness->shouldReceive('synchronizeResources')->once()->with(
+            Mockery::on(static fn (CarePlanGetMany $carePlans): bool => $carePlans->pluck('id')->all() === $ids),
+            null,
+            1
+        );
 
         $harness->synchronizeSearch(['requisition' => 'TEST'], 1);
     }

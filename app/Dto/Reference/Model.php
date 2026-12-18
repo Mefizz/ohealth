@@ -8,12 +8,37 @@ use App\Dto\Identifier\Model as IdentifierModel;
 use App\Enums\ResourceType;
 
 /**
- * Reference to a resource mapped to database attributes, built from the UUID of the resource held by the form.
- * The identifier is stored on its own, as the record the referencing entity points to.
+ * Reference to a resource mapped to database attributes, built from the UUID of the resource held by the form
+ * or from a validated eHealth response. The identifier is stored on its own, as the record the referencing entity points to.
+ * Only eHealth gives the display value.
  */
 class Model
 {
-    public function __construct(public IdentifierModel $identifier) {}
+    public function __construct(public IdentifierModel $identifier, public ?string $displayValue = null) {}
+
+    /**
+     * Reference from a validated eHealth response, null when the response has none.
+     *
+     * @param  array{identifier: array, display_value?: string|null}|null  $reference
+     * @return self|null
+     */
+    public static function map(?array $reference): ?self
+    {
+        return empty($reference)
+            ? null
+            : new self(IdentifierModel::map($reference['identifier']), $reference['display_value'] ?? null);
+    }
+
+    /**
+     * References from a validated eHealth response, an empty list when the response has none.
+     *
+     * @param  list<array{identifier: array, display_value?: string|null}>|null  $references
+     * @return list<self>
+     */
+    public static function mapMany(?array $references): array
+    {
+        return array_map(self::map(...), $references ?? []);
+    }
 
     /**
      * Reference to the employee with the given UUID.

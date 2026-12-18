@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Repositories\Repository;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Dto\CarePlan\Model as CarePlanData;
 use App\Dto\Reference\Model as ReferenceData;
 use App\Enums\CarePlanStatusFilter;
@@ -70,8 +72,8 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /**
-     * Store a care plan mapped from the form with its concepts, references and period: a new one or a draft being edited.
-     * The related records of a draft are updated in place. The care plan is stored with all its details,
+     * Store a care plan mapped from the form or an eHealth response with its concepts, references and period.
+     * The related records of a stored care plan are updated in place. The care plan is stored with all its details,
      * so it is marked as synced, unlike a summary from an eHealth list.
      *
      * @param  CarePlanData  $data
@@ -90,6 +92,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             $carePlan->subjectReference()->associate($this->storeReference($carePlan->subjectReference, $data->subjectReference));
             $carePlan->encounterIdentifier()->associate($this->storeReference($carePlan->encounterIdentifier, $data->encounterIdentifier));
             $carePlan->managingOrganization()->associate($this->storeReference($carePlan->managingOrganization, $data->managingOrganization));
+            $carePlan->basedOn()->associate($this->storeReference($carePlan->basedOn, $data->basedOn));
+            $carePlan->partOf()->associate($this->storeReference($carePlan->partOf, $data->partOf));
+            $carePlan->statusReasonConcept()->associate($this->syncCodeableConcept($carePlan, $data->statusReasonConcept, 'statusReasonConcept'));
             $carePlan->touch('details_synced_at');
 
             $carePlan->effectivePeriod()->updateOrCreate([], ['start' => $data->periodStart, 'end' => $data->periodEnd]);
@@ -102,17 +107,21 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /**
-     * Store the identifier of a reference, updating the one the care plan already has.
+     * Store the identifier of a reference, updating the one the care plan already has; null when there is no reference.
      *
      * @param  Identifier|null  $identifier
-     * @param  ReferenceData  $reference
-     * @return Identifier
+     * @param  ReferenceData|null  $reference
+     * @return Identifier|null
      */
-    protected function storeReference(?Identifier $identifier, ReferenceData $reference): Identifier
+    protected function storeReference(?Identifier $identifier, ?ReferenceData $reference): ?Identifier
     {
+        if ($reference === null) {
+            return null;
+        }
+
         return $identifier === null
-            ? MedicalEventsRepository::identifier()->store($reference->identifier)
-            : MedicalEventsRepository::identifier()->update($identifier, $reference->identifier);
+            ? MedicalEventsRepository::identifier()->store($reference->identifier, $reference->displayValue)
+            : MedicalEventsRepository::identifier()->update($identifier, $reference->identifier, $reference->displayValue);
     }
 
     /**
@@ -130,6 +139,36 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             $references,
             array_keys($references)
         );
+    }
+
+    /**
+     * Store the whole care plan returned by eHealth, linking it to the local author and encounter when they are synchronized.
+     * eHealth does not keep the additional info, so the stored one is left as it is.
+     *
+     * @param  CarePlanDetails  $details
+     * @param  int  $personId
+     * @param  int  $legalEntityId
+     * @return CarePlan
+     * @throws Throwable
+     */
+    public function sync(CarePlanDetails $details, int $personId, int $legalEntityId): CarePlan
+    {
+        return $this->storageTransaction(function () use ($details, $personId, $legalEntityId): CarePlan {
+            $data = objectMapper()->map($details, CarePlanData::class);
+
+            $carePlan = CarePlan::wherePersonId($personId)
+                ->whereLegalEntityId($legalEntityId)
+                ->whereUuid($data->uuid)
+                ->lockForUpdate()
+                ->first() ?? new CarePlan(['person_id' => $personId, 'legal_entity_id' => $legalEntityId]);
+
+            $data->context = $carePlan->context;
+
+            return $this->save($data, $carePlan->fill([
+                'author_id' => Employee::whereUuid($data->authorReference->identifier->value)->whereLegalEntityId($legalEntityId)->value('id'),
+                'encounter_id' => Encounter::whereUuid($data->encounterIdentifier->identifier->value)->value('id'),
+            ]))->unsetRelations();
+        });
     }
 
     /**
@@ -268,42 +307,59 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return ['id' => $person->id, 'uuid' => $person->uuid];
     }
 
-    /** Save list entries without treating a summary as a complete clinical resource. */
-    public function storeSummaries(array $summaries, int $personId, int $legalEntityId): void
+    /**
+     * Store the care plans of an eHealth list. A list holds only a part of the fields, so a care plan stored with all
+     * its details gets only the status, and a new one is not marked as synced.
+     *
+     * @param  CarePlanGetMany  $carePlans
+     * @param  int  $personId
+     * @param  int  $legalEntityId
+     * @return void
+     */
+    public function syncSummaries(CarePlanGetMany $carePlans, int $personId, int $legalEntityId): void
     {
-        foreach ($summaries as $summary) {
-            $summary = Arr::toCamelCase($summary);
-            $plan = CarePlan::firstOrCreate([
+        foreach ($carePlans as $summary) {
+            $carePlan = CarePlan::firstOrNew([
                 'person_id' => $personId,
                 'legal_entity_id' => $legalEntityId,
-                'uuid' => $summary['id'],
-            ], [
-                'title' => $summary['title'] ?? $summary['id'],
-                'status' => $summary['status'],
-                'requisition' => $summary['requisition'] ?? null,
+                'uuid' => $summary->get('id'),
             ]);
-            if (!$plan->wasRecentlyCreated) {
-                CarePlan::whereKey($plan->id)->update(['status' => $summary['status']]);
-                CarePlan::whereKey($plan->id)->whereNull('details_synced_at')->update([
-                    'title' => $summary['title'] ?? $plan->title,
-                    'requisition' => $summary['requisition'] ?? $plan->requisition,
-                ]);
+
+            $carePlan->status = $summary->get('status');
+
+            if ($carePlan->detailsSyncedAt === null) {
+                $carePlan->title = $summary->get('title') ?? ($carePlan->title ?? $summary->get('id'));
+                $carePlan->requisition = $summary->get('requisition');
             }
+
+            $carePlan->save();
         }
     }
 
-    public function storeAggregate(array $resource, array $activities, int $personId, int $legalEntityId): CarePlan
+    /**
+     * Store the whole care plan returned by eHealth together with its activities,
+     * finishing the submissions whose result the returned statuses confirm.
+     *
+     * @param  CarePlanDetails  $details
+     * @param  array  $activities
+     * @param  int  $personId
+     * @param  int  $legalEntityId
+     * @return CarePlan
+     * @throws Throwable
+     */
+    public function syncWithActivities(CarePlanDetails $details, array $activities, int $personId, int $legalEntityId): CarePlan
     {
-        return $this->storageTransaction(function () use ($resource, $activities, $personId, $legalEntityId): CarePlan {
-            $plan = $this->storeResource($resource, $personId, $legalEntityId);
-            $activityRepository = Repository::carePlanActivity();
+        return $this->storageTransaction(function () use ($details, $activities, $personId, $legalEntityId): CarePlan {
+            $carePlan = $this->sync($details, $personId, $legalEntityId);
+
             foreach ($activities as $activityResource) {
-                $activity = $activityRepository->storeResource($activityResource, $plan);
+                $activity = Repository::carePlanActivity()->storeResource($activityResource, $carePlan);
                 $this->reconcileSubmissionFromResource($activity, $activityResource, 'detail.status');
             }
-            $this->reconcileSubmissionFromResource($plan, $resource);
 
-            return $plan->unsetRelations();
+            $this->reconcileSubmissionFromResource($carePlan, $details->all());
+
+            return $carePlan->unsetRelations();
         });
     }
 
@@ -1262,7 +1318,15 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     public function applySubmissionResult(EhealthLink $link, array $jobData): void
     {
         $record = $link->linkable;
-        $data = $jobData['response_data'] ?? $jobData['result'] ?? $jobData['data'] ?? [];
+        $data = $jobData['response_data'] ?? ($jobData['result'] ?? ($jobData['data'] ?? []));
+        if ($record instanceof CarePlan && $data instanceof CarePlanDetails) {
+            if ($data->get('id') !== $record->uuid) {
+                throw ValidationException::withMessages(['id' => 'The processed resource does not match the submitted record.']);
+            }
+            $this->sync($data, $record->personId, $record->legalEntityId);
+
+            return;
+        }
         $data = $data[0] ?? $data;
         $data = $data['response_data'] ?? $data['result'] ?? $data['data'] ?? $data;
         $data = $data[0] ?? $data;
@@ -1309,7 +1373,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 $this->applySubmissionResult($link, $jobData);
                 if ($link->linkable instanceof CarePlanActivity && isset($jobData['carePlanResource'])) {
                     $plan = $link->linkable->carePlan;
-                    $this->storeResource($jobData['carePlanResource'], $plan->personId, $plan->legalEntityId, $plan->id);
+                    $this->sync($jobData['carePlanResource'], $plan->personId, $plan->legalEntityId);
                 }
             }
             $status = $processed ? JobStatus::PROCESSED->value : JobStatus::FAILED->value;

@@ -24,6 +24,7 @@ use App\Models\Relations\PersonName;
 use App\Models\Relations\PersonVerificationDetail;
 use App\Models\MedicalEvents\Sql\Approval;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -179,6 +180,34 @@ class Person extends BasePerson
     public function approvals(): MorphMany
     {
         return $this->morphMany(Approval::class, 'approvable');
+    }
+
+    /**
+     * Filter the persons having the birth date and a name group with the given first and last names, in either order.
+     * Letter case and surrounding spaces are ignored.
+     *
+     * @param  Builder  $query
+     * @param  string  $firstName
+     * @param  string  $lastName
+     * @param  string  $birthDate  Date as Y-m-d
+     * @return Builder
+     */
+    #[Scope]
+    protected function identifiedBy(Builder $query, string $firstName, string $lastName, string $birthDate): Builder
+    {
+        $firstName = trim($firstName);
+        $lastName = trim($lastName);
+
+        return $query->where('birth_date', $birthDate)->whereHas(
+            'names',
+            static fn (Builder $name): Builder => $name->where(
+                static fn (Builder $direct): Builder => $direct->whereLike('first_name', $firstName)
+                    ->whereLike('last_name', $lastName)
+            )->orWhere(
+                static fn (Builder $swapped): Builder => $swapped->whereLike('first_name', $lastName)
+                    ->whereLike('last_name', $firstName)
+            )
+        );
     }
 
     /**

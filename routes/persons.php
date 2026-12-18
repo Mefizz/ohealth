@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use App\Livewire\CarePlan\CarePlanCreate;
+use App\Livewire\CarePlan\CarePlanEncounterSelect;
 use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Livewire\ClinicalImpression\ClinicalImpressionIndex;
 use App\Livewire\ClinicalImpression\ClinicalImpressionView;
@@ -309,12 +309,12 @@ Route::prefix('persons')->whereNumber('person')
                 ->name('edit');
         });
 
-        Route::get('/{personId}/care-plan/create', CarePlanCreate::class)
-            ->can('create', CarePlan::class)
-            ->whereNumber('personId')
-            ->name('care-plan.create');
-
         Route::prefix('{person}')->group(static function () {
+            Route::get('/care-plan/create', CarePlanEncounterSelect::class)
+                ->can('create', CarePlan::class)
+                ->can('viewAny', Encounter::class)
+                ->name('care-plan.create');
+
             Route::get('/diagnostic-report/create', DiagnosticReportCreate::class)
                 ->can('create', DiagnosticReport::class)
                 ->name('diagnostic-report.create');

@@ -6,6 +6,7 @@ namespace App\Models\MedicalEvents\Sql;
 
 use App\Casts\EHealthTimestampCast;
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Models\EhealthLink;
 use App\Models\LegalEntity;
@@ -319,6 +320,30 @@ class Encounter extends Model implements SubmittedToEHealth
         return $query->where(
             static fn (Builder $encounter): Builder => $encounter->forLegalEntity($patient)
                 ->orWhere(static fn (Builder $originated): Builder => $originated->originatedInLegalEntity($patient))
+        );
+    }
+
+    /**
+     * Filter the finished encounters a care plan of the patient can be based on: the ones whose episode is managed by
+     * the current legal entity. The episode of a person or preperson merged into the patient also has to be active.
+     *
+     * @param  Builder  $query
+     * @param  Person  $patient
+     * @return Builder
+     */
+    #[Scope]
+    protected function basisForCarePlan(Builder $query, Person $patient): Builder
+    {
+        $episodeUuids = $patient->filterRecordsWithMerged(Episode::managedByLegalEntity())
+            ->where(
+                static fn (Builder $episode): Builder => $episode->where('person_id', $patient->id)
+                    ->orWhere('status', EpisodeStatus::ACTIVE)
+            )
+            ->pluck('uuid');
+
+        return $query->whereStatus(EncounterStatus::FINISHED)->whereHas(
+            'episode',
+            static fn (Builder $identifier): Builder => $identifier->whereIn('value', $episodeUuids)
         );
     }
 

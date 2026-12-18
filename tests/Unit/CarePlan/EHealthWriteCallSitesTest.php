@@ -39,7 +39,8 @@ class EHealthWriteCallSitesTest extends TestCase
     private function clinicalLivewirePaths(): array
     {
         return [
-            app_path('Livewire/CarePlan/CarePlanCreate.php'),
+            app_path('Livewire/CarePlan/CarePlanPatientSearch.php'),
+            app_path('Livewire/CarePlan/CarePlanEncounterSelect.php'),
             app_path('Livewire/CarePlan/CarePlanEdit.php'),
             app_path('Livewire/CarePlan/CarePlanShow.php'),
             app_path('Livewire/CarePlan/CarePlanApprovals.php'),

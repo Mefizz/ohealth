@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\Concerns;
 
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Core\Arr;
 use Illuminate\Support\Str;
 
 /**
- * Validated eHealth responses of care plans built from the synthetic resources of the tests.
+ * Validated eHealth responses of care plans and their activities built from the synthetic resources of the tests.
  */
 trait BuildsCarePlanResponses
 {
@@ -54,6 +56,44 @@ trait BuildsCarePlanResponses
     protected function carePlanList(array $items): CarePlanGetMany
     {
         return new CarePlanGetMany($items);
+    }
+
+    /**
+     * Synthetic activity with the keys of the eHealth API and the required fields the resource does not have.
+     *
+     * @param  array  $resource
+     * @return array
+     */
+    protected function activityResponseData(array $resource): array
+    {
+        return Arr::toSnakeCase($resource) + [
+            'inserted_at' => '2026-10-19T10:20:30Z',
+            'inserted_by' => (string) Str::uuid(),
+            'updated_at' => '2026-10-19T10:20:30Z',
+            'updated_by' => (string) Str::uuid(),
+        ];
+    }
+
+    /**
+     * Validated details of the synthetic activity.
+     *
+     * @param  array  $resource
+     * @return CarePlanActivityDetails
+     */
+    protected function activityDetails(array $resource): CarePlanActivityDetails
+    {
+        return new CarePlanActivityDetails($this->activityResponseData($resource));
+    }
+
+    /**
+     * Validated list of the synthetic activities.
+     *
+     * @param  list<array>  $items
+     * @return CarePlanActivityGetMany
+     */
+    protected function activityList(array $items): CarePlanActivityGetMany
+    {
+        return new CarePlanActivityGetMany($items);
     }
 
     /**

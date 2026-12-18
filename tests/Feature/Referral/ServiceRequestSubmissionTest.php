@@ -20,11 +20,13 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Mockery;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\TestCase;
 
 class ServiceRequestSubmissionTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
 
@@ -251,7 +253,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $activityResource['detail']['status'] = 'in-progress';
         $activityResource['detail']['remainingQuantity']['value'] = 0.5;
         $details = Mockery::mock(EHealthResponse::class);
-        $details->shouldReceive('validate')->once()->andReturn($activityResource);
+        $details->shouldReceive('validate')->once()->andReturn($this->activityDetails($activityResource));
         $api = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class);
         $api->shouldReceive('withToken')->once()->with('synthetic-token')->andReturnSelf();
         $api->shouldReceive('getDetails')->once()->with($person->uuid, $plan->uuid, $activity->uuid)->andReturn($details);

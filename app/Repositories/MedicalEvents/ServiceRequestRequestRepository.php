@@ -1064,7 +1064,7 @@ class ServiceRequestRequestRepository extends BaseRepository
                 if (isset($jobData['carePlanActivityResource'])) {
                     $activity = $this->relatedCarePlanActivity($record, $link->job->request_data['legalEntityId']);
                     if ($activity !== null) {
-                        Repository::carePlanActivity()->storeResource($jobData['carePlanActivityResource'], $activity->carePlan, $activity->id);
+                        Repository::carePlanActivity()->sync($jobData['carePlanActivityResource'], $activity->carePlan);
                     }
                 }
                 if (isset($context['localStatus'])) {

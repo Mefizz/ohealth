@@ -27,13 +27,21 @@ trait ReadsClinicalSnapshots
         return $snapshot;
     }
 
+    /**
+     * Activity as eHealth keeps it, which is signed again to cancel it. The validated response is returned unchanged,
+     * since eHealth compares the signed content with the stored activity.
+     *
+     * @param  string  $patientUuid
+     * @param  string  $planUuid
+     * @param  string  $activityUuid
+     * @return array
+     */
     protected function fetchActivityCancelSnapshot(string $patientUuid, string $planUuid, string $activityUuid): array
     {
-        $snapshot = EHealth::carePlanActivity()->getDetails($patientUuid, $planUuid, $activityUuid, preserveApiKeys: true)->validate();
-        if (array_is_list($snapshot) && count($snapshot) === 1) {
-            $snapshot = $snapshot[0];
-        }
-        Validator::make($snapshot, ['id' => ['required', 'in:'.$activityUuid], 'detail' => ['required', 'array']])->validate();
+        $response = EHealth::carePlanActivity()->getDetails($patientUuid, $planUuid, $activityUuid);
+        $response->validate();
+        $snapshot = $response->getData();
+        Validator::make($snapshot, ['id' => ['required', 'in:'.$activityUuid]])->validate();
 
         return $snapshot;
     }

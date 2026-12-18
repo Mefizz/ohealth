@@ -97,7 +97,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             $carePlan->statusReasonConcept()->associate($this->syncCodeableConcept($carePlan, $data->statusReasonConcept, 'statusReasonConcept'));
             $carePlan->touch('details_synced_at');
 
-            $carePlan->effectivePeriod()->updateOrCreate([], ['start' => $data->periodStart, 'end' => $data->periodEnd]);
+            MedicalEventsRepository::period()->sync($carePlan, ['start' => $data->periodStart, 'end' => $data->periodEnd], 'effectivePeriod');
 
             $this->syncPivot($carePlan, 'supportingInfoReferences', $this->storeReferences($carePlan->supportingInfoReferences, $data->supportingInfoReferences));
             $this->syncPivot($carePlan, 'contributors', $this->storeReferences($carePlan->contributors, $data->contributors));

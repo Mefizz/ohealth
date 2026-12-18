@@ -9,6 +9,7 @@ use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\MedicalEventsErrorTranslator;
+use App\Classes\eHealth\ValidationRuleBuilder;
 use App\Contracts\ApiErrorTranslator;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -212,41 +213,33 @@ class CarePlan extends PatientApiBase
      */
     protected function validationRules(): array
     {
-        return [
-            ...$this->listValidationRules(),
-            'title' => 'required|string',
-            'description' => 'nullable|string',
-            'note' => 'nullable|string',
-            'category' => 'required|array',
-            'category.coding' => 'required|array',
-            'category.coding.*.system' => 'required|string',
-            'category.coding.*.code' => 'required|string',
-            'category.text' => 'nullable|string',
-            'addresses' => 'present|array',
-            'addresses.*.coding' => 'nullable|array',
-            'addresses.*.coding.*.system' => 'required|string',
-            'addresses.*.coding.*.code' => 'required|string',
-            'addresses.*.text' => 'nullable|string',
-            'supporting_info' => 'nullable|array',
-            ...$this->referenceRules('supporting_info.*'),
-            'contributor' => 'nullable|array',
-            ...$this->referenceRules('contributor.*'),
-            'inform_with' => 'nullable|array',
-            'inform_with.auth_method_id' => 'nullable|string',
-            'status_history' => 'nullable|array',
-            'status_history.*.status' => 'required|string',
-            'status_history.*.status_reason' => 'nullable|array',
-            'status_history.*.status_reason.coding' => 'required_with:status_history.*.status_reason|array',
-            'status_history.*.status_reason.coding.*.system' => 'required|string',
-            'status_history.*.status_reason.coding.*.code' => 'required|string',
-            'status_history.*.status_reason.text' => 'nullable|string',
-            'status_history.*.inserted_at' => 'required|date',
-            'status_history.*.inserted_by' => 'required|string',
-            'inserted_at' => 'required|date',
-            'inserted_by' => 'required|string',
-            'updated_at' => 'required|date',
-            'updated_by' => 'required|string',
-        ];
+        return ValidationRuleBuilder::merge(
+            $this->listValidationRules(),
+            [
+                'title' => ['required', 'string'],
+                'description' => ['nullable', 'string'],
+                'note' => ['nullable', 'string'],
+                'addresses' => ['present', 'array'],
+                'addresses.*.coding' => ['nullable', 'array'],
+                'addresses.*.coding.*.system' => ['required', 'string'],
+                'addresses.*.coding.*.code' => ['required', 'string'],
+                'addresses.*.text' => ['nullable', 'string'],
+                'inform_with' => ['nullable', 'array'],
+                'inform_with.auth_method_id' => ['nullable', 'string'],
+                'status_history' => ['nullable', 'array'],
+                'status_history.*.status' => ['required', 'string'],
+                'status_history.*.inserted_at' => ['required', 'date'],
+                'status_history.*.inserted_by' => ['required', 'string'],
+                'inserted_at' => ['required', 'date'],
+                'inserted_by' => ['required', 'string'],
+                'updated_at' => ['required', 'date'],
+                'updated_by' => ['required', 'string'],
+            ],
+            ValidationRuleBuilder::codeableConceptRules('category', true),
+            ValidationRuleBuilder::codeableConceptRules('status_history.*.status_reason'),
+            ValidationRuleBuilder::identifierCollectionRules('supporting_info'),
+            ValidationRuleBuilder::identifierCollectionRules('contributor')
+        );
     }
 
     /**
@@ -257,53 +250,23 @@ class CarePlan extends PatientApiBase
      */
     protected function listValidationRules(): array
     {
-        return [
-            'id' => 'required|uuid',
-            'status' => 'required|string',
-            'title' => 'nullable|string',
-            'requisition' => 'required|string',
-            'intent' => 'required|string',
-            'period' => 'required|array',
-            'period.start' => 'required|date',
-            'period.end' => 'nullable|date',
-            'terms_of_service' => 'required|array',
-            'terms_of_service.coding' => 'required|array',
-            'terms_of_service.coding.*.system' => 'required|string',
-            'terms_of_service.coding.*.code' => 'required|string',
-            'terms_of_service.text' => 'nullable|string',
-            'author' => 'required|array',
-            ...$this->referenceRules('author'),
-            'subject' => 'required|array',
-            ...$this->referenceRules('subject'),
-            'encounter' => 'required|array',
-            ...$this->referenceRules('encounter'),
-            'managing_organization' => 'required|array',
-            ...$this->referenceRules('managing_organization'),
-            'based_on' => 'nullable|array',
-            ...$this->referenceRules('based_on'),
-            'part_of' => 'nullable|array',
-            ...$this->referenceRules('part_of'),
-        ];
-    }
-
-    /**
-     * List of validation rules for the reference the given field holds.
-     *
-     * @param  string  $field
-     * @return array
-     */
-    protected function referenceRules(string $field): array
-    {
-        return [
-            "$field.identifier" => "required_with:$field|array",
-            "$field.identifier.value" => "required_with:$field|uuid",
-            "$field.identifier.type" => "required_with:$field|array",
-            "$field.identifier.type.coding" => "required_with:$field|array",
-            "$field.identifier.type.coding.*.system" => 'required|string',
-            "$field.identifier.type.coding.*.code" => 'required|string',
-            "$field.identifier.type.text" => 'nullable|string',
-            "$field.display_value" => 'nullable|string',
-        ];
+        return ValidationRuleBuilder::merge(
+            [
+                'id' => ['required', 'uuid'],
+                'status' => ['required', 'string'],
+                'title' => ['nullable', 'string'],
+                'requisition' => ['required', 'string'],
+                'intent' => ['required', 'string'],
+            ],
+            ValidationRuleBuilder::periodRules('period', true),
+            ValidationRuleBuilder::codeableConceptRules('terms_of_service', true),
+            ValidationRuleBuilder::identifierRules('author', true),
+            ValidationRuleBuilder::identifierRules('subject', true),
+            ValidationRuleBuilder::identifierRules('encounter', true),
+            ValidationRuleBuilder::identifierRules('managing_organization', true),
+            ValidationRuleBuilder::identifierRules('based_on'),
+            ValidationRuleBuilder::identifierRules('part_of')
+        );
     }
 
     /**

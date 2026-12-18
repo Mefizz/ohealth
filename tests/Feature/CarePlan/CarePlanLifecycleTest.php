@@ -807,12 +807,11 @@ class CarePlanLifecycleTest extends TestCase
         ]);
 
         // 3. Test Save Draft on Update Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanUpdate::class, [
+        Livewire::test(\App\Livewire\CarePlan\CarePlanEdit::class, [
             'legalEntity' => \App\Models\LegalEntity::first(),
             'carePlan' => $draft,
         ])
             ->set('form.title', 'Updated Draft Plan')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION_NEW')
             ->call('save')
             ->assertHasNoErrors();
 
@@ -824,12 +823,11 @@ class CarePlanLifecycleTest extends TestCase
 
         // 4. Test Sign on Update Component
         $capturedPayload = null;
-        Livewire::test(\App\Livewire\CarePlan\CarePlanUpdate::class, [
+        Livewire::test(\App\Livewire\CarePlan\CarePlanEdit::class, [
             'legalEntity' => \App\Models\LegalEntity::first(),
             'carePlan' => $draft,
         ])
             ->set('form.title', 'Signed Updated Plan')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION_SIGNED')
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();

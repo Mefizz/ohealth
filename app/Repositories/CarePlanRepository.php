@@ -25,6 +25,7 @@ use App\Enums\Person\EncounterStatus;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Condition;
+use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
@@ -41,7 +42,6 @@ use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Observation;
-use App\Enums\CarePlanActivityKind;
 use App\Enums\Person\ObservationStatus;
 use App\Enums\User\Role;
 use App\Enums\Status;
@@ -70,8 +70,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /**
-     * Store a new care plan mapped from the form with its concepts, references and period.
-     * The care plan is stored with all its details, so it is marked as synced, unlike a summary from an eHealth list.
+     * Store a care plan mapped from the form with its concepts, references and period: a new one or a draft being edited.
+     * The related records of a draft are updated in place. The care plan is stored with all its details,
+     * so it is marked as synced, unlike a summary from an eHealth list.
      *
      * @param  CarePlanData  $data
      * @param  CarePlan  $carePlan
@@ -83,35 +84,64 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $this->storageTransaction(function () use ($data, $carePlan): CarePlan {
             objectMapper()->map($data, $carePlan);
 
-            $carePlan->categoryConcept()->associate(MedicalEventsRepository::codeableConcept()->store($data->categoryConcept));
-            $carePlan->termsOfServiceConcept()->associate(MedicalEventsRepository::codeableConcept()->store($data->termsOfServiceConcept));
-            $carePlan->authorReference()->associate(MedicalEventsRepository::identifier()->store($data->authorReference->identifier));
-            $carePlan->subjectReference()->associate(MedicalEventsRepository::identifier()->store($data->subjectReference->identifier));
-            $carePlan->encounterIdentifier()->associate(MedicalEventsRepository::identifier()->store($data->encounterIdentifier->identifier));
-            $carePlan->managingOrganization()->associate(MedicalEventsRepository::identifier()->store($data->managingOrganization->identifier));
+            $carePlan->categoryConcept()->associate($this->syncCodeableConcept($carePlan, $data->categoryConcept, 'categoryConcept'));
+            $carePlan->termsOfServiceConcept()->associate($this->syncCodeableConcept($carePlan, $data->termsOfServiceConcept, 'termsOfServiceConcept'));
+            $carePlan->authorReference()->associate($this->storeReference($carePlan->authorReference, $data->authorReference));
+            $carePlan->subjectReference()->associate($this->storeReference($carePlan->subjectReference, $data->subjectReference));
+            $carePlan->encounterIdentifier()->associate($this->storeReference($carePlan->encounterIdentifier, $data->encounterIdentifier));
+            $carePlan->managingOrganization()->associate($this->storeReference($carePlan->managingOrganization, $data->managingOrganization));
             $carePlan->touch('details_synced_at');
 
-            $carePlan->effectivePeriod()->create(['start' => $data->periodStart, 'end' => $data->periodEnd]);
+            $carePlan->effectivePeriod()->updateOrCreate([], ['start' => $data->periodStart, 'end' => $data->periodEnd]);
 
-            $this->syncPivot($carePlan, 'supportingInfoReferences', $this->storeReferences($data->supportingInfoReferences));
-            $this->syncPivot($carePlan, 'contributors', $this->storeReferences($data->contributors));
+            $this->syncPivot($carePlan, 'supportingInfoReferences', $this->storeReferences($carePlan->supportingInfoReferences, $data->supportingInfoReferences));
+            $this->syncPivot($carePlan, 'contributors', $this->storeReferences($carePlan->contributors, $data->contributors));
 
             return $carePlan;
         });
     }
 
     /**
-     * Store the identifiers of the references a care plan has several of, such as its co-authors.
+     * Store the identifier of a reference, updating the one the care plan already has.
      *
+     * @param  Identifier|null  $identifier
+     * @param  ReferenceData  $reference
+     * @return Identifier
+     */
+    protected function storeReference(?Identifier $identifier, ReferenceData $reference): Identifier
+    {
+        return $identifier === null
+            ? MedicalEventsRepository::identifier()->store($reference->identifier)
+            : MedicalEventsRepository::identifier()->update($identifier, $reference->identifier);
+    }
+
+    /**
+     * Store the identifiers of the references a care plan has several of, such as its co-authors.
+     * The identifiers the care plan already has are updated in their order.
+     *
+     * @param  Collection<int, Identifier>  $identifiers
      * @param  list<ReferenceData>  $references
      * @return list<int>
      */
-    protected function storeReferences(array $references): array
+    protected function storeReferences(Collection $identifiers, array $references): array
     {
         return array_map(
-            static fn (ReferenceData $reference): int => MedicalEventsRepository::identifier()->store($reference->identifier)->id,
-            $references
+            fn (ReferenceData $reference, int $index): int => $this->storeReference($identifiers->get($index), $reference)->id,
+            $references,
+            array_keys($references)
         );
+    }
+
+    /**
+     * Delete a draft, which is stored locally only, together with its draft activities.
+     *
+     * @param  CarePlan  $carePlan
+     * @return void
+     * @throws Throwable
+     */
+    public function deleteDraft(CarePlan $carePlan): void
+    {
+        $this->storageTransaction(static fn (): ?bool => $carePlan->delete());
     }
 
     public function formContext(array $form, ?int $localId = null): array
@@ -639,28 +669,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ])->toArray();
 
         return compact('conditions', 'reports', 'observations');
-    }
-
-    public function deleteDraft(int $id): bool
-    {
-        return $this->storageTransaction(function () use ($id): bool {
-            $plan = CarePlan::whereKey($id)->lockForUpdate()->firstOrFail();
-            if ($plan->status !== CarePlanStatus::DRAFT->value || $this->hasPendingSubmission($plan)) {
-                return false;
-            }
-            $activities = $plan->activities()->lockForUpdate()->get();
-            if ($activities->contains(fn (CarePlanActivity $activity): bool => $this->hasPendingSubmission($activity))) {
-                return false;
-            }
-            $repository = Repository::carePlanActivity();
-            foreach (CarePlanActivityKind::cases() as $kind) {
-                if ($repository->linkedDocuments($activities->pluck('uuid')->all(), $kind->value)->isNotEmpty()) {
-                    return false;
-                }
-            }
-
-            return (bool) $plan->delete();
-        });
     }
 
     public function findEncounter(int|string $key, ?int $personId = null): ?Encounter

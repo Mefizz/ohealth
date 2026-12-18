@@ -47,6 +47,14 @@ class CarePlanForm extends BaseForm
     public string $uuid = '';
 
     /**
+     * Local ID of the draft being edited, kept out of the UUID uniqueness check.
+     *
+     * @var int|null
+     */
+    #[Locked]
+    public ?int $carePlanId = null;
+
+    /**
      * UUID of the employee who authors the care plan.
      *
      * @var string
@@ -87,7 +95,7 @@ class CarePlanForm extends BaseForm
     public array $allowedCategories = [];
 
     /**
-     * Rules for a new care plan based on an encounter.
+     * Rules for a care plan based on an encounter, both a new one and a draft being edited.
      * Medical records are prohibited, since the picker does not select a record known to eHealth.
      *
      * @param  list<string>  $episodeUuids  UUIDs of the episodes that can be attached
@@ -96,7 +104,7 @@ class CarePlanForm extends BaseForm
     public function rulesForCreate(array $episodeUuids): array
     {
         return [
-            'uuid' => ['required', 'uuid', Rule::unique('care_plans', 'uuid')],
+            'uuid' => ['required', 'uuid', Rule::unique('care_plans', 'uuid')->ignore($this->carePlanId)],
             'authorUuid' => ['required', 'uuid'],
             'patientUuid' => ['required', 'uuid'],
             'legalEntityUuid' => ['required', 'uuid'],

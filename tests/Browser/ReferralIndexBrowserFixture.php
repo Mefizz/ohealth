@@ -48,7 +48,12 @@ class ReferralIndexBrowserFixture extends ReferralTest
         }
 
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->times(4)->andReturn($rows, [], [], []);
+        $response->shouldReceive('validate')->times(4)->andReturn(
+            $this->serviceRequestList($rows),
+            $this->serviceRequestList([]),
+            $this->serviceRequestList([]),
+            $this->serviceRequestList([])
+        );
         $response->shouldReceive('getPaging')->times(4)->andReturn(['total_pages' => 1]);
         $api = Mockery::mock(PatientServiceRequestApi::class);
         foreach (['active', 'completed', 'entered_in_error', 'recalled'] as $status) {

@@ -6,7 +6,6 @@ namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Job;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
-use App\Classes\eHealth\Api\ServiceRequest as ExecutorApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
 use App\Jobs\ServiceRequestSync;
@@ -30,6 +29,7 @@ use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use GuzzleHttp\Psr7\Response as HttpResponse;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -38,6 +38,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -45,6 +46,7 @@ use Tests\Support\ClinicalEncounterView;
 
 class ClinicalReferralCompletionTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -77,7 +79,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $resource['authoredOn'] = '2026-11-06T07:00:00Z';
         $resource['programProcessingStatus'] = 'in_progress';
         unset($resource['basedOn']);
-        $record = Repository::serviceRequest()->importResource($resource, $context['person']->id);
+        $record = Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
         $encounter = $this->encounter($context['person'], $record->uuid);
 
         return $context + compact('record', 'resource', 'encounter');
@@ -99,9 +101,12 @@ class ClinicalReferralCompletionTest extends TestCase
         return $encounter;
     }
 
-    private function response(array $data, array $paging = []): EHealthResponse
+    private function response(Collection|array $data, array $paging = []): EHealthResponse
     {
-        return new EHealthResponse(new HttpResponse(200, [], json_encode(['data' => $data, 'paging' => $paging])), static fn ($response): array => $response->getData());
+        return new EHealthResponse(
+            new HttpResponse(200, [], json_encode(['data' => $data, 'paging' => $paging])),
+            static fn (): Collection|array => $data
+        );
     }
 
     public function test_incoming_card_uses_persisted_details_and_opens_the_completion_form(): void
@@ -126,7 +131,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['program']['displayValue'] = 'Програма медичних гарантій для тесту';
-        Repository::serviceRequest()->importResource($resource, $context['person']->id);
+        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee('1234-5678-9012-3456')->assertSee($context['record']->uuid)
             ->assertSee('Програма медичних гарантій для тесту')
@@ -144,7 +149,7 @@ class ClinicalReferralCompletionTest extends TestCase
         Cache::forever(MedicalProgramDictionary::KEY, [[
             'id' => $resource['program']['identifier']['value'], 'name' => 'Назва програми з довідника',
         ]]);
-        Repository::serviceRequest()->importResource($resource, $context['person']->id);
+        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee('Назва програми з довідника');
     }
@@ -154,7 +159,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         unset($resource['requisition'], $resource['program']);
-        Repository::serviceRequest()->importResource($resource, $context['person']->id);
+        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
         $component = Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee(__('referrals.registry.number_pending'))->assertSee(__('referrals.registry.program_not_specified'));
         $this->assertSame('', $component->get('referrals')[0]['requestNumber']);
@@ -165,7 +170,7 @@ class ClinicalReferralCompletionTest extends TestCase
     {
         $context = $this->context();
         $context['encounter']->update(['status' => 'draft']);
-        $this->mock(ExecutorApi::class)->shouldReceive('complete')->once()->andReturn($this->response(['status' => 'pending', 'job_id' => 'fresh-encounter-completion']));
+        $this->mock(ServiceRequestApi::class)->shouldReceive('complete')->once()->andReturn($this->submittedJobResponse('fresh-encounter-completion'));
         $this->mock(Job::class)->shouldReceive('getDetailsByHref')->once()->andReturn($this->response(['status' => 'processed', 'result' => ['status' => 'completed']]));
         $component = Livewire::test(ClinicalEncounterView::class, [
             'legalEntity' => $context['legalEntity'], 'person' => $context['person'], 'encounter' => $context['encounter'],
@@ -185,8 +190,8 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['category']['coding'][0]['code'] = 'imaging';
-        Repository::serviceRequest()->importResource($resource, $context['person']->id);
-        $this->mock(ExecutorApi::class)->shouldNotReceive('complete');
+        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        $this->mock(ServiceRequestApi::class)->shouldNotReceive('complete');
         $component = Livewire::test(ClinicalEncounterView::class, [
             'legalEntity' => $context['legalEntity'], 'person' => $context['person'], 'encounter' => $context['encounter'],
         ])->call('openReferralRedeemModal')->assertSet('referralCompletionTypes', ['diagnostic_report'])
@@ -215,7 +220,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $link = Repository::serviceRequest()->beginSubmission($context['record'], ['status' => 'completed'], 'service_request:complete');
         $link->update(['href' => '/api/jobs/synthetic-referral-completion']);
-        $this->mock(ExecutorApi::class)->shouldNotReceive('complete');
+        $this->mock(ServiceRequestApi::class)->shouldNotReceive('complete');
         $this->mock(Job::class)->shouldReceive('getDetailsByHref')->twice()
             ->with('/api/jobs/synthetic-referral-completion')
             ->andReturn($this->response(['status' => 'pending']), $this->response(['status' => 'processed', 'result' => ['status' => 'completed']]));
@@ -291,9 +296,9 @@ class ClinicalReferralCompletionTest extends TestCase
     public function test_patient_list_completes_once_and_displays_the_confirmed_result(): void
     {
         $context = $this->context();
-        $this->mock(ExecutorApi::class)->shouldReceive('complete')->once()->with($context['record']->uuid, Mockery::on(
+        $this->mock(ServiceRequestApi::class)->shouldReceive('complete')->once()->with($context['record']->uuid, Mockery::on(
             fn (array $payload): bool => data_get($payload, 'completed_with.identifier.value') === $context['encounter']->uuid
-        ))->andReturn($this->response(['status' => 'pending', 'job_id' => 'synthetic-completion']));
+        ))->andReturn($this->submittedJobResponse('synthetic-completion'));
         $this->mock(Job::class)->shouldReceive('getDetailsByHref')->once()->andReturn($this->response(['status' => 'processed', 'result' => ['status' => 'completed']]));
         $component = Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->call('openReferralRedeemModal', $context['record']->uuid)->assertSet('showReferralRedeemModal', true)
@@ -330,7 +335,7 @@ class ClinicalReferralCompletionTest extends TestCase
     public function test_completion_denial_has_visible_feedback_without_api_or_database_side_effects(): void
     {
         $context = $this->context(['service_request:read']);
-        $this->mock(ExecutorApi::class)->shouldNotReceive('complete');
+        $this->mock(ServiceRequestApi::class)->shouldNotReceive('complete');
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->call('openReferralRedeemModal', $context['record']->uuid)
             ->assertSet('showReferralRedeemModal', false)->assertSee(__('referrals.messages.complete_forbidden'));
@@ -351,13 +356,13 @@ class ClinicalReferralCompletionTest extends TestCase
         $api->shouldReceive('withToken')->with('synthetic-token')->andReturnSelf();
         $query = ['page_size' => 100, 'requester_legal_entity' => $context['legalEntity']->uuid];
         $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, $query + ['status' => 'active', 'page' => 1])
-            ->andReturn($this->response([], ['page_number' => 1, 'total_pages' => 2]));
+            ->andReturn($this->response($this->serviceRequestList([]), ['page_number' => 1, 'total_pages' => 2]));
         $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, $query + ['status' => 'active', 'page' => 2])
-            ->andReturn($this->response([['id' => $resource['id']]], ['page_number' => 2, 'total_pages' => 2]));
+            ->andReturn($this->response($this->serviceRequestList([['id' => $resource['id']]]), ['page_number' => 2, 'total_pages' => 2]));
         foreach (['completed', 'entered_in_error', 'recalled'] as $status) {
-            $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, $query + ['status' => $status, 'page' => 1])->andReturn($this->response([]));
+            $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, $query + ['status' => $status, 'page' => 1])->andReturn($this->response($this->serviceRequestList([])));
         }
-        $api->shouldReceive('getById')->once()->with($context['person']->uuid, $resource['id'], [], true)->andReturn($this->response($resource));
+        $api->shouldReceive('getById')->once()->with($context['person']->uuid, $resource['id'])->andReturn($this->response($this->serviceRequestDetails($resource)));
         $this->instance(ServiceRequestApi::class, $api);
         $component = Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->call('sync')->assertSee(__('referrals.messages.sync_started_own'));
@@ -390,12 +395,12 @@ class ClinicalReferralCompletionTest extends TestCase
         $api->shouldReceive('withToken')->with('synthetic-token')->andReturnSelf();
         $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, array_replace($query, [
             'page' => 2, 'status' => 'completed',
-        ]))->andReturn($this->response([['id' => $resource['id']]], ['page_number' => 2, 'total_pages' => 3]));
+        ]))->andReturn($this->response($this->serviceRequestList([['id' => $resource['id']]]), ['page_number' => 2, 'total_pages' => 3]));
         $api->shouldReceive('getBySearchParams')->once()->with($context['person']->uuid, array_replace($query, [
             'page' => 3, 'status' => 'completed',
-        ]))->andReturn($this->response([], ['page_number' => 3, 'total_pages' => 3]));
-        $api->shouldReceive('getById')->once()->with($context['person']->uuid, $resource['id'], [], true)
-            ->andReturn($this->response($resource));
+        ]))->andReturn($this->response($this->serviceRequestList([]), ['page_number' => 3, 'total_pages' => 3]));
+        $api->shouldReceive('getById')->once()->with($context['person']->uuid, $resource['id'])
+            ->andReturn($this->response($this->serviceRequestDetails($resource)));
         $this->instance(ServiceRequestApi::class, $api);
         $options = ['person_id' => $context['person']->id, 'token' => encrypt('synthetic-token', false), 'query' => $query];
         $jobs = [new ServiceRequestSync(page: 2, status: 'completed')];
@@ -453,7 +458,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['category']['coding'][0]['code'] = 'imaging';
-        $record = Repository::serviceRequest()->importResource($resource, $context['person']->id);
+        $record = Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
         $report = DiagnosticReport::create([
             'uuid' => (string) Str::uuid(), 'person_id' => $context['person']->id, 'status' => 'final',
             'based_on_id' => Identifier::create(['value' => $record->uuid])->id,
@@ -464,11 +469,12 @@ class ClinicalReferralCompletionTest extends TestCase
         ]);
         $row = ['id' => $record->uuid, 'status' => 'active', 'program_processing_status' => 'in_progress',
             'subject' => ['identifier' => ['value' => $context['person']->uuid]], 'category' => ['coding' => [['code' => 'imaging']]]];
-        $this->partialMock(ServiceRequestApi::class)->shouldReceive('searchForServiceRequestsByParams')->times(4)->andReturn($this->response([$row]));
-        $this->mock(ExecutorApi::class)->shouldReceive('complete')->once()->with($record->uuid, Mockery::on(
+        $api = $this->partialMock(ServiceRequestApi::class);
+        $api->shouldReceive('searchForServiceRequestsByParams')->times(4)->andReturn($this->response($this->serviceRequestList([$row])));
+        $api->shouldReceive('complete')->once()->with($record->uuid, Mockery::on(
             fn (array $payload): bool => data_get($payload, 'completed_with.identifier.type.coding.0.code') === 'diagnostic_report'
                 && data_get($payload, 'completed_with.identifier.value') === $report->uuid
-        ))->andReturn($this->response(['status' => 'pending', 'job_id' => 'diagnostic-completion']));
+        ))->andReturn($this->submittedJobResponse('diagnostic-completion'));
         $this->mock(Job::class)->shouldReceive('getDetailsByHref')->once()->andReturn($this->response(['status' => 'processed', 'result' => ['status' => 'completed']]));
         Livewire::test(ReferralIndex::class, ['legalEntity' => $context['legalEntity']])
             ->set('requisition', '1234-5678-9012-3456')->call('search')
@@ -505,11 +511,11 @@ class ClinicalReferralCompletionTest extends TestCase
         foreach (['active', 'completed', 'entered_in_error', 'recalled'] as $status) {
             $api->shouldReceive('searchForServiceRequestsByParams')->once()->with([
                 'requisition' => '1234-5678-9012-3456', 'status' => $status, 'page' => 1, 'page_size' => 100,
-            ])->andReturn($this->response([$first], ['total_pages' => $status === 'completed' ? 2 : 1]));
+            ])->andReturn($this->response($this->serviceRequestList([$first]), ['total_pages' => $status === 'completed' ? 2 : 1]));
         }
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->with([
             'requisition' => '1234-5678-9012-3456', 'status' => 'completed', 'page' => 2, 'page_size' => 100,
-        ])->andReturn($this->response([$first, $second], ['total_pages' => 2]));
+        ])->andReturn($this->response($this->serviceRequestList([$first, $second]), ['total_pages' => 2]));
         $this->instance(ServiceRequestApi::class, $api);
         Livewire::test(ReferralIndex::class, ['legalEntity' => $context['legalEntity']])
             ->set('requisition', '1234567890123456')->call('search')
@@ -528,7 +534,7 @@ class ClinicalReferralCompletionTest extends TestCase
         foreach (['active', 'completed', 'entered_in_error', 'recalled'] as $status) {
             $api->shouldReceive('searchForServiceRequestsByParams')->once()->with([
                 'requisition' => $referral['requisition'], 'status' => $status, 'page' => 1, 'page_size' => 100,
-            ])->andReturn($this->response($status === 'active' ? [$referral] : []));
+            ])->andReturn($this->response($this->serviceRequestList($status === 'active' ? [$referral] : [])));
         }
         $api->shouldNotReceive('complete', 'process');
         $this->instance(ServiceRequestApi::class, $api);

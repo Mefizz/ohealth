@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
-use App\Classes\eHealth\Api\ServiceRequest as ServiceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Enums\JobStatus;
+use App\Enums\ProgramQualificationStatus;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -16,7 +17,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
@@ -25,10 +25,12 @@ use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use Illuminate\Support\Str;
+use Illuminate\Support\Collection;
 use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
 use RuntimeException;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 use Tests\Support\ClinicalEncounterView;
 use Tests\Support\ReferralIndexFixture;
@@ -39,7 +41,9 @@ use Illuminate\Auth\Access\Response;
 
 class ReferralExecutorPhase4Test extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
+
     public function test_search_results_display_initials_age_and_priority_for_both_program_states(): void
     {
         $this->actingAs($this->user);
@@ -178,7 +182,7 @@ class ReferralExecutorPhase4Test extends TestCase
     public function test_qualify_sends_a_medical_program_identifier_before_use(): void
     {
         $record = $this->createActiveReferral();
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('qualify')->once()->ordered()->with($record->uuid, [
             'programs' => [[
                 'identifier' => [
@@ -186,9 +190,8 @@ class ReferralExecutorPhase4Test extends TestCase
                     'value' => $record->programId,
                 ],
             ]],
-        ])->andReturn($this->remoteResponse([['status' => 'VALID']]));
+        ])->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->ordered()->andReturn($this->remoteResponse(['status' => 'active']));
-        $this->instance(ServiceRequestApi::class, $api);
 
         app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
 
@@ -203,13 +206,12 @@ class ReferralExecutorPhase4Test extends TestCase
             'used_by_legal_entity' => ['identifier' => ['value' => $this->legalEntity->uuid]],
         ]);
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->once()->andReturn($this->remoteResponse($remote));
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
-        $this->instance(ServiceRequestApi::class, $api);
 
         $result = app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
 
-        $this->assertSame($remote, $result);
+        $this->assertSame($remote->all(), $result);
         $this->assertSame('in_progress', $record->fresh()->status);
     }
 
@@ -223,10 +225,9 @@ class ReferralExecutorPhase4Test extends TestCase
                 'used_by_legal_entity' => ['identifier' => ['value' => (string) Str::uuid()]],
             ])
         ));
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse([['status' => 'VALID']]));
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->andThrow(new \RuntimeException('Reuse is temporarily blocked'));
-        $this->instance(ServiceRequestApi::class, $api);
 
         $this->expectExceptionMessage('Reuse is temporarily blocked');
         app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
@@ -238,9 +239,8 @@ class ReferralExecutorPhase4Test extends TestCase
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->once()->andReturn($this->remoteResponse(
             $this->remoteReferral($record, ['status' => 'recalled'])
         ));
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
-        $this->instance(ServiceRequestApi::class, $api);
 
         $this->expectExceptionMessage('Направлення недоступне для взяття в роботу.');
         app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
@@ -252,9 +252,8 @@ class ReferralExecutorPhase4Test extends TestCase
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->once()->andReturn($this->remoteResponse(
             $this->remoteReferral($record, ['subject' => ['identifier' => ['value' => (string) Str::uuid()]]])
         ));
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
-        $this->instance(ServiceRequestApi::class, $api);
 
         $this->expectException(\InvalidArgumentException::class);
         app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
@@ -283,10 +282,9 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->actingAs($this->user);
         $record = $this->createActiveReferral();
         $component = $this->encounterCreateComponent($record);
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse([['status' => 'VALID']]));
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->andReturn($this->remoteResponse(['status' => 'active']));
-        $this->instance(ServiceRequestApi::class, $api);
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->twice()->andReturn(
             $this->remoteResponse($this->remoteReferral($record)),
             $this->remoteResponse($this->remoteReferral($record, [
@@ -331,7 +329,7 @@ class ReferralExecutorPhase4Test extends TestCase
         $record = $this->createActiveReferral();
         $component = $this->encounterCreateComponent($record);
         $encounter = $this->finishedEncounterForReferral($record);
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('qualify')->once()->ordered()->with($record->uuid, [
             'programs' => [[
                 'identifier' => [
@@ -339,7 +337,7 @@ class ReferralExecutorPhase4Test extends TestCase
                     'value' => $record->programId,
                 ],
             ]],
-        ])->andReturn($this->remoteResponse([['status' => 'VALID']]));
+        ])->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->ordered()->andReturn($this->remoteResponse(['status' => 'active']));
         $api->shouldReceive('complete')->once()->ordered()->with($record->uuid, [
             'completed_with' => [
@@ -349,7 +347,6 @@ class ReferralExecutorPhase4Test extends TestCase
                 ],
             ],
         ])->andReturn($this->remoteResponse(['status' => 'completed']));
-        $this->instance(ServiceRequestApi::class, $api);
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->once()
             ->with($this->person->uuid, $record->uuid)
             ->andReturn($this->remoteResponse($this->remoteReferral($record)));
@@ -374,9 +371,8 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->actingAs($this->user);
         $record = $this->createActiveReferral();
         $encounter = $this->finishedEncounterForReferral($record);
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process', 'complete');
-        $this->instance(ServiceRequestApi::class, $api);
         app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
 
         Livewire::test(ClinicalEncounterView::class, [
@@ -471,9 +467,9 @@ class ReferralExecutorPhase4Test extends TestCase
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->with([
             'requisition' => '0000-1111-2222-3333', 'status' => 'active', 'page' => 1, 'page_size' => 100,
-        ])->andReturn($this->remoteResponse([$resource]));
+        ])->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
         $api->shouldReceive('getById')->once()->with($this->person->uuid, $record->uuid)
-            ->andReturn($this->remoteResponse($resource));
+            ->andReturn($this->remoteResponse($this->serviceRequestDetails($resource)));
         $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
         $lifecycle->shouldReceive('takeIntoWork')->once()->with($record->uuid, Mockery::type(Employee::class), $this->person->uuid, Mockery::type('array'))
             ->andReturn(['status' => 'active']);
@@ -493,15 +489,15 @@ class ReferralExecutorPhase4Test extends TestCase
         $second = $this->createActiveReferral();
         $component = $this->encounterCreateComponent($first);
         $api = app(PatientServiceRequestApi::class);
-        $pageOne = $this->remoteResponse([$this->fullReferralForNumber($first->uuid)]);
+        $pageOne = $this->remoteResponse($this->serviceRequestList([$this->fullReferralForNumber($first->uuid)]));
         $pageOne->shouldReceive('isNotLast')->andReturnTrue();
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->with(Mockery::on(fn ($query) => $query['page'] === 1))
             ->andReturn($pageOne);
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->with(Mockery::on(fn ($query) => $query['page'] === 2))
-            ->andReturn($this->remoteResponse([$this->fullReferralForNumber($second->uuid)]));
+            ->andReturn($this->remoteResponse($this->serviceRequestList([$this->fullReferralForNumber($second->uuid)])));
         foreach ([$first, $second] as $record) {
             $api->shouldReceive('getById')->once()->with($this->person->uuid, $record->uuid)
-                ->andReturn($this->remoteResponse($this->fullReferralForNumber($record->uuid)));
+                ->andReturn($this->remoteResponse($this->serviceRequestDetails($this->fullReferralForNumber($record->uuid))));
         }
         $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
         $lifecycle->shouldNotReceive('takeIntoWork');
@@ -520,7 +516,7 @@ class ReferralExecutorPhase4Test extends TestCase
         $resource = $this->fullReferralForNumber($foreignUuid);
         $resource['subject']['identifier']['value'] = (string) Str::uuid();
         app(PatientServiceRequestApi::class)->shouldReceive('searchForServiceRequestsByParams')->once()
-            ->andReturn($this->remoteResponse([$resource]));
+            ->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
         app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
         $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
         $lifecycle->shouldNotReceive('takeIntoWork');
@@ -590,12 +586,12 @@ class ReferralExecutorPhase4Test extends TestCase
         $record = $this->createActiveReferral();
         $resource = $this->fullReferralForNumber($record->uuid);
         $repository = MedicalEventsRepository::serviceRequest();
-        $record = $repository->importResource((new ServiceRequestMapper())->normalize($resource), $this->person->id);
+        $record = $repository->importResource($this->serviceRequestDetails($resource), $this->person->id);
         $link = $repository->beginSubmission($record, ['programProcessingStatus' => 'in_progress'], 'service_request:use');
         $component = $this->encounterCreateComponent($record);
         $api = app(PatientServiceRequestApi::class);
-        $api->shouldReceive('searchForServiceRequestsByParams')->once()->andReturn($this->remoteResponse([$resource]));
-        $api->shouldReceive('getById')->once()->andReturn($this->remoteResponse($resource));
+        $api->shouldReceive('searchForServiceRequestsByParams')->once()->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
+        $api->shouldReceive('getById')->once()->andReturn($this->remoteResponse($this->serviceRequestDetails($resource)));
         $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
         $lifecycle->shouldNotReceive('takeIntoWork');
 
@@ -621,7 +617,7 @@ class ReferralExecutorPhase4Test extends TestCase
     {
         $record = $this->createActiveReferral();
         $resource = $this->fullReferralForNumber($record->uuid);
-        MedicalEventsRepository::serviceRequest()->importResource((new ServiceRequestMapper())->normalize($resource), $this->person->id);
+        MedicalEventsRepository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $this->person->id);
         $component = $this->encounterCreateComponent($record);
         $component->loadAvailableReferrals();
 
@@ -654,10 +650,9 @@ class ReferralExecutorPhase4Test extends TestCase
         return $component;
     }
 
-    private function remoteResponse(array $data): EHealthResponse
+    private function remoteResponse(Collection|array $data): EHealthResponse
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn($data);
         $response->shouldReceive('getStatusCode')->andReturn(200);
         $response->shouldReceive('validate')->andReturn($data);
         $response->shouldReceive('isNotLast')->andReturnFalse()->byDefault();
@@ -682,14 +677,13 @@ class ReferralExecutorPhase4Test extends TestCase
             'priority' => 'routine',
         ]);
 
-        $mockApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $mockApi = app(PatientServiceRequestApi::class);
         $mockApi->shouldReceive('qualify')
             ->once()
             ->andThrow(new EHealthValidationException([
                 'error' => ['message' => 'program not allowed'],
             ]));
         $mockApi->shouldReceive('process')->never();
-        $this->app->instance(ServiceRequestApi::class, $mockApi);
 
         $service = app(ReferralRequestLifecycleService::class);
 
@@ -716,18 +710,12 @@ class ReferralExecutorPhase4Test extends TestCase
             'priority' => 'routine',
         ]);
 
-        $mockApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $qualifyResponse = Mockery::mock(EHealthResponse::class);
-        $qualifyResponse->shouldReceive('getData')->andReturn([
-            'data' => [
-                ['status' => 'INVALID', 'rejection_reason' => 'limit exceeded'],
-            ],
-        ]);
+        $mockApi = app(PatientServiceRequestApi::class);
+        $qualifyResponse = $this->remoteResponse($this->qualifiedPrograms(ProgramQualificationStatus::INVALID, 'limit exceeded'));
         $mockApi->shouldReceive('qualify')
             ->once()
             ->andReturn($qualifyResponse);
         $mockApi->shouldReceive('process')->never();
-        $this->app->instance(ServiceRequestApi::class, $mockApi);
 
         $service = app(ReferralRequestLifecycleService::class);
 
@@ -761,7 +749,7 @@ class ReferralExecutorPhase4Test extends TestCase
         $detail['id'] = $referralUuid;
         unset($detail['subject']);
         $detailResponse = Mockery::mock(EHealthResponse::class);
-        $detailResponse->shouldReceive('validate')->once()->andReturn($detail);
+        $detailResponse->shouldReceive('validate')->once()->andReturn($this->serviceRequestDetails($detail));
         $mockPatientApi->shouldReceive('getById')->once()->with($this->person->uuid, $referralUuid)->andReturn($detailResponse);
         $mockPatientApi->shouldReceive('recall')
             ->once()
@@ -811,7 +799,7 @@ class ReferralExecutorPhase4Test extends TestCase
 
         $completeResponse = $this->remoteResponse(['status' => 'completed']);
 
-        $mockApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $mockApi = app(PatientServiceRequestApi::class);
         $mockApi->shouldReceive('complete')
             ->once()
             ->with($referralUuid, Mockery::on(static function (array $payload) use ($encounterUuid): bool {
@@ -819,7 +807,6 @@ class ReferralExecutorPhase4Test extends TestCase
                     && data_get($payload, 'completed_with.identifier.value') === $encounterUuid;
             }))
             ->andReturn($completeResponse);
-        $this->app->instance(ServiceRequestApi::class, $mockApi);
 
         $service = app(ReferralRequestLifecycleService::class);
         $result = $service->completeReferral($referralUuid, $encounterUuid, 'encounter');
@@ -1006,7 +993,7 @@ class ReferralExecutorPhase4Test extends TestCase
         ]);
     }
 
-    private function remoteReferral(ServiceRequestRequest $record, array $overrides = []): array
+    private function remoteReferral(ServiceRequestRequest $record, array $overrides = []): ServiceRequestDetails
     {
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['id'] = $record->uuid;
@@ -1016,7 +1003,7 @@ class ReferralExecutorPhase4Test extends TestCase
         $resource['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
         $resource['requesterLegalEntity']['identifier']['value'] = $this->legalEntity->uuid;
 
-        return array_replace(\App\Core\Arr::toSnakeCase($resource), ['program_processing_status' => 'new'], $overrides);
+        return $this->serviceRequestDetails(array_replace(\App\Core\Arr::toSnakeCase($resource), ['program_processing_status' => 'new'], $overrides));
     }
 
     public static function incomingReferralValidationPhases(): array

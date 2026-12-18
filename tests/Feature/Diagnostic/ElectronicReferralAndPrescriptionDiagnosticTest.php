@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Feature\Diagnostic;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequest;
-use App\Classes\eHealth\Api\ServiceRequest as ExecutorServiceRequest;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Person\EncounterStatus;
@@ -22,9 +21,11 @@ use App\Models\User;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 /**
@@ -36,6 +37,7 @@ use Tests\TestCase;
  */
 class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     protected User $user;
@@ -112,11 +114,6 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         foreach (['qualify', 'process', 'complete', 'cancelUsage'] as $method) {
             $this->assertTrue(method_exists($api, $method));
         }
-
-        $executor = app(ExecutorServiceRequest::class);
-        foreach (['qualify', 'process', 'complete', 'cancelUsage'] as $method) {
-            $this->assertTrue(method_exists($executor, $method));
-        }
     }
 
     public function test_take_into_work_does_not_call_missing_patient_api_methods(): void
@@ -138,8 +135,8 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         ]);
 
         $this->bindExecutorApi([
-            'qualify' => ['data' => [['status' => 'VALID']]],
-            'process' => ['status' => ServiceRequestStatus::IN_PROGRESS->value],
+            'qualify' => $this->qualifiedPrograms(),
+            'process' => $this->serviceRequestDetails(['status' => ServiceRequestStatus::IN_PROGRESS->value]),
         ]);
 
         $service = app(ReferralRequestLifecycleService::class);
@@ -165,8 +162,9 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         ]);
 
         $this->createEncounter($encounterUuid);
+        $this->mockRemoteReferral($referralUuid, (string) Str::uuid());
         $this->bindExecutorApi([
-            'complete' => ['status' => ServiceRequestStatus::COMPLETED->value],
+            'complete' => $this->serviceRequestDetails(['status' => ServiceRequestStatus::COMPLETED->value]),
         ]);
 
         $service = app(ReferralRequestLifecycleService::class);
@@ -182,10 +180,10 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         $this->mockRemoteReferral($referralUuid, $programId);
 
         $capturedPayload = null;
-        $mock = Mockery::mock(ExecutorServiceRequest::class);
+        $mock = app(PatientServiceRequest::class);
         $mock->shouldReceive('qualify')
             ->once()
-            ->andReturn($this->responseWithData(['data' => [['status' => 'VALID']]]));
+            ->andReturn($this->responseWithData($this->qualifiedPrograms()));
         $mock->shouldReceive('process')
             ->once()
             ->withArgs(function (string $uuid, array $payload) use ($referralUuid, &$capturedPayload): bool {
@@ -193,15 +191,14 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
 
                 return $uuid === $referralUuid;
             })
-            ->andReturn($this->responseWithData([
+            ->andReturn($this->responseWithData($this->serviceRequestDetails([
                 'status' => ServiceRequestStatus::IN_PROGRESS->value,
                 'requisition' => 'SR-DIAG-1',
                 'code' => ['identifier' => ['value' => '59300-00']],
                 'quantity' => ['value' => 1],
                 'category' => ['coding' => [['code' => 'procedure']]],
                 'intent' => 'order',
-            ]));
-        $this->app->instance(ExecutorServiceRequest::class, $mock);
+            ])));
 
         $service = app(ReferralRequestLifecycleService::class);
         $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid, [
@@ -266,11 +263,9 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'ehealth.jobs.interval_seconds' => 0,
         ]);
 
+        $this->mockRemoteReferral($referralUuid, (string) Str::uuid());
         $this->bindExecutorApi([
-            'complete' => [
-                'status' => 'pending',
-                'links' => [['href' => '/api/jobs/'.$jobId]],
-            ],
+            'complete' => $this->submittedJob($jobId),
         ]);
 
         $jobApi = Mockery::mock(\App\Classes\eHealth\Api\Job::class);
@@ -294,36 +289,56 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
     }
 
     /**
-     * @param  array<string, array<string, mixed>>  $methods
+     * Set the responses of the executor actions of the service request API.
+     *
+     * @param  array<string, Collection|array>  $methods  Validated response data by the method name
+     * @return void
      */
     private function bindExecutorApi(array $methods): void
     {
-        $mock = Mockery::mock(ExecutorServiceRequest::class);
+        $api = app(PatientServiceRequest::class);
         foreach ($methods as $method => $data) {
-            $mock->shouldReceive($method)->andReturn($this->responseWithData($data));
+            $api->shouldReceive($method)->andReturn($this->responseWithData($data));
         }
-        $this->app->instance(ExecutorServiceRequest::class, $mock);
     }
 
+    /**
+     * Set the service request eHealth returns by the given UUID.
+     *
+     * @param  string  $uuid
+     * @param  string  $programId
+     * @return void
+     */
     private function mockRemoteReferral(string $uuid, string $programId): void
     {
+        $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
+        $resource['id'] = $uuid;
+        $resource['programProcessingStatus'] = 'new';
+        $resource['subject'] = ['identifier' => [
+            'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]],
+            'value' => $this->person->uuid,
+        ]];
+        $resource['program']['identifier']['value'] = $programId;
+        $resource['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
+        $resource['requesterLegalEntity']['identifier']['value'] = $this->legalEntity->uuid;
+
         $api = Mockery::mock(PatientServiceRequest::class)->makePartial();
         $api->shouldReceive('getById')->once()->with($this->person->uuid, $uuid)
-            ->andReturn($this->responseWithData([
-                'id' => $uuid, 'status' => 'active', 'program_processing_status' => 'new',
-                'subject' => ['identifier' => ['value' => $this->person->uuid]],
-                'program' => ['identifier' => ['value' => $programId]],
-            ]));
+            ->andReturn($this->responseWithData($this->serviceRequestDetails($resource)));
         $this->instance(PatientServiceRequest::class, $api);
     }
 
     /**
-     * @param  array<string, mixed>  $data
+     * Response with the given validated data.
+     *
+     * @param  Collection|array  $data
+     * @return EHealthResponse
      */
-    private function responseWithData(array $data): EHealthResponse
+    private function responseWithData(Collection|array $data): EHealthResponse
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn($data);
+        $response->shouldReceive('validate')->andReturn($data);
+        $response->shouldReceive('getStatusCode')->andReturn(200);
 
         return $response;
     }

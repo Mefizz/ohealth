@@ -28,6 +28,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 use Tests\Concerns\MocksBasicDictionaries;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -74,6 +75,7 @@ use RuntimeException;
 
 class CarePlanShowActionsTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CreatesFhirCarePlans;
 
     use DatabaseTransactions;
@@ -1113,7 +1115,7 @@ class CarePlanShowActionsTest extends TestCase
 
         $lifecycle->shouldReceive('trySyncDraftFromEHealth')->twice()->andReturnFalse();
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn(['status' => 'VALID']);
+        $response->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
         $api->shouldReceive('prequalify')->once()->andReturn($response);
         $component->call('validateReferral')->assertHasNoErrors()->assertSet('showSignatureModal', true)
             ->assertSet('referralRequestIdToSign', $uuid);

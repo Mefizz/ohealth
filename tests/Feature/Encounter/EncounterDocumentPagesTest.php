@@ -34,12 +34,14 @@ use Livewire\Livewire;
 use Livewire\Features\SupportTesting\Testable;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class EncounterDocumentPagesTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -715,10 +717,7 @@ class EncounterDocumentPagesTest extends TestCase
         $api = \Mockery::mock(\App\Classes\eHealth\Api\Patient\ServiceRequest::class);
         $api->shouldReceive('createSigned')->once()
             ->with($person->uuid, ['signed_data' => 'base64-signed-payload', 'signed_data_encoding' => 'base64'])
-            ->andReturn(new \App\Classes\eHealth\EHealthResponse(
-                new \GuzzleHttp\Psr7\Response(202, [], json_encode(['data' => ['job_id' => 'referral-timezone-job']], JSON_THROW_ON_ERROR)),
-                \App\Classes\eHealth\Api\Job::validateSubmissionResponse(...)
-            ));
+            ->andReturn($this->submittedJobResponse('referral-timezone-job'));
         $this->instance(\App\Classes\eHealth\Api\Patient\ServiceRequest::class, $api);
 
         $editedStart = $startDate->setTimezone('Europe/Kyiv')->addDays(2)->setTime(10, 0);

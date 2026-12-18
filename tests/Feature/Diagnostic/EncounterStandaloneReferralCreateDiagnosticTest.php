@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 /**
@@ -33,6 +34,7 @@ use Tests\TestCase;
  */
 class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     protected User $user;
@@ -127,7 +129,7 @@ class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
         $performer = (string) Str::uuid();
         $division = (string) Str::uuid();
         $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData')->andReturn(['data' => [['status' => 'VALID']]]);
+        $prequalifyResponse->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
         $this->mock(PatientServiceRequest::class, function ($mock) use ($performer, $division, $prequalifyResponse): void {
             $mock->shouldReceive('prequalify')->once()->withArgs(function (string $personUuid, array $payload) use ($performer, $division): bool {
                 $this->assertSame($this->person->uuid, $personUuid);
@@ -291,9 +293,7 @@ class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
         $programId = (string) Str::uuid();
 
         $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData')->andReturn([
-            'data' => [['status' => 'VALID']],
-        ]);
+        $prequalifyResponse->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
 
         $patientApi = Mockery::mock(PatientServiceRequest::class)->makePartial();
         $patientApi->shouldReceive('prequalify')

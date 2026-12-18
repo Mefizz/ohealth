@@ -622,7 +622,7 @@ trait ManagesEncounterReferrals
             try {
                 $person = $repository->person((int) $encounter->person_id);
                 $remote = app(ReferralRequestLifecycleService::class)->fetchRemoteReferral($person->uuid, $record->uuid, 'service_request');
-                $record = $repository->importResource((new ServiceRequestMapper())->normalize($remote), $record->personId, $record->employeeId, $record->divisionId);
+                $record = $repository->importResource($remote, $record->personId, $record->employeeId, $record->divisionId);
             } catch (Throwable $exception) {
                 report($exception);
                 Session::flash('warning', __('referrals.submission_refresh_failed'));

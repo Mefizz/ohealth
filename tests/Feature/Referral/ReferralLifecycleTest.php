@@ -6,8 +6,10 @@ namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
+use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
@@ -21,9 +23,11 @@ use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\Response as ClientResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\Concerns\CreatesFhirCarePlans;
@@ -33,6 +37,7 @@ use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 
 class ReferralLifecycleTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CreatesFhirRequestIdentifiers;
     use DatabaseTransactions;
     use CreatesFhirCarePlans;
@@ -56,7 +61,10 @@ class ReferralLifecycleTest extends TestCase
             $this->assertSame($division, data_get($payload, 'service_request.location_reference.identifier.value'));
 
             return true;
-        }))->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => []]))));
+        }))->andReturn(new EHealthResponse(
+            new Response(200, [], json_encode(['data' => []], JSON_THROW_ON_ERROR)),
+            static fn (): ProgramQualificationGetMany => new ProgramQualificationGetMany()
+        ));
         $this->instance(ServiceRequestApi::class, $api);
 
         $uuid = app(ReferralRequestLifecycleService::class)->prepareEncounterDraftForSigning($this->encounter, [
@@ -239,13 +247,23 @@ class ReferralLifecycleTest extends TestCase
         $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
     }
 
+    /**
+     * Refusal of eHealth to return a service request it does not have.
+     *
+     * @return EHealthResponseException
+     */
+    private function referralNotFound(): EHealthResponseException
+    {
+        return new EHealthResponseException(new ClientResponse(
+            new Response(404, [], json_encode(['error' => ['message' => 'Service request is not found']], JSON_THROW_ON_ERROR))
+        ));
+    }
+
     private function mockReferralMissingInEHealth(ServiceRequestApi $mockServiceApi, string $personUuid, string $requestUuid): void
     {
-        $missingResponse = Mockery::mock(EHealthResponse::class);
-        $missingResponse->shouldReceive('getData', 'validate')->andReturn([]);
         $mockServiceApi->shouldReceive('getById')
             ->with($personUuid, $requestUuid)
-            ->andReturn($missingResponse);
+            ->andThrow($this->referralNotFound());
     }
 
     public function test_can_persist_referral_requests_locally(): void
@@ -606,26 +624,18 @@ class ReferralLifecycleTest extends TestCase
 
         // Mock ServiceRequest API
         $serviceCreateResponse = Mockery::mock(EHealthResponse::class);
-        $serviceCreateResponse->shouldReceive('getData', 'validate')->andReturn([
+        $serviceCreateResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $serviceRequestId,
-            'status' => 'NEW',
-            'request_number' => 'SR-11112222'
-        ]);
+            'status' => 'active',
+            'requisition' => 'SR-11112222'
+        ]));
         $serviceCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
         $mockServiceApi->shouldReceive('createSigned')->once()->andReturn($serviceCreateResponse);
-
-        $serviceSignResponse = Mockery::mock(EHealthResponse::class);
-        $serviceSignResponse->shouldReceive('getData', 'validate')->andReturn([
-            'id' => (string) Str::uuid(),
-            'status' => 'active',
-            'request_number' => 'SR-11112222'
-        ]);
-        $serviceSignResponse->shouldReceive('getStatusCode')->andReturn(200);
 
         // Assert ServiceRequest API
         $resServiceCreate = app(ServiceRequestApi::class)->createSigned($this->person->uuid, []);
         $this->assertEquals(201, $resServiceCreate->getStatusCode());
-        $this->assertEquals('NEW', $resServiceCreate->getData()['status']);
+        $this->assertSame('active', $resServiceCreate->validate()->get('status'));
     }
 
     public function test_livewire_component_actions(): void
@@ -638,11 +648,7 @@ class ReferralLifecycleTest extends TestCase
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
         $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData', 'validate')->andReturn([
-            'data' => [
-                ['status' => 'VALID'],
-            ],
-        ]);
+        $prequalifyResponse->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
         $mockServiceApi->shouldReceive('prequalify')->once()->andReturn($prequalifyResponse);
 
         $component = Livewire::test(CarePlanActivityShow::class, [
@@ -988,8 +994,7 @@ class ReferralLifecycleTest extends TestCase
 
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $resendResponse = Mockery::mock(EHealthResponse::class);
-        $resendResponse->shouldReceive('successful')->andReturn(true);
-        $resendResponse->shouldReceive('getData', 'validate')->andReturn(['status' => 'ok']);
+        $resendResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails(['id' => $uuid, 'status' => 'active']));
         $mockServiceApi->shouldReceive('resendSms')->once()->with($this->person->uuid, $uuid)->andReturn($resendResponse);
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
@@ -1029,13 +1034,15 @@ class ReferralLifecycleTest extends TestCase
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $snapshot = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
         $snapshot['id'] = $uuid;
+        $snapshot['subject']['identifier']['value'] = $this->person->uuid;
+        $snapshot = $this->serviceRequestResponseData($snapshot);
         $snapshotResponse = Mockery::mock(EHealthResponse::class);
-        $snapshotResponse->shouldReceive('getData', 'validate')->andReturn(\App\Core\Arr::toSnakeCase($snapshot));
-        $mockServiceApi->shouldReceive('getById')->once()->with($this->person->uuid, $uuid, [], true)->andReturn($snapshotResponse);
+        $snapshotResponse->shouldReceive('getData')->andReturn($snapshot);
+        $snapshotResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails($snapshot));
+        $mockServiceApi->shouldReceive('getById')->once()->with($this->person->uuid, $uuid)->andReturn($snapshotResponse);
         $cancelResponse = Mockery::mock(EHealthResponse::class);
         $cancelResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $cancelResponse->shouldReceive('successful')->andReturn(true);
-        $cancelResponse->shouldReceive('getData', 'validate')->andReturn(['status' => 'entered-in-error']);
+        $cancelResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails(['status' => 'entered-in-error']));
         $mockServiceApi->shouldReceive('cancel')->once()->andReturn($cancelResponse);
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
@@ -1095,11 +1102,11 @@ class ReferralLifecycleTest extends TestCase
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $createResponse->shouldReceive('getData', 'validate')->andReturn([
+        $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $signedUuid,
             'status' => 'active',
-            'request_number' => 'SR-12345678',
-        ]);
+            'requisition' => 'SR-12345678',
+        ]));
         $this->mockReferralMissingInEHealth($mockServiceApi, $this->person->uuid, $draftUuid);
         $mockServiceApi->shouldReceive('createSigned')->once()->andReturn($createResponse);
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
@@ -1163,13 +1170,11 @@ class ReferralLifecycleTest extends TestCase
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
-        $missingResponse = Mockery::mock(EHealthResponse::class);
-        $missingResponse->shouldReceive('getData', 'validate')->andReturn([]);
         $getResponse = Mockery::mock(EHealthResponse::class);
-        $getResponse->shouldReceive('getData', 'validate')->andReturn([
+        $getResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $draftUuid,
             'status' => 'active',
-            'request_number' => 'SR-EXISTING-99',
+            'requisition' => 'SR-EXISTING-99',
             'code' => [
                 'identifier' => ['value' => '59300-00'],
             ],
@@ -1178,10 +1183,13 @@ class ReferralLifecycleTest extends TestCase
                 'start' => '2026-06-01T00:00:00Z',
                 'end' => '2026-09-01T00:00:00Z',
             ],
-        ]);
-        $mockServiceApi->shouldReceive('getById')
+        ]));
+        $mockServiceApi->shouldReceive('getById')->once()->ordered()
             ->with($this->person->uuid, $draftUuid)
-            ->andReturn($missingResponse, $getResponse);
+            ->andThrow($this->referralNotFound());
+        $mockServiceApi->shouldReceive('getById')->ordered()
+            ->with($this->person->uuid, $draftUuid)
+            ->andReturn($getResponse);
 
         $mockServiceApi->shouldReceive('createSigned')->once()->andThrow(new EHealthValidationException([
             'error' => [
@@ -1254,7 +1262,7 @@ class ReferralLifecycleTest extends TestCase
         $remote['requesterLegalEntity']['identifier']['value'] = $this->employee->legalEntity->uuid;
         $remote['basedOn'][0]['identifier']['value'] = $carePlan->uuid;
         $remote['basedOn'][1]['identifier']['value'] = $this->serviceActivity->uuid;
-        $getResponse->shouldReceive('getData', 'validate')->andReturn(\App\Core\Arr::toSnakeCase($remote));
+        $getResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails($remote));
         $mockServiceApi->shouldReceive('getById')
             ->with($this->person->uuid, $draftUuid)
             ->andReturn($getResponse);

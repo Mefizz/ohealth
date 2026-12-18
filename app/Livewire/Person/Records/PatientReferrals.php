@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\Person\Records;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth as SubmissionApi;
 use App\Core\Arr;
 use App\Core\BaseForm as Form;
@@ -805,10 +806,15 @@ class PatientReferrals extends BasePatientComponent
     }
 
     /**
-     * @param  array<string, mixed>  $finalResponse
+     * Store the status eHealth confirmed, the expected one when the response has none.
+     *
+     * @param  ServiceRequestDetails|array<string, mixed>  $finalResponse
+     * @param  ServiceRequestRequest|DeviceRequestRequest  $record
+     * @param  ServiceRequestStatus  $fallback
+     * @return void
      */
     private function persistReferralStatusFromJob(
-        array $finalResponse,
+        ServiceRequestDetails|array $finalResponse,
         ServiceRequestRequest|DeviceRequestRequest $record,
         ServiceRequestStatus $fallback
     ): void {

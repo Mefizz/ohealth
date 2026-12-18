@@ -6,6 +6,7 @@ namespace App\Jobs;
 
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SubmittedToEHealth;
@@ -15,6 +16,7 @@ use App\Dto\Episode\ModelClose as EpisodeCloseData;
 use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\JobStatus;
 use App\Enums\ResponseStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\CarePlan;
@@ -41,6 +43,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Throwable;
 
@@ -336,7 +339,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                             ->getDetails($activity->carePlan->person->uuid, $activity->carePlan->uuid, $activity->uuid)->validate();
                     }
                 }
-            } catch (\App\Exceptions\EHealth\EHealthConnectionException|EHealthResponseException $exception) {
+            } catch (EHealthConnectionException|EHealthResponseException|ValidationException $exception) {
                 $detailsPending = true;
                 $responseData['detailSyncPending'] = true;
                 Log::warning('Confirmed clinical operation details could not be refreshed', ['eHealthLinkId' => $this->eHealthLink->id, 'exceptionType' => $exception::class]);
@@ -538,7 +541,19 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             : parent::requiredScope();
     }
 
-    public static function submitOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null, array $operationContext = []): CarePlanDetails|CarePlanActivityDetails|array|null
+    /**
+     * Send the change of the record to eHealth and track the job processing it. The submission whose receipt is
+     * malformed stays pending, since eHealth has already accepted it.
+     *
+     * @param  CarePlan|CarePlanActivity|ServiceRequestRequest  $record
+     * @param  array  $changes
+     * @param  callable(): EHealthResponse  $send
+     * @param  string|null  $requiredScope
+     * @param  array  $operationContext
+     * @return CarePlanDetails|CarePlanActivityDetails|ServiceRequestDetails|array|null  Null while the result is not known
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException|Throwable
+     */
+    public static function submitOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null, array $operationContext = []): CarePlanDetails|CarePlanActivityDetails|ServiceRequestDetails|array|null
     {
         $link = $record instanceof ServiceRequestRequest
             ? Repository::serviceRequest()->beginSubmission($record, $changes, $requiredScope ?? 'service_request:write', $operationContext)
@@ -558,7 +573,16 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             }
             throw $exception;
         }
-        $data = $response->validate();
+        try {
+            $data = $response->validate();
+        } catch (ValidationException $exception) {
+            Log::warning('Clinical submission receipt is malformed', [
+                'submissionId' => $link->id, 'fields' => array_keys($exception->errors()),
+            ]);
+            Session::flash('warning', __('care-plan.submission_unconfirmed'));
+
+            return null;
+        }
         $status = strtolower((string) ($data['status'] ?? ''));
         if (isset($data['error']) || in_array($status, ['failed', 'rejected', 'error'], true)) {
             $link->markAsFailed();
@@ -567,13 +591,6 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         $jobLink = collect($data['links'] ?? [])->first(static fn(array $candidate): bool => str_contains(strtolower((string) ($candidate['href'] ?? '')), '/jobs/'));
         if ($jobLink !== null) {
             $data['links'] = [$jobLink, ...array_values(array_filter($data['links'], static fn(array $candidate): bool => $candidate !== $jobLink))];
-        }
-        $href = $data['links'][0]['href'] ?? null;
-        if ($jobLink === null && !empty($data['job_id'])) {
-            $href = '/api/jobs/' . $data['job_id'];
-            $data['links'][0]['href'] = $href;
-        }
-        if (is_string($href) && str_contains(strtolower($href), '/jobs/')) {
             self::track($link, $data);
 
             return null;

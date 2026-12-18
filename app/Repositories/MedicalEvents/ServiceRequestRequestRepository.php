@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Dto\ServiceRequest\Model as ServiceRequestData;
 use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
@@ -162,10 +163,20 @@ class ServiceRequestRequestRepository extends BaseRepository
         });
     }
 
-    /** This entry point is for full responses fetched from ESOZ, never locally assembled drafts. */
-    public function importResource(array $resource, int $personId, ?int $employeeId = null, ?int $divisionId = null): ServiceRequestRequest
+    /**
+     * Store the service request returned by eHealth and finish the submission whose result its status confirms.
+     *
+     * @param  ServiceRequestDetails  $details
+     * @param  int  $personId
+     * @param  int|null  $employeeId
+     * @param  int|null  $divisionId
+     * @return ServiceRequestRequest
+     * @throws Throwable
+     */
+    public function importResource(ServiceRequestDetails $details, int $personId, ?int $employeeId = null, ?int $divisionId = null): ServiceRequestRequest
     {
-        return $this->storageTransaction(function () use ($resource, $personId, $employeeId, $divisionId): ServiceRequestRequest {
+        return $this->storageTransaction(function () use ($details, $personId, $employeeId, $divisionId): ServiceRequestRequest {
+            $resource = (new ServiceRequestMapper())->normalize($details->all());
             $record = $this->storeResource($resource, $personId, $employeeId, $divisionId);
             $this->reconcileSubmissionFromResource($record, $resource);
 
@@ -367,16 +378,19 @@ class ServiceRequestRequestRepository extends BaseRepository
         $record->save();
     }
 
-    public function cacheExecutionResource(array $remote, string $patientUuid, Employee $employee): ?ServiceRequestRequest
+    /**
+     * Store the service request taken into work, null when its patient is not stored locally.
+     *
+     * @param  ServiceRequestDetails  $details
+     * @param  string  $patientUuid
+     * @return ServiceRequestRequest|null
+     * @throws Throwable
+     */
+    public function cacheExecutionResource(ServiceRequestDetails $details, string $patientUuid): ?ServiceRequestRequest
     {
-        $person = Person::whereUuid($patientUuid)->first();
-        $resource = (new ServiceRequestMapper())->normalize($remote);
-        // A summary is insufficient to materialize a new clinical document.
-        if ($person === null || empty($resource['id']) || empty(data_get($resource, 'code.identifier.value'))) {
-            return null;
-        }
+        $personId = Person::whereUuid($patientUuid)->value('id');
 
-        return $this->importResource($resource, $person->id, null, null);
+        return $personId === null ? null : $this->importResource($details, $personId);
     }
 
     public function assertCompletionResourceOwned(string $referralUuid, string $resourceUuid, string $resourceType): Person
@@ -675,15 +689,22 @@ class ServiceRequestRequestRepository extends BaseRepository
         return $employee?->party?->fullName ?? '—';
     }
 
-    public function importPatientResource(array $resource, Person $person): void
+    /**
+     * Store the service request of the patient returned by eHealth. The one with an unfinished submission is left as it is.
+     *
+     * @param  ServiceRequestDetails  $details
+     * @param  Person  $person
+     * @return void
+     * @throws Throwable
+     */
+    public function importPatientResource(ServiceRequestDetails $details, Person $person): void
     {
-        $resource = (new ServiceRequestMapper())->normalize($resource);
-        $this->storageTransaction(function () use ($resource, $person): void {
-            $existing = $this->model->newQuery()->whereUuid($resource['id'])->lockForUpdate()->first();
+        $this->storageTransaction(function () use ($details, $person): void {
+            $existing = $this->model->newQuery()->whereUuid($details->get('id'))->lockForUpdate()->first();
             if ($existing !== null && ($existing->personId !== $person->id || $this->hasPendingSubmission($existing))) {
                 return;
             }
-            $this->importResource($resource, $person->id, $existing?->employeeId, $existing?->divisionId);
+            $this->importResource($details, $person->id, $existing?->employeeId, $existing?->divisionId);
         });
     }
 
@@ -744,15 +765,17 @@ class ServiceRequestRequestRepository extends BaseRepository
     }
 
     /**
-     * @param  array<string, mixed>  $referral
+     * Store the service request found in eHealth unless it is already stored.
+     *
+     * @param  ServiceRequestDetails  $details
+     * @param  Employee  $employee
+     * @param  int  $personId
+     * @return void
+     * @throws Throwable
      */
-    public function storeExternalIfMissing(array $referral, Employee $employee, int $personId): void
+    public function storeExternalIfMissing(ServiceRequestDetails $details, Employee $employee, int $personId): void
     {
-        $resource = (new ServiceRequestMapper())->normalize($referral);
-        if (empty($resource['id'])) {
-            return;
-        }
-        $existing = $this->findByUuid($resource['id']);
+        $existing = $this->findByUuid($details->get('id'));
         if ($existing !== null) {
             if ((int) $existing->personId !== $personId) {
                 throw new InvalidArgumentException('A Service Request UUID already belongs to another patient.');
@@ -760,9 +783,17 @@ class ServiceRequestRequestRepository extends BaseRepository
 
             return;
         }
-        $this->storeResource($resource, $personId, null, $employee->divisionId);
+        $this->storeResource((new ServiceRequestMapper())->normalize($details->all()), $personId, null, $employee->divisionId);
     }
 
+    /**
+     * Store the service requests found in eHealth unless they are already stored.
+     *
+     * @param  list<array{referral: ServiceRequestDetails, employee: Employee}>  $referrals
+     * @param  int  $personId
+     * @return void
+     * @throws Throwable
+     */
     public function storeExternalManyIfMissing(array $referrals, int $personId): void
     {
         $this->storageTransaction(function () use ($referrals, $personId): void {
@@ -1043,6 +1074,9 @@ class ServiceRequestRequestRepository extends BaseRepository
             if ($processed) {
                 $record = $link->linkable;
                 $data = $jobData['response_data'] ?? $jobData['result'] ?? $jobData['data'] ?? [];
+                if ($data instanceof ServiceRequestDetails) {
+                    $data = $data->all();
+                }
                 $data = $data[0] ?? $data;
                 $data = $data['response_data'] ?? $data['result'] ?? $data['data'] ?? $data;
                 $data = $data[0] ?? $data;

@@ -21,12 +21,14 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Mockery;
 use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\TestCase;
 
 class ServiceRequestSubmissionTest extends TestCase
 {
     use BuildsCarePlanResponses;
+    use BuildsServiceRequestResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
 
@@ -71,11 +73,11 @@ class ServiceRequestSubmissionTest extends TestCase
         [$repository, $record] = $this->context();
         $before = $repository->getResource($record);
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn(['status' => 'pending', 'job_id' => 'synthetic-job']);
+        $response->shouldReceive('validate')->once()->andReturn($this->submittedJob('synthetic-job'));
         $this->assertNull(RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'entered_in_error'], fn () => $response, 'service_request:cancel'));
         $this->assertSame($before, $repository->getResource($record));
         $link = $record->ehealthLinks()->firstOrFail();
-        $this->assertSame('/api/jobs/synthetic-job', $link->href);
+        $this->assertSame('/jobs/synthetic-job', $link->href);
         $this->assertSame('service_request:cancel', $link->job->request_data['requiredScope']);
         $this->assertFalse($repository->toPatientRegistryRow($record)['canCancel']);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
@@ -97,7 +99,7 @@ class ServiceRequestSubmissionTest extends TestCase
         [$repository, $record, $user, $person] = $this->context();
         $api = Mockery::mock(ServiceRequestApi::class);
         $api->shouldReceive('recall')->once()->with($person->uuid, $record->uuid, ['signed_data' => 'synthetic-signature', 'signed_data_encoding' => 'base64'])
-            ->andReturn(new EHealthResponse(new \GuzzleHttp\Psr7\Response(202, [], json_encode(['data' => ['job_id' => 'synthetic-recall']], JSON_THROW_ON_ERROR)), \App\Classes\eHealth\Api\Job::validateSubmissionResponse(...)));
+            ->andReturn($this->submittedJobResponse('synthetic-recall'));
         $this->instance(ServiceRequestApi::class, $api);
         $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->recallReferral($person->uuid, $record->uuid, [
             'signed_data' => 'synthetic-signature',
@@ -106,7 +108,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertTrue($result['submissionPending']);
         $this->assertSame('active', $record->fresh()->status);
         $link = $record->ehealthLinks()->firstOrFail();
-        $this->assertSame('/api/jobs/synthetic-recall', $link->href);
+        $this->assertSame('/jobs/synthetic-recall', $link->href);
         $this->assertSame('service_request:recall', $link->job->request_data['requiredScope']);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'processed', 'result' => ['id' => $record->uuid, 'status' => 'recalled']], $user);
@@ -122,8 +124,8 @@ class ServiceRequestSubmissionTest extends TestCase
         $record = $repository->storeResource($resource, $person->id);
         $repository->saveStatus($record, 'in_progress');
         $api = Mockery::mock(ServiceRequestApi::class);
-        $api->shouldReceive('cancelUsage')->once()->with($record->uuid, $person->uuid)
-            ->andReturn(new EHealthResponse(new \GuzzleHttp\Psr7\Response(202, [], json_encode(['data' => ['job_id' => 'release-job']], JSON_THROW_ON_ERROR)), \App\Classes\eHealth\Api\Job::validateSubmissionResponse(...)));
+        $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
+            ->andReturn($this->submittedJobResponse('release-job'));
         $this->instance(ServiceRequestApi::class, $api);
         $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->cancelUsage($record->uuid, $person->uuid, ['explanatory_letter' => 'Synthetic explanation']);
         $this->assertTrue($result['submissionPending']);
@@ -145,8 +147,8 @@ class ServiceRequestSubmissionTest extends TestCase
         $record = $repository->storeResource($resource, $person->id);
         $repository->saveStatus($record, 'in_progress');
         $api = Mockery::mock(ServiceRequestApi::class);
-        $api->shouldReceive('cancelUsage')->once()->with($record->uuid, $person->uuid)
-            ->andReturn(new EHealthResponse(new \GuzzleHttp\Psr7\Response(202, [], json_encode(['data' => ['job_id' => 'failed-release']], JSON_THROW_ON_ERROR)), \App\Classes\eHealth\Api\Job::validateSubmissionResponse(...)));
+        $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
+            ->andReturn($this->submittedJobResponse('failed-release'));
         $this->instance(ServiceRequestApi::class, $api);
         app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->cancelUsage($record->uuid, $person->uuid);
         $link = $record->ehealthLinks()->firstOrFail();
@@ -222,7 +224,10 @@ class ServiceRequestSubmissionTest extends TestCase
     public function test_accepted_response_without_a_job_link_and_transport_timeout_do_not_allow_resubmission(): void
     {
         [$repository, $record] = $this->context();
-        $response = new EHealthResponse(new \GuzzleHttp\Psr7\Response(202, [], json_encode(['data' => ['id' => $record->uuid, 'status' => 'active']], JSON_THROW_ON_ERROR)), \App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
+        $response = new EHealthResponse(
+            new Response(202, [], json_encode(['data' => ['id' => $record->uuid, 'status' => 'active']], JSON_THROW_ON_ERROR)),
+            static fn (): array => throw ValidationException::withMessages(['links' => 'The links field is required.'])
+        );
         $this->assertNull(RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'recalled'], fn () => $response));
         $this->assertSame('active', $record->fresh()->status);
         $this->assertTrue($repository->hasPendingSubmission($record));

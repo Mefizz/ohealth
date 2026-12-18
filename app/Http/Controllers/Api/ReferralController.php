@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
-use App\Classes\eHealth\Api\ServiceRequest;
+use App\Classes\eHealth\EHealth;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class ReferralController extends Controller
@@ -36,9 +37,9 @@ class ReferralController extends Controller
 
         return $this->respond(
             'search',
-            fn (): array => \App\Classes\eHealth\EHealth::serviceRequest()->searchForServiceRequestsByParams(
+            fn (): array => EHealth::serviceRequest()->searchForServiceRequestsByParams(
                 ['requisition' => $validated['requisition']]
-            )->getData(),
+            )->validate()->all(),
             ['requisition' => $validated['requisition']]
         );
     }
@@ -201,7 +202,7 @@ class ReferralController extends Controller
                 'success' => false,
                 'message' => $exception->getMessage(),
             ], 502);
-        } catch (\Illuminate\Validation\ValidationException $exception) {
+        } catch (ValidationException $exception) {
             return response()->json(['success' => false, 'message' => $exception->getMessage(), 'errors' => $exception->errors()], 422);
         } catch (Throwable $exception) {
             Log::channel('e_health_errors')->error(

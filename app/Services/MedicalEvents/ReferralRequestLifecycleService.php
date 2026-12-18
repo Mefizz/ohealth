@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Services\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
 use App\Enums\Person\DeviceRequestStatus;
 use App\Enums\Person\ServiceRequestStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\RemoteEHealthLinksProcessing;
@@ -21,7 +23,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Concerns\ResolvesEmployeeContext;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Carbon\Carbon;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
@@ -150,8 +151,8 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
                     $carePlan->uuid,
                     (string) $activity->uuid
                 );
-                $this->runPrequalify(
-                    EHealth::serviceRequest()->prequalify($carePlan->person->uuid, $prequalifyPayload)
+                $this->assertProgramsQualified(
+                    EHealth::serviceRequest()->prequalify($carePlan->person->uuid, $prequalifyPayload)->validate()
                 );
             }
 
@@ -308,12 +309,13 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
             return;
         }
 
-        $mapper = $kind === 'service_request' ? Fhir::serviceRequest() : Fhir::deviceRequest();
-        $api = $kind === 'service_request' ? EHealth::serviceRequest() : EHealth::deviceRequest();
-        $this->runPrequalify($api->prequalify(
-            (string) $personUuid,
-            $mapper->toPrequalifyPayload($dbData, $uuids, null, null)
-        ));
+        if ($kind === 'service_request') {
+            $payload = Fhir::serviceRequest()->toPrequalifyPayload($dbData, $uuids);
+            $this->assertProgramsQualified(EHealth::serviceRequest()->prequalify((string) $personUuid, $payload)->validate());
+        } else {
+            $payload = Fhir::deviceRequest()->toPrequalifyPayload($dbData, $uuids, null, null);
+            $this->runPrequalify(EHealth::deviceRequest()->prequalify((string) $personUuid, $payload));
+        }
     }
 
     private function assertDraftEditable(ServiceRequestRequest $draft): void
@@ -485,7 +487,14 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
     }
 
     /**
+     * Store the referral as eHealth keeps it.
+     *
+     * @param  CarePlan|Encounter  $contextModel
+     * @param  CarePlanActivity|null  $activity
+     * @param  ServiceRequestRequest|DeviceRequestRequest  $requestRecord
+     * @param  string  $kind
      * @param  array<string, mixed>  $localDbData
+     * @param  ServiceRequestDetails|array|null  $remote  Requested from eHealth when not given
      * @return array<string, mixed>
      */
     public function syncReferralFromRemote(
@@ -494,11 +503,14 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         ServiceRequestRequest|DeviceRequestRequest $requestRecord,
         string $kind,
         array $localDbData,
-        ?array $remote = null
+        ServiceRequestDetails|array|null $remote = null
     ): array {
         $personUuid = $contextModel instanceof CarePlan ? $contextModel->person->uuid : Repository::serviceRequest()->person((int) $contextModel->person_id)?->uuid;
         $remote ??= $this->fetchRemoteReferral((string) $personUuid, (string) $requestRecord->uuid, $kind);
-        $dbData = array_merge($localDbData, $this->mapRemoteReferralFields($remote, $kind));
+        $dbData = array_merge(
+            $localDbData,
+            $this->mapRemoteReferralFields($remote instanceof ServiceRequestDetails ? $remote->all() : $remote, $kind)
+        );
 
         $dbData['employee_id'] = $localDbData['employee_id'] ?? $requestRecord->employeeId;
         $dbData['division_id'] = $localDbData['division_id'] ?? $requestRecord->divisionId;
@@ -512,8 +524,8 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
                 : $contextModel->uuid);
 
         $personId = $contextModel instanceof CarePlan ? $contextModel->personId : $contextModel->person_id;
-        if ($kind === 'service_request') {
-            Repository::serviceRequest()->importResource(Fhir::serviceRequest()->normalize($remote), (int) $personId, $dbData['employee_id'], $dbData['division_id']);
+        if ($remote instanceof ServiceRequestDetails) {
+            Repository::serviceRequest()->importResource($remote, (int) $personId, $dbData['employee_id'], $dbData['division_id']);
         } else {
             $this->persistSignedReferral($dbData, $kind, (int) $personId);
         }
@@ -537,15 +549,8 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         }
 
         try {
-            $response = $kind === 'service_request'
-                ? EHealth::serviceRequest()->getById((string) $personUuid, (string) $requestRecord->uuid)
-                : EHealth::deviceRequest()->getById((string) $personUuid, (string) $requestRecord->uuid);
-            $remote = $response->getData();
-        } catch (EHealthResponseException|EHealthValidationException) {
-            return false;
-        }
-
-        if ($remote === []) {
+            $remote = $this->fetchRemoteReferral((string) $personUuid, (string) $requestRecord->uuid, $kind);
+        } catch (EHealthResponseException|EHealthValidationException|ValidationException) {
             return false;
         }
 
@@ -561,14 +566,21 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
     }
 
     /**
-     * @return array<string, mixed>
+     * Get the referral from eHealth.
+     *
+     * @param  string  $personUuid
+     * @param  string  $requestUuid
+     * @param  string  $kind
+     * @return ServiceRequestDetails|array<string, mixed>  An array for a device request
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException
      */
-    public function fetchRemoteReferral(string $personUuid, string $requestUuid, string $kind): array
+    public function fetchRemoteReferral(string $personUuid, string $requestUuid, string $kind): ServiceRequestDetails|array
     {
-        $response = $kind === 'service_request'
-            ? EHealth::serviceRequest()->getById($personUuid, $requestUuid)
-            : EHealth::deviceRequest()->getById($personUuid, $requestUuid);
+        if ($kind === 'service_request') {
+            return EHealth::serviceRequest()->getById($personUuid, $requestUuid)->validate();
+        }
 
+        $response = EHealth::deviceRequest()->getById($personUuid, $requestUuid);
         $remote = $response->getData();
         if ($remote === []) {
             throw new EHealthResponseException($response);
@@ -823,16 +835,18 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
      * present, otherwise default to active and enrich requisition from GET by id.
      *
      * @param  array<string, mixed>  $dbData
-     * @param  array<string, mixed>  $finalResponse
+     * @param  ServiceRequestDetails|array<string, mixed>  $finalResponse
      * @return array<string, mixed>
      */
     public function persistAfterSignedCreate(
         array $dbData,
-        array $finalResponse,
+        ServiceRequestDetails|array $finalResponse,
         string $kind,
         int $personId
     ): array {
-        $entity = $this->extractSignedCreateEntity($finalResponse);
+        $entity = $finalResponse instanceof ServiceRequestDetails
+            ? $finalResponse->all()
+            : $this->extractSignedCreateEntity($finalResponse);
 
         $entityStatus = strtolower((string) ($entity['status'] ?? ''));
         $jobEnvelopeStatuses = ['processed', 'completed', 'success', 'pending', 'processing', 'accepted', 'queued'];
@@ -856,7 +870,7 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
                 $personUuid = Repository::serviceRequest()->person($personId)?->uuid;
                 if (is_string($personUuid) && $personUuid !== '') {
                     $remote = $this->fetchRemoteReferral($personUuid, (string) $dbData['uuid'], $kind);
-                    $mapped = $this->mapRemoteReferralFields($remote, $kind);
+                    $mapped = $this->mapRemoteReferralFields($remote instanceof ServiceRequestDetails ? $remote->all() : $remote, $kind);
 
                     if (!empty($mapped['request_number'])) {
                         $dbData['request_number'] = $mapped['request_number'];
@@ -1007,13 +1021,9 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         // Qualify must block process when program is present (TV 3.17.3.2 / 3.17.3.3.2).
         if (!$alreadyUsed && $programId) {
             try {
-                $qualifyResponse = EHealth::serviceRequest()->qualify($referralUuid, [
-                    'programs' => [$payload['program']],
-                ])->getData();
-                $resolvedQualify = $this->jobResolver->resolve(
-                    is_array($qualifyResponse) ? $qualifyResponse : []
+                $this->assertProgramsQualified(
+                    EHealth::serviceRequest()->qualify($referralUuid, ['programs' => [$payload['program']]])->validate()
                 );
-                $this->jobResolver->assertPrequalifyValid($resolvedQualify);
             } catch (EHealthValidationException $e) {
                 throw new RuntimeException(
                     __('care-plan.referral_qualify_blocked', [
@@ -1036,10 +1046,10 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         }
 
         // Use Service Request (взяти в роботу)
-        $response = $remote;
+        $response = $remote->all();
         if (!$alreadyUsed) {
             if ($model === null || $model->detailsSyncedAt === null) {
-                $model = Repository::serviceRequest()->cacheExecutionResource($remote, $patientUuid, $employee) ?? $model;
+                $model = Repository::serviceRequest()->cacheExecutionResource($remote, $patientUuid) ?? $model;
                 if ($model !== null && $model->detailsSyncedAt === null) {
                     throw new InvalidArgumentException(__('care-plan.referral_full_details_required'));
                 }
@@ -1050,11 +1060,11 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
             }
         }
 
-        if ($model === null && $patientUuid !== null) {
-            $model = Repository::serviceRequest()->cacheExecutionResource(array_replace($remote, $this->extractSignedCreateEntity($response)), $patientUuid, $employee);
-        }
-        if ($model !== null && $alreadyUsed) {
-            Repository::serviceRequest()->applyExecutionResult($model, $response, $programId);
+        if ($alreadyUsed) {
+            $model ??= Repository::serviceRequest()->cacheExecutionResource($remote, $patientUuid);
+            if ($model !== null) {
+                Repository::serviceRequest()->applyExecutionResult($model, $response, $programId);
+            }
         }
 
         return $response;
@@ -1091,15 +1101,14 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
             throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
         }
         if ($model === null || $model->detailsSyncedAt === null) {
-            $detail = EHealth::serviceRequest()->getById($person->uuid, $referralUuid, preserveApiKeys: true)->validate();
-            $detail = (new ServiceRequestMapper())->normalize($detail[0] ?? $detail);
-            if (($detail['id'] ?? null) !== $referralUuid) {
+            $details = EHealth::serviceRequest()->getById($person->uuid, $referralUuid)->validate();
+            if ($details->get('id') !== $referralUuid) {
                 throw new InvalidArgumentException(__('care-plan.referral_full_details_required'));
             }
-            $localStatus = $model?->status ?? $detail['status'];
-            $model = Repository::serviceRequest()->importResource($detail, $person->id, $model?->employeeId, $model?->divisionId);
+            $localStatus = $model?->status ?? $details->get('status');
+            $model = Repository::serviceRequest()->importResource($details, $person->id, $model?->employeeId, $model?->divisionId);
             // Full detail owns the clinical status; omitted execution metadata does not undo an acknowledged local use.
-            if ($detail['status'] === 'active' && !isset($detail['programProcessingStatus'])) {
+            if ($details->get('status') === ServiceRequestStatus::ACTIVE->value && $details->get('program_processing_status') === null) {
                 Repository::serviceRequest()->saveStatus($model, $localStatus);
             }
         }
@@ -1160,7 +1169,7 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         return $this->submitServiceRequestOperation(
             $this->signedServiceRequestRecord($patientId, $referralUuid),
             ['status' => 'active', 'programProcessingStatus' => 'new'],
-            fn () => EHealth::serviceRequest()->cancelUsage($referralUuid, $patientId),
+            fn () => EHealth::serviceRequest()->cancelUsage($referralUuid),
             'service_request:use',
             ['localStatus' => 'active', 'releaseExplanation' => $payload['explanatory_letter'] ?? null]
         );
@@ -1186,12 +1195,11 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
             throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
         }
         if ($record->detailsSyncedAt === null) {
-            $detail = EHealth::serviceRequest()->getById($patientUuid, $referralUuid)->validate();
-            $detail = (new ServiceRequestMapper())->normalize($detail[0] ?? $detail);
-            if (($detail['id'] ?? null) !== $referralUuid) {
+            $details = EHealth::serviceRequest()->getById($patientUuid, $referralUuid)->validate();
+            if ($details->get('id') !== $referralUuid) {
                 throw new InvalidArgumentException(__('care-plan.referral_full_details_required'));
             }
-            $record = $repository->importResource($detail, $record->personId, $record->employeeId, $record->divisionId);
+            $record = $repository->importResource($details, $record->personId, $record->employeeId, $record->divisionId);
         }
 
         return $record;
@@ -1206,24 +1214,32 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         return $response;
     }
 
+    /**
+     * Submit a change of the referral to eHealth. The result of a local referral is tracked by its submission.
+     *
+     * @param  ServiceRequestRequest|null  $record  Null when the referral is not stored locally
+     * @param  array<string, mixed>  $changes
+     * @param  callable(): EHealthResponse  $send
+     * @param  string  $requiredScope
+     * @param  array<string, mixed>  $operationContext
+     * @return array<string, mixed>  Changed referral or the pending job
+     */
     private function submitServiceRequestOperation(?ServiceRequestRequest $record, array $changes, callable $send, string $requiredScope, array $operationContext): array
     {
         if ($record !== null) {
             $result = RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope, $operationContext);
 
-            return $result ?? ['submissionPending' => true];
-        }
-        // A remote-only API consumer receives the native receipt; there is no local resource to advance.
-        $response = $send();
-        $data = $response->getData();
-        if (!empty($data['error']) || in_array(strtolower((string) ($data['status'] ?? '')), ['failed', 'rejected', 'error'], true)) {
-            return $this->resolveMutation($data);
-        }
-        $jobLink = collect($data['links'] ?? [])->contains(static fn (array $link): bool => str_contains(strtolower((string) ($link['href'] ?? '')), '/jobs/'));
-        if ($response->getStatusCode() === 202 || $jobLink || isset($data['job_id']) || in_array(strtolower((string) ($data['status'] ?? '')), ['pending', 'processing', 'accepted', 'queued'], true)) {
-            return ['submissionPending' => true] + $data;
+            return match (true) {
+                $result === null => ['submissionPending' => true],
+                $result instanceof ServiceRequestDetails => $result->all(),
+                default => $result,
+            };
         }
 
-        return $this->resolveMutation($data);
+        $result = $send()->validate();
+
+        return $result instanceof ServiceRequestDetails
+            ? $result->all()
+            : ['submissionPending' => true] + $this->resolveMutation($result);
     }
 }

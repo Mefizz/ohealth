@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace App\Livewire\EncounterPackage\Concerns;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Enums\JobStatus;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -206,7 +206,12 @@ trait ManagesIncomingReferralSelection
         $this->resetValidation('form.encounter.referralNumber');
     }
 
-    /** Read every requisition page and keep only usable matches for the locked patient context. */
+    /**
+     * Read every requisition page and keep only usable matches for the locked patient context.
+     *
+     * @param  string  $cleanNumber
+     * @return array<string, ServiceRequestDetails>
+     */
     private function searchIncomingReferralMatches(string $cleanNumber): array
     {
         $results = [];
@@ -230,17 +235,22 @@ trait ManagesIncomingReferralSelection
         return $results;
     }
 
-    /** Validate complete snapshots before import; the repository preserves any pending local operation. */
+    /**
+     * Import the full matches; the repository preserves any pending local operation.
+     *
+     * @param  array<string, ServiceRequestDetails>  $results
+     * @param  Person  $patient
+     * @return void
+     */
     private function importIncomingReferralMatches(array $results, Person $patient): void
     {
         foreach (array_keys($results) as $uuid) {
             $details = EHealth::serviceRequest()->getById($this->patientUuid, $uuid)->validate();
-            $resource = (new ServiceRequestMapper())->normalize($details);
-            if (($resource['id'] ?? '') !== $uuid
-                || data_get($resource, 'subject.identifier.value') !== $this->patientUuid) {
+            if ($details->get('id') !== $uuid
+                || data_get($details, 'subject.identifier.value') !== $this->patientUuid) {
                 throw new RuntimeException(__('encounters.messages.referral_not_found'));
             }
-            Repository::serviceRequest()->importPatientResource($resource, $patient);
+            Repository::serviceRequest()->importPatientResource($details, $patient);
         }
     }
 

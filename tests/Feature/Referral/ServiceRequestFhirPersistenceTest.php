@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
-use App\Core\Arr;
 use App\Livewire\DiagnosticReport\DiagnosticReportCreate;
 use App\Livewire\EncounterPackage\EncounterPackageComponent;
 use App\Livewire\Procedure\ProcedureCreate;
@@ -21,10 +21,12 @@ use InvalidArgumentException;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 class ServiceRequestFhirPersistenceTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     private function person(): Person
@@ -197,7 +199,7 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $person = $this->person();
         $resource = $this->resource();
         $resource['subject'] = ['identifier' => ['value' => $person->uuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]]]];
-        $this->mockReferralDetails($person, $resource['id'], Arr::toSnakeCase($resource));
+        $this->mockReferralDetails($person, $resource['id'], $resource);
         $component = $this->referralSearchComponent($person, $resource['id'], $componentClass);
 
         $details = (new ReflectionMethod($component, 'getSearchedElectronicReferral'))->invoke($component, $resource['id']);
@@ -247,15 +249,17 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $this->assertDatabaseMissing('service_request_requests', ['uuid' => $uuid]);
     }
 
-    public function test_single_item_detail_list_is_unwrapped_before_import(): void
+    public function test_selected_referral_keeps_the_validated_ehealth_details(): void
     {
         $person = $this->person();
-        $resource = $this->resource();
-        $native = Arr::toSnakeCase($resource);
-        $this->mockReferralDetails($person, $resource['id'], [$native]);
+        $resource = $this->serviceRequestResponseData($this->resource(), $person->uuid);
+        $this->mockReferralDetails($person, $resource['id'], $resource);
         $component = $this->referralSearchComponent($person, $resource['id']);
 
-        $this->assertSame($native, (new ReflectionMethod($component, 'getSearchedElectronicReferral'))->invoke($component, $resource['id']));
+        $details = (new ReflectionMethod($component, 'getSearchedElectronicReferral'))->invoke($component, $resource['id']);
+
+        $this->assertInstanceOf(ServiceRequestDetails::class, $details);
+        $this->assertSame($resource, $details->all());
     }
 
     public static function mismatchedReferralDetails(): array
@@ -271,10 +275,11 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $uuid = $resource['id'];
         if ($field === 'id') {
             $resource['id'] = (string) Str::uuid();
+            $resource['subject'] = ['identifier' => ['value' => $person->uuid]];
         } else {
             $resource['subject'] = ['identifier' => ['value' => (string) Str::uuid()]];
         }
-        $this->mockReferralDetails($person, $uuid, Arr::toSnakeCase($resource));
+        $this->mockReferralDetails($person, $uuid, $resource);
         $component = $this->referralSearchComponent($person, $uuid);
 
         try {
@@ -318,8 +323,8 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     private function mockReferralDetails(Person $person, string $uuid, array $details): void
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($details);
+        $response->shouldReceive('validate')->once()->andReturn($this->serviceRequestDetails($details));
         $this->mock(PatientServiceRequestApi::class)->shouldReceive('getById')->once()
-            ->with($person->uuid, $uuid, [], true)->andReturn($response);
+            ->with($person->uuid, $uuid)->andReturn($response);
     }
 }

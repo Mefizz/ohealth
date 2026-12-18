@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -95,14 +96,17 @@ class ReferralIndex extends Component
                         'page' => $page,
                         'page_size' => 100,
                     ]);
-                    $referrals = $response->validate();
-                    $results = [...$results, ...($referrals['data'] ?? $referrals)];
+                    $results = [...$results, ...$response->validate()];
                     $totalPages = (int) ($response->getPaging()['total_pages'] ?? 1);
                     $page++;
                 } while ($page <= $totalPages);
             }
 
-            $this->searchResults = collect($results)->unique('id')->values()->all();
+            $this->searchResults = collect($results)
+                ->unique('id')
+                ->map(static fn (ServiceRequestDetails $serviceRequest): array => $serviceRequest->all())
+                ->values()
+                ->all();
             $this->hasSearched = true;
             $this->restoreCompletionTracking();
         } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException $e) {

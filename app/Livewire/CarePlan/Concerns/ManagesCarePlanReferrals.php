@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Concerns;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth as SubmissionApi;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
@@ -1151,10 +1152,15 @@ trait ManagesCarePlanReferrals
     }
 
     /**
-     * @param  array<string, mixed>  $finalResponse
+     * Store the status eHealth confirmed, the expected one when the response has none.
+     *
+     * @param  ServiceRequestDetails|array<string, mixed>  $finalResponse
+     * @param  ServiceRequestRequest|DeviceRequestRequest  $record
+     * @param  ServiceRequestStatus  $fallback
+     * @return void
      */
     protected function persistReferralStatusFromJob(
-        array $finalResponse,
+        ServiceRequestDetails|array $finalResponse,
         ServiceRequestRequest|DeviceRequestRequest $record,
         ServiceRequestStatus $fallback
     ): void {

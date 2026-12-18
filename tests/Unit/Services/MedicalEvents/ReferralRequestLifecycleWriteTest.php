@@ -10,10 +10,13 @@ use App\Classes\eHealth\EHealthResponse;
 use App\Services\MedicalEvents\EHealthJobResolver;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 class ReferralRequestLifecycleWriteTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
+
     public function test_submit_signed_create_routes_service_and_device_requests(): void
     {
         $payload = [
@@ -22,8 +25,8 @@ class ReferralRequestLifecycleWriteTest extends TestCase
         ];
 
         $serviceResponse = Mockery::mock(EHealthResponse::class);
-        $serviceResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $serviceResponse->shouldReceive('getData')->once()->andReturn(['id' => 'sr-uuid', 'status' => 'active']);
+        $serviceResponse->shouldReceive('validate')->once()
+            ->andReturn($this->serviceRequestDetails(['id' => 'sr-uuid', 'status' => 'active']));
         $serviceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $serviceApi->shouldReceive('createSigned')->once()->with('person-uuid', $payload)->andReturn($serviceResponse);
         $this->instance(ServiceRequestApi::class, $serviceApi);
@@ -62,11 +65,11 @@ class ReferralRequestLifecycleWriteTest extends TestCase
         ];
 
         $cancelResponse = Mockery::mock(EHealthResponse::class);
-        $cancelResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $cancelResponse->shouldReceive('getData')->once()->andReturn(['status' => 'entered-in-error']);
+        $cancelResponse->shouldReceive('validate')->once()
+            ->andReturn($this->serviceRequestDetails(['status' => 'entered-in-error']));
         $recallResponse = Mockery::mock(EHealthResponse::class);
-        $recallResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $recallResponse->shouldReceive('getData')->once()->andReturn(['status' => 'recalled']);
+        $recallResponse->shouldReceive('validate')->once()
+            ->andReturn($this->serviceRequestDetails(['status' => 'recalled']));
 
         $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $api->shouldReceive('cancel')->once()->with('person-uuid', 'sr-uuid', array_intersect_key($cancelPayload, array_flip(['signed_data', 'signed_data_encoding'])))->andReturn($cancelResponse);
@@ -96,29 +99,14 @@ class ReferralRequestLifecycleWriteTest extends TestCase
         $resolver->shouldNotReceive('resolve');
         $this->instance(EHealthJobResolver::class, $resolver);
         $api = Mockery::mock(ServiceRequestApi::class);
-        $pending = [
-            [],
-            ['id' => 'sr-uuid', 'status' => 'active'],
-            ['job_id' => 'synthetic-job'],
-            ['links' => [['href' => '/service_requests/sr-uuid'], ['href' => '/jobs/synthetic-job']]],
-            ['status' => 'pending'],
-            ['status' => 'accepted'],
-            ['status' => 'queued'],
-        ];
-        foreach ($pending as $index => $data) {
-            $response = new EHealthResponse(new \GuzzleHttp\Psr7\Response($index < 2 ? 202 : 200, [], json_encode(['data' => $data], JSON_THROW_ON_ERROR)));
-            $api->shouldReceive('createSigned')->once()->andReturn($response);
-            $api->shouldReceive('cancel')->once()->andReturn($response);
-            $api->shouldReceive('recall')->once()->andReturn($response);
-        }
+        $api->shouldReceive('createSigned', 'cancel', 'recall')->once()->andReturn($this->submittedJobResponse('synthetic-job'));
         $this->instance(ServiceRequestApi::class, $api);
         $service = app(ReferralRequestLifecycleService::class);
-        foreach ($pending as $data) {
-            $payload = ['signed_data' => 'synthetic-signature', 'explanatory_letter' => 'Synthetic explanation'];
-            $this->assertSame(['submissionPending' => true] + $data, $service->submitSignedCreate('service_request', 'person-uuid', 'synthetic-signature'));
-            $this->assertSame(['submissionPending' => true] + $data, $service->submitSignedCancel('service_request', 'person-uuid', 'sr-uuid', $payload));
-            $this->assertSame(['submissionPending' => true] + $data, $service->submitSignedRecall('person-uuid', 'sr-uuid', $payload));
-        }
+        $payload = ['signed_data' => 'synthetic-signature', 'explanatory_letter' => 'Synthetic explanation'];
+        $receipt = ['submissionPending' => true] + $this->submittedJob('synthetic-job');
+        $this->assertSame($receipt, $service->submitSignedCreate('service_request', 'person-uuid', 'synthetic-signature'));
+        $this->assertSame($receipt, $service->submitSignedCancel('service_request', 'person-uuid', 'sr-uuid', $payload));
+        $this->assertSame($receipt, $service->submitSignedRecall('person-uuid', 'sr-uuid', $payload));
     }
 
     public function test_recall_requires_an_explanatory_letter(): void

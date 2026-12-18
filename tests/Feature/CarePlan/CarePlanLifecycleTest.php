@@ -616,7 +616,7 @@ class CarePlanLifecycleTest extends TestCase
         $snapshot = \App\Core\Arr::toSnakeCase(Repository::carePlanActivity()->getResource($activity->id));
         $snapshotResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
         $snapshotResponse->shouldReceive('getData', 'validate')->andReturn($snapshot);
-        $mockActivityApi->shouldReceive('getDetails')->once()->with($this->person->uuid, $carePlan->uuid, $activity->uuid, true)->andReturn($snapshotResponse);
+        $mockActivityApi->shouldReceive('getDetails')->once()->with($this->person->uuid, $carePlan->uuid, $activity->uuid)->andReturn($snapshotResponse);
 
         // API-007-006-0005: cancel signs create-shaped activity + detail.status_reason; PATCH is signed_data only
         $mockSignatureService->shouldReceive('signData')

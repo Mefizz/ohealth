@@ -129,7 +129,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
             'uuid' => $resource['id'], 'title' => 'Legacy before import', 'status' => 'active',
         ]);
         $repository = app(CarePlanRepository::class);
-        $imported = $repository->syncWithActivities($this->carePlanDetails($resource), [], $person->id, $legalEntity->id);
+        $imported = $repository->syncWithActivities($this->carePlanDetails($resource), $this->activityList([]), $person->id, $legalEntity->id);
 
         $this->assertSame($legacy->id, $imported->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereLegalEntityId($legalEntity->id)->count());

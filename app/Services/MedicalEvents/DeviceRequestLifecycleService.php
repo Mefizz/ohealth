@@ -129,11 +129,10 @@ class DeviceRequestLifecycleService extends EHealthRequestLifecycleService imple
         }
         Gate::authorize('manageActivities', $localPlan);
         $plan = EHealth::carePlan()->getDetails($person->uuid, $carePlanUuid)->validate()->all();
-        $activity = \App\Core\Arr::toSnakeCase(EHealth::carePlanActivity()->getDetails($person->uuid, $carePlanUuid, $activityUuid)->validate());
-        $detail = $activity['detail'] ?? $activity;
+        $detail = EHealth::carePlanActivity()->getDetails($person->uuid, $carePlanUuid, $activityUuid)->validate()->get('detail');
         if (($plan['status'] ?? '') !== 'active'
-            || !in_array($detail['status'] ?? $activity['status'] ?? '', ['scheduled', 'in-progress', 'active'], true)
-            || ($detail['kind'] ?? $activity['kind'] ?? '') !== 'device_request') {
+            || !in_array($detail['status'], ['scheduled', 'in-progress', 'active'], true)
+            || $detail['kind'] !== 'device_request') {
             $this->invalid('activity', __('device-requests.validation.inactive_plan'));
         }
         foreach ([$plan['period'] ?? [], $detail['scheduled_period'] ?? []] as $period) {

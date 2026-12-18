@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace App\Traits;
 
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
-use App\Core\Arr;
 use App\Repositories\Repository;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -88,33 +89,45 @@ trait SynchronizesCarePlans
         return new CarePlanGetMany($summaries);
     }
 
-    protected function fetchAllActivityResources(string $patientUuid, string $planUuid, array $query = [], ?string $token = null): array
+    /**
+     * Fetch the details of every activity of the care plan.
+     *
+     * @param  string  $patientUuid
+     * @param  string  $planUuid
+     * @param  array  $query
+     * @param  string|null  $token
+     * @return CarePlanActivityGetMany
+     * @throws ValidationException When eHealth repeats an activity on another page or returns another one
+     */
+    protected function fetchAllActivityResources(string $patientUuid, string $planUuid, array $query = [], ?string $token = null): CarePlanActivityGetMany
     {
         $api = EHealth::carePlanActivity();
         if ($token !== null) {
             $api->withToken($token);
         }
-        $resources = [];
+        $activities = [];
         for ($page = 1; ; $page++) {
             $response = $api->getSummary($patientUuid, $planUuid, array_replace($query, ['page' => $page]));
+            /** @var CarePlanActivityGetMany $items */
             $items = $response->validate();
             foreach ($items as $item) {
-                $id = Arr::toCamelCase($item)['id'];
-                if (isset($resources[$id])) {
+                $id = $item->get('id');
+                if (isset($activities[$id])) {
                     throw ValidationException::withMessages(['paging' => 'Activity pagination repeated a resource.']);
                 }
-                $resource = $api->getDetails($patientUuid, $planUuid, $id)->validate();
-                if ($resource['id'] !== $id) {
+                /** @var CarePlanActivityDetails $details */
+                $details = $api->getDetails($patientUuid, $planUuid, $id)->validate();
+                if ($details->get('id') !== $id || data_get($details, 'care_plan.identifier.value') !== $planUuid) {
                     throw ValidationException::withMessages(['id' => 'Activity details do not match the requested resource.']);
                 }
-                $resources[$id] = $resource;
+                $activities[$id] = $details;
             }
             $lastPage = $response->getPaging()['total_pages'] ?? null;
-            if ($items === [] || ($lastPage !== null && $page >= (int) $lastPage)) {
+            if ($items->isEmpty() || ($lastPage !== null && $page >= (int) $lastPage)) {
                 break;
             }
         }
 
-        return array_values($resources);
+        return new CarePlanActivityGetMany(array_values($activities));
     }
 }

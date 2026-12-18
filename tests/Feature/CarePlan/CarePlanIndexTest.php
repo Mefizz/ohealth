@@ -183,7 +183,7 @@ class CarePlanIndexTest extends TestCase
 
         // Mock CarePlanActivity summary sync (called inside syncActivities)
         $activitySummaryResponse = Mockery::mock(EHealthResponse::class);
-        $activitySummaryResponse->shouldReceive('validate')->andReturn([]);
+        $activitySummaryResponse->shouldReceive('validate')->andReturn($this->activityList([]));
         $activitySummaryResponse->shouldReceive('getPaging')->andReturn([]);
         $activitySummaryResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockActivityApi->shouldReceive('getSummary')->andReturn($activitySummaryResponse);

@@ -5,16 +5,20 @@ declare(strict_types=1);
 namespace Tests\Unit\Repositories;
 
 use App\Classes\eHealth\Api\CarePlanActivity as ActivityApi;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
 use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Validation\ValidationException;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 
 /** Contract scenarios retained after moving payload construction out of repositories. */
 class CarePlanActivityRepositoryTest extends TestCase
 {
+    use BuildsCarePlanResponses;
+
     public function test_device_request_quantity_is_integer_in_payload(): void
     {
         $resource = $this->fixture();
@@ -92,20 +96,20 @@ class CarePlanActivityRepositoryTest extends TestCase
         $this->assertSame($base, $signed);
     }
 
-    public function test_normalized_read_wraps_author_object_as_list(): void
+    public function test_response_with_an_author_object_instead_of_the_documented_list_is_rejected(): void
     {
-        $raw = Arr::toSnakeCase($this->fixture());
+        $raw = $this->activityResponseData($this->fixture());
         $raw['author'] = $raw['author'][0];
         $api = new class extends ActivityApi
         {
-            public function normalize(EHealthResponse $response): array
+            public function details(EHealthResponse $response): CarePlanActivityDetails
             {
-                return $this->validateDetails($response);
+                return $this->validateResponse($response);
             }
         };
-        $normalized = $api->normalize(new EHealthResponse(new Response(200, [], json_encode(['data' => $raw], JSON_THROW_ON_ERROR))));
-        $this->assertTrue(array_is_list($normalized['author']));
-        $this->assertSame($raw['author']['identifier']['value'], $normalized['author'][0]['identifier']['value']);
+        $this->expectException(ValidationException::class);
+
+        $api->details(new EHealthResponse(new Response(200, [], json_encode(['data' => $raw], JSON_THROW_ON_ERROR))));
     }
 
     public function test_build_activity_cancel_sign_payload_leaves_the_ehealth_author_shape_alone(): void

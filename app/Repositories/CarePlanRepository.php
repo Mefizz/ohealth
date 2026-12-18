@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Repositories\Repository;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Dto\CarePlan\Model as CarePlanData;
-use App\Dto\Reference\Model as ReferenceData;
 use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanCompletenessFilter;
 use Illuminate\Validation\ValidationException;
@@ -27,7 +28,6 @@ use App\Enums\Person\EncounterStatus;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Condition;
-use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
@@ -104,41 +104,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
             return $carePlan;
         });
-    }
-
-    /**
-     * Store the identifier of a reference, updating the one the care plan already has; null when there is no reference.
-     *
-     * @param  Identifier|null  $identifier
-     * @param  ReferenceData|null  $reference
-     * @return Identifier|null
-     */
-    protected function storeReference(?Identifier $identifier, ?ReferenceData $reference): ?Identifier
-    {
-        if ($reference === null) {
-            return null;
-        }
-
-        return $identifier === null
-            ? MedicalEventsRepository::identifier()->store($reference->identifier, $reference->displayValue)
-            : MedicalEventsRepository::identifier()->update($identifier, $reference->identifier, $reference->displayValue);
-    }
-
-    /**
-     * Store the identifiers of the references a care plan has several of, such as its co-authors.
-     * The identifiers the care plan already has are updated in their order.
-     *
-     * @param  Collection<int, Identifier>  $identifiers
-     * @param  list<ReferenceData>  $references
-     * @return list<int>
-     */
-    protected function storeReferences(Collection $identifiers, array $references): array
-    {
-        return array_map(
-            fn (ReferenceData $reference, int $index): int => $this->storeReference($identifiers->get($index), $reference)->id,
-            $references,
-            array_keys($references)
-        );
     }
 
     /**
@@ -341,20 +306,20 @@ class CarePlanRepository extends MedicalEventsBaseRepository
      * finishing the submissions whose result the returned statuses confirm.
      *
      * @param  CarePlanDetails  $details
-     * @param  array  $activities
+     * @param  CarePlanActivityGetMany  $activities
      * @param  int  $personId
      * @param  int  $legalEntityId
      * @return CarePlan
      * @throws Throwable
      */
-    public function syncWithActivities(CarePlanDetails $details, array $activities, int $personId, int $legalEntityId): CarePlan
+    public function syncWithActivities(CarePlanDetails $details, CarePlanActivityGetMany $activities, int $personId, int $legalEntityId): CarePlan
     {
         return $this->storageTransaction(function () use ($details, $activities, $personId, $legalEntityId): CarePlan {
             $carePlan = $this->sync($details, $personId, $legalEntityId);
 
-            foreach ($activities as $activityResource) {
-                $activity = Repository::carePlanActivity()->storeResource($activityResource, $carePlan);
-                $this->reconcileSubmissionFromResource($activity, $activityResource, 'detail.status');
+            foreach ($activities as $activityDetails) {
+                $activity = Repository::carePlanActivity()->sync($activityDetails, $carePlan);
+                $this->reconcileSubmissionFromResource($activity, $activityDetails->all(), 'detail.status');
             }
 
             $this->reconcileSubmissionFromResource($carePlan, $details->all());
@@ -1319,11 +1284,13 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     {
         $record = $link->linkable;
         $data = $jobData['response_data'] ?? ($jobData['result'] ?? ($jobData['data'] ?? []));
-        if ($record instanceof CarePlan && $data instanceof CarePlanDetails) {
+        if ($data instanceof CarePlanDetails || $data instanceof CarePlanActivityDetails) {
             if ($data->get('id') !== $record->uuid) {
                 throw ValidationException::withMessages(['id' => 'The processed resource does not match the submitted record.']);
             }
-            $this->sync($data, $record->personId, $record->legalEntityId);
+            $data instanceof CarePlanDetails
+                ? $this->sync($data, $record->personId, $record->legalEntityId)
+                : Repository::carePlanActivity()->sync($data, $record->carePlan);
 
             return;
         }

@@ -6,6 +6,7 @@ namespace Tests\Feature\MedicationRequest;
 
 use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
 use App\Classes\eHealth\Api\Person as PersonApi;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
 use App\Models\CarePlanActivity;
@@ -407,7 +408,7 @@ class MedicationRequestLifecycleTest extends TestCase
         $activityResponse = Mockery::mock(EHealthResponse::class);
         $activityResponse->shouldReceive('successful')->andReturn(true);
         $activityResponse->shouldReceive('getData')->andReturn(['id' => $this->carePlanActivity->uuid]);
-        $activityResponse->shouldReceive('validate')->once()->andReturn(['id' => $this->carePlanActivity->uuid, 'detail' => ['remainingQuantity' => ['value' => 30]]]);
+        $activityResponse->shouldReceive('validate')->once()->andReturn(new CarePlanActivityDetails(['id' => $this->carePlanActivity->uuid, 'detail' => ['remaining_quantity' => ['value' => 30]]]));
         $mockActivityApi->shouldReceive('getDetails')->andReturn($activityResponse);
         $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
 

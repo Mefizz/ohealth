@@ -9,6 +9,7 @@ use App\Classes\eHealth\Api\CarePlanActivity;
 use App\Classes\eHealth\Api\Configuration;
 use App\Classes\eHealth\Api\DeviceDefinition;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
@@ -47,7 +48,7 @@ class DeviceRequestComplianceTest extends TestCase
         $this->requestId = (string) Str::uuid();
     }
 
-    private function response(array $data, array $urgent = [], array $paging = [], bool $validated = false): EHealthResponse
+    private function response(CarePlanDetails|array $data, array $urgent = [], array $paging = [], bool $validated = false): EHealthResponse
     {
         if ($validated) {
             $response = Mockery::mock(EHealthResponse::class);
@@ -179,7 +180,7 @@ class DeviceRequestComplianceTest extends TestCase
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
         \Illuminate\Support\Facades\Gate::shouldReceive('authorize')->once()->with('manageActivities', $localPlan)->andReturn(\Illuminate\Auth\Access\Response::allow());
         $plan = Mockery::mock(CarePlan::class);
-        $plan->shouldReceive('getDetails')->andReturn($this->response(['status' => $planStatus, 'period' => ['start' => now()->subDay()->toIso8601String(), 'end' => $end]], validated: true));
+        $plan->shouldReceive('getDetails')->andReturn($this->response(new CarePlanDetails(['status' => $planStatus, 'period' => ['start' => now()->subDay()->toIso8601String(), 'end' => $end]]), validated: true));
         $activity = Mockery::mock(CarePlanActivity::class);
         $activity->shouldReceive('getDetails')->andReturn($this->response(['detail' => ['kind' => 'device_request', 'status' => $activityStatus, 'scheduled_period' => ['start' => now()->subDay()->toIso8601String(), 'end' => $end]]], validated: true));
         $this->instance(CarePlan::class, $plan);

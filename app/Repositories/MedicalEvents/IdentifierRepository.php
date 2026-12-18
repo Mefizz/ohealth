@@ -12,16 +12,17 @@ class IdentifierRepository extends BaseRepository
 {
     /**
      * Update the identifier and its type. An identifier DTO carries no display value,
-     * so a stored one, which described the previous value, is cleared.
+     * so a stored one, which described the previous value, is replaced with the given one.
      *
      * @param  SqlIdentifier  $identifier
      * @param  IdentifierData|array  $data
+     * @param  string|null  $displayValue
      * @return SqlIdentifier
      */
-    public function update(SqlIdentifier $identifier, IdentifierData|array $data): SqlIdentifier
+    public function update(SqlIdentifier $identifier, IdentifierData|array $data, ?string $displayValue = null): SqlIdentifier
     {
         if ($data instanceof IdentifierData) {
-            $identifier->fill(['value' => $data->value, 'display_value' => null])->save();
+            $identifier->fill(['value' => $data->value, 'display_value' => $displayValue])->save();
 
             $type = $identifier->type()->first();
             if ($type === null) {
@@ -79,7 +80,7 @@ class IdentifierRepository extends BaseRepository
     public function store(IdentifierData|string $value, ?string $displayValue = null): SqlIdentifier
     {
         if ($value instanceof IdentifierData) {
-            $identifier = $this->model->create(['value' => $value->value]);
+            $identifier = $this->model->create(['value' => $value->value, 'display_value' => $displayValue]);
             $identifier->type()->save(Repository::codeableConcept()->store($value->type));
 
             return $identifier;

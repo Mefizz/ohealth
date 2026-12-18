@@ -28,6 +28,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use RuntimeException;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -35,6 +36,7 @@ use Illuminate\Database\Eloquent\Collection;
 
 class CarePlanAsyncSyncTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -259,7 +261,7 @@ class CarePlanAsyncSyncTest extends TestCase
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $repository = app(CarePlanRepository::class);
         $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
-        $repository->storeSummaries([['id' => $plan->uuid, 'title' => 'Incomplete summary', 'status' => 'completed']], $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([['id' => $plan->uuid, 'title' => 'Incomplete summary', 'status' => 'completed']]), $person->id, $legalEntity->id);
 
         $this->assertSame($resource['title'], $plan->fresh()->title);
         $this->assertSame('completed', $plan->fresh()->status);
@@ -282,7 +284,7 @@ class CarePlanAsyncSyncTest extends TestCase
     private function firstPage(Person $person, array $summaries, bool $more): void
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($summaries);
+        $response->shouldReceive('validate')->once()->andReturn($this->carePlanList($summaries));
         $response->shouldReceive('isNotLast')->once()->andReturn($more);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('synthetic-token')->andReturnSelf();

@@ -36,12 +36,14 @@ use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class CarePlanReadAccessRecoveryTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -272,10 +274,10 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $plan = $this->plan($context);
         $otherPlan = $this->plan($context);
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn([
+        $response->shouldReceive('validate')->andReturn($this->carePlanList([
             ['id' => $plan->uuid, 'status' => 'active', 'title' => 'Review plan'],
             ['id' => $otherPlan->uuid, 'status' => 'active', 'title' => 'Other plan'],
-        ]);
+        ]));
         $response->shouldReceive('isNotLast')->andReturnFalse();
         $api = $this->mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->andReturnSelf();

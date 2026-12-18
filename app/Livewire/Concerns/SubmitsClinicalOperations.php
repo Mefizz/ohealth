@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\Concerns;
 
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
@@ -12,7 +13,7 @@ use Illuminate\Support\Facades\Session;
 
 trait SubmitsClinicalOperations
 {
-    protected function submitClinicalOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null): ?array
+    protected function submitClinicalOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null): CarePlanDetails|array|null
     {
         try {
             $result = RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope);

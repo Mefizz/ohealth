@@ -826,11 +826,7 @@ class CarePlanCreate extends BasePatientComponent
     public function startSigningProcess(): void
     {
         try {
-            if ($this instanceof CarePlanUpdate) {
-                $this->authorize('update', $this->carePlan);
-            } else {
-                $this->authorize('create', CarePlan::class);
-            }
+            $this->authorize('create', CarePlan::class);
             $this->synchronizeSystemFields();
             $this->form->validate();
             $this->validateCategoryForSigning();

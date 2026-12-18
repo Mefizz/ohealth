@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
-use App\Livewire\CarePlan\CarePlanUpdate;
+use App\Livewire\CarePlan\CarePlanEdit;
 use App\Livewire\Components\FlashMessage;
 use App\Livewire\Components\XMessage;
 use App\Models\CarePlan;
@@ -87,30 +87,22 @@ class ReviewFlashMessagesTest extends TestCase
 
     public function test_delete_action_keeps_its_message_for_the_redirect(): void
     {
-        foreach (['draft' => 'success', 'active' => 'error'] as $status => $type) {
-            $plan = Mockery::mock(CarePlan::class)->makePartial();
-            $plan->exists = true;
-            $plan->id = 1;
-            $plan->status = $status;
-            $plan->setRelation('encounter', null);
-            $repository = Mockery::mock(CarePlanRepository::class);
-            $repository->shouldReceive('deleteDraft')->once()->with(1)->andReturn($status === 'draft');
-            \Illuminate\Support\Facades\Gate::define('update', static fn (?\App\Models\User $user) => true);
-            $component = new ReviewCarePlanDeleteHarness();
-            $component->carePlan = $plan;
-            $component->personId = 1;
+        $plan = new CarePlan();
+        $repository = Mockery::mock(CarePlanRepository::class);
+        $repository->shouldReceive('deleteDraft')->once()->with($plan);
+        $this->instance(CarePlanRepository::class, $repository);
+        $component = new ReviewCarePlanDeleteHarness();
+        $component->useCarePlan($plan);
 
-            $component->delete($repository);
+        $component->deleteDraft();
 
-            $this->assertSame('persons.care-plans', $component->redirectedRoute);
-            $message = $status === 'draft'
-                ? __('Чернетку плану лікування успішно видалено.')
-                : __('Можна видаляти лише чернетки планів лікування.');
-            $this->assertSame($message, Session::get($type));
-            Livewire::test(ReviewFlashHarness::class)->assertSee($message);
-            Livewire::test(FlashMessage::class)->assertDontSee($message);
-        }
+        $this->assertSame('persons.encounters.package.show', $component->redirectedRoute);
+        $message = __('care-plan.draft_deleted');
+        $this->assertSame($message, Session::get('success'));
+        Livewire::test(ReviewFlashHarness::class)->assertSee($message);
+        Livewire::test(FlashMessage::class)->assertDontSee($message);
     }
+
     public function test_page_and_layout_render_each_notification_once(): void
     {
         foreach (['error', 'success', 'info', 'warning', 'status'] as $type) {
@@ -250,9 +242,18 @@ class ReviewFlashMessagesTest extends TestCase
     }
 }
 
-class ReviewCarePlanDeleteHarness extends CarePlanUpdate
+class ReviewCarePlanDeleteHarness extends CarePlanEdit
 {
     public ?string $redirectedRoute = null;
+
+    public ?int $personId = 1;
+
+    public int $encounterId = 1;
+
+    public function useCarePlan(CarePlan $carePlan): void
+    {
+        $this->carePlanModel = $carePlan;
+    }
 
     public function redirectRoute($name, $parameters = [], $absolute = true, $navigate = false)
     {

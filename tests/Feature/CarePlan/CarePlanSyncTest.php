@@ -223,7 +223,7 @@ class CarePlanSyncTest extends TestCase
         $activity = $activityRepository->storeResource($resource, $plan);
         foreach ([$activity, $plan] as $record) {
             $repository->beginSubmission($record, ['status' => 'new']);
-            $this->assertFalse($repository->deleteDraft($plan->id));
+            $this->assertTrue($repository->hasPendingSubmission($record));
             try {
                 $record instanceof \App\Models\CarePlan
                     ? $repository->saveForm(['title' => 'Changed while pending'], $person->id, $employee->legalEntityId, $record->id)
@@ -233,7 +233,7 @@ class CarePlanSyncTest extends TestCase
                 $this->assertArrayHasKey('submission', $exception->errors());
             }
         }
-        $this->assertFalse($repository->deleteDraft($plan->id));
+        $this->assertTrue($repository->hasPendingSubmission($plan));
         $this->assertFalse($activityRepository->deleteById($activity->id));
         $this->assertSame('draft', $plan->fresh()->status);
         $this->assertSame('draft', $activity->fresh()->status);

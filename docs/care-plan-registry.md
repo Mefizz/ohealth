@@ -12,7 +12,7 @@
 
 | Вимоги | Реалізація та висновок |
 | --- | --- |
-| 3.10.1.1–3.10.1.3, 3.10.1.5: створення, чернетка, поля, ЕП | `CarePlanCreate`, `CarePlanForm`, `CarePlanMapper`, `CarePlanRepository`, механізм клінічних submission. Локальні чернетки залишаються у звичайному списку, включно зі старими чернетками, які ще потребують перенесення. Захист від редагування неповних ресурсів збережено. |
+| 3.10.1.1–3.10.1.3, 3.10.1.5: створення, чернетка, поля, ЕП | `CarePlanPatientSearch`, `CarePlanEncounterSelect`, `EncounterCarePlanCreate`, `CarePlanEdit`, `CarePlanForm`, `CarePlanMapper`, `CarePlanRepository`, механізм клінічних submission. Локальні чернетки залишаються у звичайному списку, включно зі старими чернетками, які ще потребують перенесення. Захист від редагування неповних ресурсів збережено. |
 | 3.10.1.4 та підпункти: отримання дозволу | `CarePlanApprovalService`, `CarePlanApprovals`, `ApprovalPolicy`. Наявність плану у списку сама по собі не дає права створювати призначення; потрібна належна авторизація. |
 | 3.10.2 та підпункти: призначення, програми, кількості й періоди | `CarePlanActivityForm`, `CarePlanActivityValidationService`, `CarePlanActivityEHealthGuard`, `ManagesCarePlanActivities` та mapper/repository активностей. Зміна списку не послаблює валідацію або перевірки доступу до клінічних дій. |
 | 3.10.3.1–3.10.3.2.2: пошук та деталі | `CarePlanIndex`, `PatientCarePlans`, `SynchronizesCarePlans`, `CarePlanFullSync`, `CarePlanRepository`. Пошук за requisition і доступ до історії збережено. Коротка відповідь реєстру не позначається як повний клінічний ресурс. |

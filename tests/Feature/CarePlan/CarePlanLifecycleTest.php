@@ -6,6 +6,7 @@ namespace Tests\Feature\CarePlan;
 
 use App\Classes\eHealth\Api\Approval;
 use App\Contracts\SignatureProvider;
+use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -157,31 +158,54 @@ class CarePlanLifecycleTest extends TestCase
         $this->grantMedicalEventAbilities($this->user);
     }
 
-    public function test_category_mismatch_is_rejected_before_opening_kep_and_before_signing(): void
+    public function test_terms_of_service_follow_the_class_of_the_encounter(): void
     {
         $this->actingAs($this->user);
-        $response = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $response->shouldReceive('getData', 'validate')->andReturn([]);
-        $this->mock(\App\Classes\eHealth\Api\Person::class)->shouldReceive('getAuthMethods')->andReturn($response);
+        $this->mock(SignatureProvider::class)->shouldReceive('getCertificateAuthorities')->andReturn([]);
+
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
+            ->assertSet('form.termsOfService', 'OUTPATIENT');
+
+        $inpatient = \App\Models\MedicalEvents\Sql\Coding::create(['code' => 'INPATIENT', 'system' => 'eHealth/encounter_classes']);
+        $this->encounter->update(['class_id' => $inpatient->id]);
+
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
+            ->assertSet('form.termsOfService', 'INPATIENT');
+    }
+
+    public function test_category_mismatch_is_rejected_before_saving_and_before_signing(): void
+    {
+        $this->actingAs($this->user);
         $signature = $this->mock(SignatureProvider::class);
         $signature->shouldReceive('getCertificateAuthorities')->andReturn([]);
         $signature->shouldNotReceive('signData');
         $this->mock(\App\Classes\eHealth\Api\CarePlan::class)->shouldNotReceive('create');
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => legalEntity(), 'personId' => $this->person->id,
-        ])->set('form.encounter', $this->encounter->uuid)
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->assertSet('form.category', 'class_18')
-            ->assertSet('allowedCategoryCodes', ['class_18'])
+            ->assertSet('form.allowedCategories', ['class_18'])
             ->set('form.title', 'Invalid category plan')
             ->set('form.category', 'class_1')
-            ->call('startSigningProcess')->assertHasErrors(['form.category'])
+            ->call('save')->assertHasErrors(['form.category'])
             ->assertSet('showSignatureModal', false)
             ->set('form.knedp', 'test-authority')
             ->call('sign', base64_encode('key-container'), 'test-password')->assertHasErrors(['form.category'])
             ->assertSet('showSignatureModal', false);
 
         $this->assertSame(0, CarePlan::wherePersonId($this->person->id)->count());
+    }
+
+    /**
+     * @return array{legalEntity: \App\Models\LegalEntity, person: Person, preperson: null, encounter: Encounter}
+     */
+    private function createPageParameters(): array
+    {
+        return [
+            'legalEntity' => legalEntity(),
+            'person' => $this->person,
+            'preperson' => null,
+            'encounter' => $this->encounter->fresh(),
+        ];
     }
 
     public function test_full_care_plan_lifecycle_flow(): void
@@ -268,21 +292,15 @@ class CarePlanLifecycleTest extends TestCase
         $authResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockPatientApi->shouldReceive('getAuthMethods')->andReturn($authResponse);
 
-        // 3. Test CarePlanCreate Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
-            ->set('carePlanUuid', $carePlanUuid)
+        // 3. Create the care plan from the encounter
+        $component = Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Test Plan')
             ->set('form.category', 'class_18')
-            ->set('form.intent', 'order')
-            ->set('form.termsOfService', '736382003')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
+        $carePlanUuid = $component->get('form.uuid');
 
         // Verify Care Plan is in DB
         $carePlan = CarePlan::where('uuid', $carePlanUuid)->first();
@@ -733,18 +751,12 @@ class CarePlanLifecycleTest extends TestCase
         $mockPatientApi->shouldReceive('getAuthMethods')->andReturn($authResponse);
 
         // 1. Test Save Draft on Create Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Draft Plan')
             ->set('form.category', 'class_18')
             ->set('form.context', 'context-value')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION')
             ->set('form.description', 'My Description')
             ->set('form.note', 'My Note')
-            ->set('form.informWith', 'SMS')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->call('save')
             ->assertHasNoErrors();
@@ -757,35 +769,27 @@ class CarePlanLifecycleTest extends TestCase
             'terms_of_service' => 'OUTPATIENT',
             'description' => 'My Description',
             'note' => 'My Note',
-            'inform_with' => 'SMS',
         ]);
 
         $draft = CarePlan::where('title', 'Draft Plan')->firstOrFail();
 
         // 2. Test Sign on Create Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
-            ->set('carePlanUuid', $carePlanUuid)
+        $component = Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Signed Plan')
             ->set('form.category', 'class_18')
             ->set('form.context', 'context-value')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION')
             ->set('form.description', 'My Description')
             ->set('form.note', 'My Note')
-            ->set('form.informWith', 'SMS')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
+        $carePlanUuid = $component->get('form.uuid');
 
-        // Check payload did NOT contain instantiates_protocol, but did contain inform_with
+        // Check payload did NOT contain instantiates_protocol
         $this->assertNotNull($capturedPayload);
         $this->assertFalse(array_key_exists('instantiates_protocol', $capturedPayload));
         $this->assertStringNotContainsString('"instantiates_protocol"', json_encode($capturedPayload));
-        $this->assertEquals('SMS', $capturedPayload['inform_with']['auth_method_id'] ?? null);
 
         $submitted = CarePlan::whereUuid($carePlanUuid)->firstOrFail();
         $this->assertSame('draft', $submitted->status);
@@ -803,7 +807,6 @@ class CarePlanLifecycleTest extends TestCase
             'terms_of_service' => 'OUTPATIENT',
             'description' => 'My Description',
             'note' => 'My Note',
-            'inform_with' => 'SMS',
         ]);
 
         // 3. Test Save Draft on Update Component

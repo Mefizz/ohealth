@@ -314,7 +314,7 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
             Route::get('/specimens/create', SpecimenCreate::class)
                 ->can('create', Specimen::class)
                 ->name('specimens.create');
-            Route::get('/care-plans/create/{personId?}', App\Livewire\CarePlan\CarePlanCreate::class)
+            Route::get('/care-plans/create', App\Livewire\CarePlan\CarePlanPatientSearch::class)
                 ->name('care-plans.create')
                 ->can('create', App\Models\CarePlan::class);
             $redirectEncounterCarePlan = static function (LegalEntity $legalEntity, Encounter $encounter) {

@@ -22,7 +22,6 @@ use App\Enums\CarePlanStatus;
 use App\Models\CarePlan;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Facades\DB;
 use App\Models\Employee\Employee;
 use App\Enums\Person\EncounterStatus;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -46,9 +45,6 @@ use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Enums\Person\ObservationStatus;
 use App\Enums\User\Role;
-use App\Enums\Status;
-use App\Models\EmployeeRole;
-use App\Enums\EmployeeRole\Status as EmployeeRoleStatus;
 use App\Models\User;
 use App\Models\Declaration;
 use App\Enums\Person\ApprovalStatus;
@@ -715,17 +711,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $encounter;
     }
 
-    public function encounterTermsOfService(string $uuid, int $personId): string
-    {
-        $encounter = $this->findEncounter($uuid, $personId);
-        if ($encounter === null) {
-            return '';
-        }
-        $encounter->loadMissing('class');
-
-        return $encounter->class?->code === 'INPATIENT' ? 'INPATIENT' : 'OUTPATIENT';
-    }
-
     public function hasRehabilitationObservation(CarePlan $plan, array $references): bool
     {
         $episodeUuid = $this->episodeUuid($plan);
@@ -762,88 +747,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return Person::with(['names', 'declarations' => fn ($query) => $query->active()->latest()->take(1)])->find($id);
     }
 
-    public function nextDisplayNumber(): string
-    {
-        return (string) ((CarePlan::max('id') ?? 0) + 1);
-    }
-
-    public function findEpisode(string $uuid): ?Episode
-    {
-        return Episode::with('period')->whereUuid($uuid)->first();
-    }
-
-    public function activeEpisodes(Person $person): array
-    {
-        return Episode::forPatient($person)->whereStatus('active')->with('period')->get()
-            ->map(fn ($episode): array => ['uuid' => $episode->uuid, 'name' => $episode->name, 'date' => $episode->period?->start ? Carbon::parse($episode->period->start)->format('d.m.Y') : ''])->all();
-    }
-
-    public function findCondition(string $uuid, ?int $personId = null): ?Condition
-    {
-        $query = Condition::with('code.coding')->whereUuid($uuid);
-        $person = $personId !== null ? Person::find($personId) : null;
-        if ($personId !== null) {
-            if ($person === null) {
-                return null;
-            }
-            $person->filterRecordsWithMerged($query);
-        }
-
-        $condition = $query->first();
-        if ($condition !== null && $person !== null && (int) $condition->personId !== $person->id
-            && (Auth::user() === null || Auth::user()->cannot('view', [$condition, $person]))) {
-            return null;
-        }
-
-        return $condition;
-    }
-
-    public function encounterChoices(int $personId): array
-    {
-        $person = Person::find($personId);
-        if ($person === null) {
-            return [];
-        }
-
-        $legalEntityUuid = legalEntity()?->uuid;
-        // Include only confirmed MPI merges; medical records keep their original person/preperson owner.
-        $eligibleEpisodes = $person->filterRecordsWithMerged(Episode::query())
-            ->whereHas('managingOrganization', fn ($query) => $query->whereValue($legalEntityUuid))
-            ->selectRaw(DB::getDriverName() === 'mysql' || DB::getDriverName() === 'mariadb' ? 'CAST(uuid AS CHAR)' : 'CAST(uuid AS TEXT)');
-        $encounters = $person->filterRecordsWithMerged(Encounter::query())->whereStatus('finished')
-            ->when($legalEntityUuid !== null, fn ($query) => $query->whereHas(
-                'episode',
-                fn ($episode) => $episode->whereIn('value', $eligibleEpisodes)
-            ))
-            ->with(['period', 'episode'])->orderByDesc('ehealth_inserted_at')
-            ->get(['id', 'uuid', 'person_id', 'preperson_id', 'status', 'performer_id', 'episode_id', 'ehealth_inserted_at'])
-            ->reject(fn (Encounter $encounter): bool => (int) $encounter->getAttribute('person_id') !== $person->id
-                && (Auth::user() === null || Auth::user()->cannot('view', [$encounter, $person])
-                    || !$this->mergedEncounterIsEligible($encounter, $person)))
-            ->values();
-        $episodeUuids = $encounters->pluck('episode.value')
-            ->filter(static fn ($uuid): bool => is_string($uuid) && Str::isUuid($uuid))
-            ->unique()->values()->all();
-        $episodeNames = $episodeUuids === [] ? collect() : $person->filterRecordsWithMerged(Episode::query())
-            ->whereIn('uuid', $episodeUuids)->pluck('name', 'uuid');
-
-        return $encounters->map(function (Encounter $encounter) use ($episodeNames): array {
-            $occurredAt = $encounter->period === null
-                ? $encounter->getRawOriginal('ehealth_inserted_at')
-                : $encounter->period->getRawOriginal('start');
-            $date = $occurredAt
-                ? Carbon::parse($occurredAt, 'UTC')->setTimezone(config('app.timezone'))->format('d.m.Y')
-                : '-';
-            $episodeName = $episodeNames->get($encounter->episode?->value);
-            $label = __('Взаємодія #').$encounter->id.' ('.$date.')';
-            if (filled($episodeName)) {
-                $label .= ' — '.$episodeName;
-            }
-
-            return ['uuid' => $encounter->uuid, 'label' => $label];
-        })->all();
-    }
-
     private function mergedEncounterIsEligible(Encounter $encounter, Person $person): bool
     {
         return legalEntity()?->uuid !== null
@@ -853,12 +756,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 ->whereStatus('active')
                 ->whereHas('managingOrganization', static fn ($query) => $query->whereValue(legalEntity()->uuid))
                 ->exists();
-    }
-
-    public function doctors(int $legalEntityId): array
-    {
-        return Employee::whereLegalEntityId($legalEntityId)->whereIn('employee_type', [Role::DOCTOR, Role::SPECIALIST])->whereStatus(Status::APPROVED)->whereIsActive(true)->with('party')->get()
-            ->filter(fn ($employee): bool => $employee->party !== null)->map(fn ($employee): array => ['uuid' => $employee->uuid, 'name' => ($employee->party->fullName ?? 'Unknown').' ('.($employee->position ?? '').')'])->values()->all();
     }
 
     /**
@@ -938,62 +835,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
 
         return $data;
-    }
-
-    public function loadEncounter(Encounter $encounter): void
-    {
-        $encounter->loadMissing(['period', 'episode', 'diagnoses.condition']);
-    }
-
-    public function searchPatients(string $firstName, string $lastName, string $birthDate): array
-    {
-        $firstName = trim($firstName);
-        $lastName = trim($lastName);
-
-        return Person::query()
-            ->where('birth_date', $birthDate)
-            ->where(function ($query) use ($firstName, $lastName) {
-                $query->whereHas('names', function ($nameQuery) use ($firstName, $lastName) {
-                    $nameQuery->whereLike('first_name', $firstName)
-                        ->whereLike('last_name', $lastName);
-                })->orWhereHas('names', function ($nameQuery) use ($firstName, $lastName) {
-                    $nameQuery->whereLike('first_name', $lastName)
-                        ->whereLike('last_name', $firstName);
-                });
-            })
-            ->with('names') // Eager load names so fullName works!
-            ->get(['id', 'uuid', 'birth_date'])
-            ->map(fn (Person $person) => [
-                'id' => $person->id,
-                'uuid' => $person->uuid,
-                'name' => trim(($person->primary_name?->last_name . ' ' . $person->primary_name?->first_name . ' ' . $person->primary_name?->second_name) ?? ''),
-                'birthDate' => $person->birth_date
-                    ? Carbon::parse($person->birth_date)->format(config('app.date_format'))
-                    : '-',
-            ])
-            ->values()
-            ->toArray();
-    }
-
-    /**
-     * eHealth requires the care plan author (SPECIALIST/DOCTOR) to have an active employee_role
-     * whose healthcare_service.providing_condition matches care_plan.terms_of_service.
-     *
-     * @see https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19686719489/AR+Create+Care+Plan
-     */
-    public function authorHasActiveRoleForTermsOfService(Employee $author, string $termsOfService): bool
-    {
-        return EmployeeRole::query()
-            ->whereEmployeeId($author->id)
-            ->whereStatus(EmployeeRoleStatus::ACTIVE)
-            ->whereIsActive(true)
-            ->whereHas(
-                'healthcareService',
-                fn ($query) => $query
-                    ->whereProvidingCondition($termsOfService)
-                    ->whereIsActive(true)
-            )
-            ->exists();
     }
 
     public function patientsForSync(int $legalEntityId, User $user): Collection

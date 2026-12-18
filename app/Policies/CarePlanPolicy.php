@@ -79,7 +79,8 @@ class CarePlanPolicy
 
     /**
      * Determine whether the user can create care plan.
-     * A care plan based on an encounter needs a finished encounter of the patient the user may view.
+     * A care plan based on an encounter needs a finished encounter the user may view as a record of the patient,
+     * including a record of a person or preperson merged into the patient.
      *
      * @param  User  $user
      * @param  Encounter|null  $encounter  Encounter the care plan is based on
@@ -93,7 +94,7 @@ class CarePlanPolicy
         }
 
         if ($encounter !== null && (
-            $encounter->person_id !== $patient?->id
+            $patient === null
             || $encounter->status !== EncounterStatus::FINISHED
             || $user->cannot('view', [$encounter, $patient])
         )) {

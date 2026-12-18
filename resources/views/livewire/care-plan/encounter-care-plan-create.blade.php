@@ -2,12 +2,16 @@
     :personId="$personId"
     :uuid="$uuid"
     :patientFullName="$patientFullName"
+    :title="__('care-plan.new_care_plan')"
     :hideNavigation="true"
     :breadcrumbs="[
         ['label' => __('general.home'), 'url' => route('dashboard', [legalEntity()])],
         ['label' => $patientFullName]
     ]"
 >
+    <x-slot name="titleMarker">
+        <x-ehealth-marker scope="mixed" />
+    </x-slot>
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
 
     <x-slot name="headerActions"></x-slot>

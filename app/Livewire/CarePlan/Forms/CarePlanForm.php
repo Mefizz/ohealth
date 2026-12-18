@@ -28,11 +28,9 @@ class CarePlanForm extends BaseForm
     public string $periodStartTime = '';
     public string $periodEnd = '';
     public string $periodEndTime = '';
-    public string $encounter = '';
     public string $description = '';
     public string $note = '';
     public string $informWith = '';
-    public string $termsOfService = '';
     public array $episodes = [];
     public array $medicalRecords = [];
     public ?string $based_on = null;
@@ -77,6 +75,22 @@ class CarePlanForm extends BaseForm
      */
     #[Locked]
     public string $legalEntityUuid = '';
+
+    /**
+     * UUID of the encounter the care plan is based on.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $encounter = '';
+
+    /**
+     * Code of the conditions the care is provided in, taken from the class of the encounter.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $termsOfService = '';
 
     /**
      * Conditions of the encounter the care plan addresses, as codeable concepts.

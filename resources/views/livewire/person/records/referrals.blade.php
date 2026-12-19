@@ -11,7 +11,13 @@
         <script src="{{ asset('js/print-sandboxed.js') }}"></script>
     @endassets
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
-    @include('livewire.encounter-package.parts.referral-redeem-modal')
+    @if ($personId !== null)
+        <livewire:service-request.service-request-completion
+            :person-id="$personId"
+            :pending-completions="$pendingCompletions"
+            :key="'service-request-completion-' . $personId"
+        />
+    @endif
     @if ($syncBatchId !== null)
         <div wire:poll.5s="checkSyncStatus" role="status">{{ __('referrals.messages.sync_running') }}</div>
     @endif
@@ -33,10 +39,7 @@
         @endcan
     </x-slot>
 
-    <div
-        class="breadcrumb-form shift-content p-4"
-        @if ($pendingCompletions !== []) wire:poll.5s="checkPendingCompletions" @endif
-    >
+    <div class="breadcrumb-form shift-content p-4">
         <div class="mt-6 w-full">
             <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
                 @icon('search-outline', 'w-4.5 h-4.5')
@@ -254,7 +257,7 @@
                                                         type="button"
                                                         class="dropdown-item"
                                                         @click="close($refs.button)"
-                                                        wire:click="openReferralRedeemModal('{{ $referral['uuid'] }}')"
+                                                        wire:click="$dispatch('complete-service-request', { uuid: '{{ $referral['uuid'] }}' })"
                                                     >
                                                         {{ __('encounters.redeem_referral') }}
                                                     </button>
@@ -264,7 +267,7 @@
                                                         type="button"
                                                         class="dropdown-item"
                                                         @click="close($refs.button)"
-                                                        wire:click="checkReferralCompletion('{{ $referral['uuid'] }}')"
+                                                        wire:click="$dispatch('check-service-request-completion', { uuid: '{{ $referral['uuid'] }}' })"
                                                     >
                                                         {{ __('care-plan.submission_check') }}
                                                     </button>

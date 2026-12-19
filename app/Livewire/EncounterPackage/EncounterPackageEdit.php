@@ -7,13 +7,11 @@ namespace App\Livewire\EncounterPackage;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\Episode\Status as EpisodeStatus;
-use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use App\Livewire\EncounterPackage\Concerns\ManagesIncomingReferralCompletion;
 use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
 use App\Livewire\EncounterPackage\Forms\EncounterCancellationForm;
 use App\Models\LegalEntity;
@@ -55,7 +53,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
     use HandlesEncounterCancellation;
     use ManagesEncounterEPrescription;
     use ManagesEncounterReferrals;
-    use ManagesIncomingReferralCompletion;
     use ResolvesEncounterStandaloneContext;
 
     #[Locked]
@@ -171,6 +168,23 @@ class EncounterPackageEdit extends EncounterPackageComponent
         }
     }
 
+    /**
+     * Whether the service request the encounter was provided by is stored, so its details can be shown.
+     *
+     * @return bool
+     */
+    #[Computed]
+    public function hasStoredReferral(): bool
+    {
+        if ($this->personId === null) {
+            return false;
+        }
+
+        $encounter = Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
+
+        return Repository::serviceRequest()->incomingForEncounter($encounter) !== null;
+    }
+
     public function mount(LegalEntity $legalEntity, Encounter $encounter, ?Person $person = null, ?Preperson $preperson = null): void
     {
         if ($preperson !== null) {
@@ -188,14 +202,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
 
         $this->statusLabel = $encounterModel->status->label();
         $this->isFinished = $encounterModel->status === EncounterStatus::FINISHED;
-
-        $referralId = $encounterModel->incomingReferral?->value;
-
-        $incomingReferral = Repository::serviceRequest()->incomingForEncounter($encounterModel);
-        if ($encounterModel->status === EncounterStatus::FINISHED && $incomingReferral !== null) {
-            $this->referralToRedeemId = $referralId;
-            $this->referralSubmissionPending = Repository::serviceRequest()->latestCompletion($incomingReferral)?->status === JobStatus::PENDING->value;
-        }
 
         $this->isReadonly = Auth::user()->cannot('update', $encounterModel);
 
@@ -290,8 +296,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
                 )
                 ->toArray(),
         );
-
-        $this->promptReferralCompletion();
     }
 
     /**
@@ -678,6 +682,25 @@ class EncounterPackageEdit extends EncounterPackageComponent
         return Arr::toSnakeCase(
             collect($fhirItem)->put('uuid', $fhirItem['id'])->forget(['id'])->all(),
         );
+    }
+
+    /**
+     * Show the numbers of the service requests the saved procedures and diagnostic reports are based on.
+     *
+     * @param  array  $records
+     * @return void
+     */
+    protected function loadSelectedReferralsForView(array $records): void
+    {
+        $uuids = collect($records)->pluck('basedOnIdentifier')->filter()->unique()->values()->all();
+        $numbers = $uuids === [] ? [] : array_filter(Repository::serviceRequest()->requestNumbersByUuids($uuids));
+
+        $this->availableReferrals = array_map(
+            static fn(string $uuid, string $number): array => ['id' => $uuid, 'requisition' => $number],
+            array_keys($numbers),
+            $numbers,
+        );
+        $this->referralsLoaded = true;
     }
 
     private function loadSelectedDeviceRequestsForView(array $records): void

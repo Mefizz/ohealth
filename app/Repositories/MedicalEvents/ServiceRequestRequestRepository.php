@@ -393,34 +393,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         return $personId === null ? null : $this->importResource($details, $personId);
     }
 
-    public function assertCompletionResourceOwned(string $referralUuid, string $resourceUuid, string $resourceType): Person
-    {
-        $referral = $this->findByUuid($referralUuid);
-        $personId = $referral?->personId;
-
-        $resource = match ($resourceType) {
-            'encounter' => Encounter::query()->where('uuid', $resourceUuid)->first(),
-            'procedure' => Procedure::query()->where('uuid', $resourceUuid)->first(),
-            'diagnostic_report' => DiagnosticReport::query()->where('uuid', $resourceUuid)->first(),
-            default => null,
-        };
-
-        if ($resource === null) {
-            throw new InvalidArgumentException(__('care-plan.referral_complete_emz_required'));
-        }
-
-        $resourcePersonId = $resource->personId ?? $resource->person_id ?? null;
-        if ($personId !== null && $resourcePersonId !== null && (int) $resourcePersonId !== (int) $personId) {
-            throw new InvalidArgumentException(__('care-plan.referral_complete_emz_mismatch'));
-        }
-        $person = Person::findOrFail($resourcePersonId);
-        if (!in_array($resourceUuid, array_column($this->completionResources($person, $referralUuid, $resourceType), 'uuid'), true)) {
-            throw new InvalidArgumentException(__('care-plan.referral_complete_emz_not_linked'));
-        }
-
-        return $person;
-    }
-
     public function activityContext(string $uuid, int $personId): array
     {
         $activity = CarePlanActivity::whereUuid($uuid)->with(['carePlan', 'productReferenceIdentifier.type.coding'])->first();
@@ -649,11 +621,6 @@ class ServiceRequestRequestRepository extends BaseRepository
             ->whereUuid($encounter->incomingReferral?->value)
             ->with(['category.coding', 'priority', 'requesterEmployee', 'employee.party', 'programReference'])
             ->first();
-    }
-
-    public function completionForPerson(string $uuid, int $personId): ServiceRequestRequest
-    {
-        return $this->model->newQuery()->whereUuid($uuid)->wherePersonId($personId)->firstOrFail();
     }
 
     public function canComplete(ServiceRequestRequest $record): bool

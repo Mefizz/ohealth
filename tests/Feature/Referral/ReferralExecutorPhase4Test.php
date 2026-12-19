@@ -10,6 +10,8 @@ use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Enums\JobStatus;
 use App\Enums\ProgramQualificationStatus;
+use App\Livewire\ServiceRequest\EncounterServiceRequest;
+use App\Livewire\ServiceRequest\ServiceRequestCompletion;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -32,7 +34,6 @@ use ReflectionMethod;
 use RuntimeException;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
-use Tests\Support\ClinicalEncounterView;
 use Tests\Support\ServiceRequestIndexFixture;
 use App\Policies\EncounterPolicy;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
@@ -357,10 +358,12 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->assertSame('in_progress', $record->fresh()->status);
 
         // The async submission has been accepted; completion now runs on the encounter view.
-        Livewire::test(ClinicalEncounterView::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'encounter' => $encounter,
-        ])->call('openReferralRedeemModal')->call('redeemReferral')->assertSet('showReferralRedeemModal', false)
-            ->assertSee(__('encounters.messages.referral_redeemed'));
+        Livewire::test(EncounterServiceRequest::class, [
+            'personId' => $this->person->id, 'encounterId' => $encounter->id,
+        ])->call('openCompleteModal', $record->uuid)
+            ->set('completionForm.resourceUuid', $encounter->uuid)
+            ->call('confirmComplete')->assertSet('showCompleteModal', false)
+            ->assertSee(__('referrals.messages.complete_success'));
 
         $this->assertSame('completed', $record->fresh()->status);
         $this->assertNull(session('error'));
@@ -375,9 +378,9 @@ class ReferralExecutorPhase4Test extends TestCase
         $api->shouldNotReceive('qualify', 'process', 'complete');
         app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
 
-        Livewire::test(ClinicalEncounterView::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'encounter' => $encounter,
-        ])->call('openReferralRedeemModal')->assertSet('showReferralRedeemModal', false)
+        Livewire::test(EncounterServiceRequest::class, [
+            'personId' => $this->person->id, 'encounterId' => $encounter->id,
+        ])->call('openCompleteModal', $record->uuid)->assertSet('showCompleteModal', false)
             ->assertSee(__('referrals.messages.action_unavailable'));
         $this->assertSame('active', $record->fresh()->status);
     }
@@ -772,48 +775,6 @@ class ReferralExecutorPhase4Test extends TestCase
         ]);
     }
 
-    public function test_complete_referral_builds_completed_with_for_encounter(): void
-    {
-        $record = $this->createActiveReferral();
-        $record->update(['status' => 'in_progress']);
-        $referralUuid = $record->uuid;
-        $encounterUuid = (string) Str::uuid();
-
-        $codingId = \App\Models\MedicalEvents\Sql\Coding::create([
-            'code' => 'AMB',
-            'system' => 'eHealth/encounter_classes',
-        ])->id;
-        $ccId = \App\Models\MedicalEvents\Sql\CodeableConcept::create()->id;
-        $episodeId = Identifier::create(['value' => (string) Str::uuid()])->id;
-
-        Encounter::create([
-            'uuid' => $encounterUuid,
-            'person_id' => $this->person->id,
-            'status' => 'finished',
-            'episode_id' => $episodeId,
-            'class_id' => $codingId,
-            'type_id' => $ccId,
-            'incoming_referral_id' => Identifier::create(['value' => $referralUuid])->id,
-            'ehealth_inserted_at' => now(),
-        ]);
-
-        $completeResponse = $this->remoteResponse(['status' => 'completed']);
-
-        $mockApi = app(PatientServiceRequestApi::class);
-        $mockApi->shouldReceive('complete')
-            ->once()
-            ->with($referralUuid, Mockery::on(static function (array $payload) use ($encounterUuid): bool {
-                return data_get($payload, 'completed_with.identifier.type.coding.0.code') === 'encounter'
-                    && data_get($payload, 'completed_with.identifier.value') === $encounterUuid;
-            }))
-            ->andReturn($completeResponse);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->completeReferral($referralUuid, $encounterUuid, 'encounter');
-
-        $this->assertSame('completed', $result['status']);
-    }
-
     public function test_complete_referral_rejects_another_patients_encounter(): void
     {
         $referralUuid = (string) Str::uuid();
@@ -855,10 +816,14 @@ class ReferralExecutorPhase4Test extends TestCase
             'ehealth_inserted_at' => now(),
         ]);
 
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage(__('care-plan.referral_complete_emz_mismatch'));
+        $this->actingAs($this->user);
+        app(PatientServiceRequestApi::class)->shouldNotReceive('complete');
 
-        app(ReferralRequestLifecycleService::class)->completeReferral($referralUuid, $encounterUuid, 'encounter');
+        Livewire::test(ServiceRequestCompletion::class, ['personId' => $this->person->id])
+            ->call('openCompleteModal', $referralUuid)
+            ->set('completionForm.resourceUuid', $encounterUuid)
+            ->call('confirmComplete')
+            ->assertHasErrors(['completionForm.resourceUuid']);
     }
 
     public function test_referral_index_complete_requires_linked_encounter(): void

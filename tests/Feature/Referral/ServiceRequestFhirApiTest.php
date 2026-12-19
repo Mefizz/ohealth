@@ -91,19 +91,6 @@ class ServiceRequestFhirApiTest extends TestCase
         $this->assertCount(2, $content['based_on']);
     }
 
-    public function test_complete_uses_a_single_result_reference_and_keeps_only_allowed_options(): void
-    {
-        $uuid = '10050000-0000-4000-8000-000000000002';
-        foreach (['encounter', 'procedure', 'diagnostic_report'] as $type) {
-            $actual = \App\Livewire\Referral\Forms\ServiceRequestForm::buildCompleteContent($uuid, $type, ['status_reason' => ['coding' => [['system' => 'synthetic/reason', 'code' => 'TEST']]], 'injected' => 'discard']);
-            $this->assertSame($type, data_get($actual, 'completed_with.identifier.type.coding.0.code'));
-            $this->assertSame($uuid, data_get($actual, 'completed_with.identifier.value'));
-            $this->assertArrayNotHasKey('based_on', $actual);
-            $this->assertArrayNotHasKey('injected', $actual);
-            $this->assertArrayHasKey('status_reason', $actual);
-        }
-    }
-
     public function test_signed_status_envelope_does_not_duplicate_fields_outside_the_signature(): void
     {
         Http::fake(['*' => Http::response(['data' => ['status' => 'recalled']])]);

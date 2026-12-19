@@ -1,5 +1,11 @@
 <div id="referral-section">
-    @if ($incomingReferral !== null)
+    @if ($hasStoredReferral)
+        <livewire:service-request.encounter-service-request
+            :person-id="$personId"
+            :encounter-id="$encounterId"
+            :key="'encounter-service-request-' . $encounterId"
+        />
+    @elseif ($incomingReferral !== null)
         @include('livewire.encounter-package.parts.incoming-referral-card')
     @else
     <div

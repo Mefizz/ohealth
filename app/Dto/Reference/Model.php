@@ -96,6 +96,43 @@ class Model
     }
 
     /**
+     * Reference to the division with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function division(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::DIVISION);
+    }
+
+    /**
+     * Reference to the service or the group of services with the given UUID.
+     *
+     * @param  string  $uuid
+     * @param  string  $type  Code of the resource type
+     * @return self
+     */
+    public static function service(string $uuid, string $type): self
+    {
+        return self::reference($uuid, ResourceType::from($type));
+    }
+
+    /**
+     * References to the resources selected in the form, each given with its UUID and type.
+     *
+     * @param  list<array{uuid: string, type: string}>  $resources
+     * @return list<self>
+     */
+    public static function resources(array $resources): array
+    {
+        return array_map(
+            static fn(array $resource): self => self::reference($resource['uuid'], ResourceType::from($resource['type'])),
+            $resources,
+        );
+    }
+
+    /**
      * References to the employees with the given UUIDs; an empty selection and a repeated employee are skipped.
      *
      * @param  list<string|null>  $uuids

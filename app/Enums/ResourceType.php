@@ -18,4 +18,8 @@ enum ResourceType: string
     case MEDICAL_PROGRAM = 'medical_program';
     case PROCEDURE = 'procedure';
     case DIAGNOSTIC_REPORT = 'diagnostic_report';
+    case CONDITION = 'condition';
+    case OBSERVATION = 'observation';
+    case SERVICE = 'service';
+    case SERVICE_GROUP = 'service_group';
 }

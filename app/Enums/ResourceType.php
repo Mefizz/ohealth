@@ -14,4 +14,8 @@ enum ResourceType: string
     case PATIENT = 'patient';
     case ENCOUNTER = 'encounter';
     case EPISODE_OF_CARE = 'episode_of_care';
+    case DIVISION = 'division';
+    case MEDICAL_PROGRAM = 'medical_program';
+    case PROCEDURE = 'procedure';
+    case DIAGNOSTIC_REPORT = 'diagnostic_report';
 }

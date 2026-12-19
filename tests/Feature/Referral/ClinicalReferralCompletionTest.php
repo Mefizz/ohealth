@@ -8,12 +8,13 @@ use App\Classes\eHealth\Api\Job;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Jobs\ServiceRequestSync;
 use App\Exceptions\EHealth\EHealthResponseException;
 use Illuminate\Http\Client\Response as ClientResponse;
 use Illuminate\Bus\PendingBatch;
 use App\Livewire\Person\Records\PatientReferrals;
-use App\Livewire\Referral\ReferralIndex;
+use App\Livewire\ServiceRequest\ServiceRequestIndex;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
@@ -476,13 +477,42 @@ class ClinicalReferralCompletionTest extends TestCase
                 && data_get($payload, 'completed_with.identifier.value') === $report->uuid
         ))->andReturn($this->submittedJobResponse('diagnostic-completion'));
         $this->mock(Job::class)->shouldReceive('getDetailsByHref')->once()->andReturn($this->response(['status' => 'processed', 'result' => ['status' => 'completed']]));
-        Livewire::test(ReferralIndex::class, ['legalEntity' => $context['legalEntity']])
+        Livewire::test(ServiceRequestIndex::class)
             ->set('requisition', '1234-5678-9012-3456')->call('search')
-            ->call('openCompleteModal', $record->uuid)->assertSet('selectedEmzType', 'diagnostic_report')
-            ->assertSee(__('care-plan.emz_type.diagnostic_report'))->set('selectedEmzUuid', $report->uuid)
+            ->call('openCompleteModal', $record->uuid)->assertSet('completionForm.resourceType', 'diagnostic_report')
+            ->assertSee(__('care-plan.emz_type.diagnostic_report'))->set('completionForm.resourceUuid', $report->uuid)
             ->call('confirmComplete')->assertSee(__('care-plan.submission_pending'))
-            ->call('checkPendingCompletions')->assertSet('searchResults.0.status', 'completed')
+            ->call('checkPendingCompletions')->assertSet('pendingCompletions', [$record->uuid => true])
+            ->call('checkReferralCompletion', $record->uuid)->assertSet('searchResults.0.status', 'completed')
             ->assertSee(__('referrals.messages.complete_success'))->assertSet('pendingCompletions', []);
+    }
+
+    public function test_polling_shows_the_completion_finished_by_the_queued_job_without_asking_ehealth(): void
+    {
+        $context = $this->context();
+        $record = $context['record'];
+        $row = ['id' => $record->uuid, 'status' => 'active', 'program_processing_status' => 'in_progress',
+            'subject' => ['identifier' => ['value' => $context['person']->uuid]]];
+        $api = $this->partialMock(ServiceRequestApi::class);
+        $api->shouldReceive('searchForServiceRequestsByParams')->times(4)->andReturn($this->response($this->serviceRequestList([$row])));
+        $api->shouldReceive('complete')->once()->andReturn($this->submittedJobResponse('queued-completion'));
+        $this->mock(Job::class)->shouldNotReceive('getDetailsByHref');
+        $component = Livewire::test(ServiceRequestIndex::class)
+            ->set('requisition', '1234-5678-9012-3456')->call('search')
+            ->call('openCompleteModal', $record->uuid)
+            ->set('completionForm.resourceUuid', $context['encounter']->uuid)
+            ->call('confirmComplete')->assertSet('pendingCompletions', [$record->uuid => true]);
+
+        RemoteEHealthLinksProcessing::finishSubmission(
+            $record->ehealthLinks()->firstOrFail(),
+            ['status' => 'processed', 'result' => ['status' => 'completed']],
+            $context['user'],
+        );
+
+        $component->call('checkPendingCompletions')
+            ->assertSet('pendingCompletions', [])
+            ->assertSet('searchResults.0.status', 'completed')
+            ->assertSee(__('referrals.messages.complete_success'));
     }
 
     public function test_rate_limiting_releases_the_sync_job_without_losing_the_page(): void
@@ -517,7 +547,7 @@ class ClinicalReferralCompletionTest extends TestCase
             'requisition' => '1234-5678-9012-3456', 'status' => 'completed', 'page' => 2, 'page_size' => 100,
         ])->andReturn($this->response($this->serviceRequestList([$first, $second]), ['total_pages' => 2]));
         $this->instance(ServiceRequestApi::class, $api);
-        Livewire::test(ReferralIndex::class, ['legalEntity' => $context['legalEntity']])
+        Livewire::test(ServiceRequestIndex::class)
             ->set('requisition', '1234567890123456')->call('search')
             ->assertSet('hasSearched', true)->assertSet('searchResults', [$first, $second]);
     }
@@ -539,12 +569,12 @@ class ClinicalReferralCompletionTest extends TestCase
         $api->shouldNotReceive('complete', 'process');
         $this->instance(ServiceRequestApi::class, $api);
 
-        Livewire::test(ReferralIndex::class, ['legalEntity' => $context['legalEntity']])
+        Livewire::test(ServiceRequestIndex::class)
             ->set('requisition', $referral['requisition'])->call('search')
             ->assertSet('searchResults', [$referral])
             ->call('openCompleteModal', $referral['id'])
             ->assertSet('showCompleteModal', true)
-            ->assertSet('referralToComplete', $referral['id']);
+            ->assertSet('completionForm.completingId', $referral['id']);
     }
 
     public function test_synchronization_denial_makes_no_ehealth_calls(): void

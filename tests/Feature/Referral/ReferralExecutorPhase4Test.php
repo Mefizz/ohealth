@@ -33,7 +33,7 @@ use RuntimeException;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 use Tests\Support\ClinicalEncounterView;
-use Tests\Support\ReferralIndexFixture;
+use Tests\Support\ServiceRequestIndexFixture;
 use App\Policies\EncounterPolicy;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use Illuminate\Support\Facades\Cache;
@@ -56,7 +56,7 @@ class ReferralExecutorPhase4Test extends TestCase
                 'identity' => ['last_name' => 'Тестовий', 'first_name' => 'Андрій', 'second_name' => 'Іванович', 'age' => 0],
             ];
         }
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->set('hasSearched', true)->call('seedResults', $rows)
             ->assertSee('Тестовий А. І.')->assertSee('0 повних років')
             ->assertSee(__('referrals.priorities.stat'))->assertSee(__('referrals.priorities.routine'));
@@ -760,7 +760,7 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->app->instance(PatientServiceRequestApi::class, $mockPatientApi);
 
         $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->recallReferral($this->person->uuid, $referralUuid, [
+        $result = $service->submitSignedRecall($this->person->uuid, $referralUuid, [
             'signed_data' => 'signed-payload',
             'explanatory_letter' => 'Пацієнт більше не потребує послуги',
         ]);
@@ -888,14 +888,20 @@ class ReferralExecutorPhase4Test extends TestCase
             'ehealth_inserted_at' => now(),
         ]);
 
-        $mockLifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $mockLifecycle->shouldReceive('completeReferral')
+        $details = $this->serviceRequestDetails(array_replace($this->fullReferralForNumber($referralUuid), [
+            'programProcessingStatus' => 'in_progress',
+        ]));
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('getById')->once()->with($this->person->uuid, $referralUuid)->andReturn($this->remoteResponse($details));
+        $api->shouldReceive('complete')
             ->once()
-            ->with($referralUuid, $encounterUuid, 'encounter')
-            ->andReturn(['status' => 'completed']);
-        $this->instance(ReferralRequestLifecycleService::class, $mockLifecycle);
+            ->with($referralUuid, ['completed_with' => ['identifier' => [
+                'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'encounter']]],
+                'value' => $encounterUuid,
+            ]]])
+            ->andReturn($this->remoteResponse($this->serviceRequestDetails(['id' => $referralUuid, 'status' => 'completed'])));
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [[
                 'id' => $referralUuid,
                 'status' => 'in_progress',
@@ -905,19 +911,71 @@ class ReferralExecutorPhase4Test extends TestCase
             ]])
             ->call('openCompleteModal', $referralUuid)
             ->assertSet('showCompleteModal', true)
-            ->assertSet('selectedEmzType', 'encounter')
-            ->set('selectedEmzUuid', $encounterUuid)
+            ->assertSet('completionForm.resourceType', 'encounter')
+            ->set('completionForm.resourceUuid', $encounterUuid)
             ->call('confirmComplete')
             ->assertSet('searchResults.0.status', 'completed')
             ->assertSee(__('referrals.messages.complete_success'))
             ->assertNotDispatched('notify');
     }
 
+    public function test_service_request_is_taken_into_work_with_the_context_of_the_employee(): void
+    {
+        $record = $this->createActiveReferral();
+        $reference = static fn (string $type, string $uuid): array => ['identifier' => [
+            'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $type]]],
+            'value' => $uuid,
+        ]];
+        $program = $reference('medical_program', $record->programId);
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->once()->ordered()->with($record->uuid, ['programs' => [$program]])
+            ->andReturn($this->remoteResponse($this->qualifiedPrograms()));
+        $api->shouldReceive('process')->once()->ordered()->with($record->uuid, [
+            'used_by_employee' => $reference('employee', $this->employee->uuid),
+            'used_by_legal_entity' => $reference('legal_entity', $this->legalEntity->uuid),
+            'program' => $program,
+        ])->andReturn($this->remoteResponse($this->remoteReferral($record, ['program_processing_status' => 'in_progress'])));
+
+        Livewire::test(ServiceRequestIndexFixture::class)
+            ->call('seedResults', [$this->searchRow($record)])
+            ->call('process', $record->uuid)
+            ->assertSet('searchResults.0.status', 'in_progress')
+            ->assertSee(__('referrals.messages.taken_into_work'));
+
+        $this->assertSame('in_progress', $record->fresh()->status);
+    }
+
+    public function test_rejected_program_keeps_the_service_request_out_of_work_and_shows_the_reason(): void
+    {
+        $record = $this->createActiveReferral();
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->once()
+            ->andReturn($this->remoteResponse($this->qualifiedPrograms(ProgramQualificationStatus::INVALID, 'limit exceeded')));
+        $api->shouldNotReceive('process');
+
+        Livewire::test(ServiceRequestIndexFixture::class)
+            ->call('seedResults', [$this->searchRow($record)])
+            ->call('process', $record->uuid)
+            ->assertSet('searchResults.0.status', 'active')
+            ->assertSee('limit exceeded');
+
+        $this->assertSame('active', $record->fresh()->status);
+    }
+
+    private function searchRow(ServiceRequestRequest $record): array
+    {
+        return [
+            'id' => $record->uuid,
+            'status' => $record->status,
+            'subject' => ['identifier' => ['value' => $this->person->uuid]],
+        ];
+    }
+
     public function test_search_results_translate_diagnostic_procedure_category(): void
     {
         $this->actingAs($this->user);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->set('hasSearched', true)
             ->call('seedResults', [[
                 'id' => (string) Str::uuid(),
@@ -934,7 +992,7 @@ class ReferralExecutorPhase4Test extends TestCase
     {
         $this->actingAs($this->user);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->set('showCompleteModal', true)
             ->assertSee(__('care-plan.emz_type.encounter'))
             ->assertSee(__('care-plan.emz_type.procedure'))

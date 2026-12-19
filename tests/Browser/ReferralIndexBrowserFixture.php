@@ -6,9 +6,9 @@ namespace Tests\Browser;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
-use Tests\Support\ReferralIndexFixture;
+use Tests\Support\ServiceRequestIndexFixture;
 use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
+use Illuminate\Support\Str;
 use Livewire\Drawer\Utils;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
@@ -21,7 +21,10 @@ class ReferralIndexBrowserFixture extends ReferralTest
     public function testExportBrowserFixture(): void
     {
         $this->actingAs($this->user);
-        $this->partialMock(ServiceRequestRequestRepository::class)->shouldReceive('completionStates')->andReturn([]);
+        $repository = $this->partialMock(ServiceRequestRequestRepository::class);
+        $repository->shouldReceive('completionStates')->andReturn([]);
+        $repository->shouldReceive('findByUuid')->andReturnNull();
+        $patientUuid = (string) Str::uuid();
         $rows = [];
         foreach ([
             'working' => ['in_progress', ''],
@@ -41,7 +44,7 @@ class ReferralIndexBrowserFixture extends ReferralTest
                 'program_processing_status' => $programStatus,
                 'requisition' => 'ABCD-1234-EFGH-5678',
                 'identity' => ['last_name' => 'Шевченко', 'first_name' => 'Тарас', 'second_name' => 'Григорович', 'age' => 54],
-                'subject' => ['identifier' => ['value' => 'patient-id'], 'display' => 'Шевченко Т. Г.'],
+                'subject' => ['identifier' => ['value' => $patientUuid], 'display' => 'Шевченко Т. Г.'],
                 'requesterLegalEntity' => ['identifier' => ['value' => $this->legalEntity->uuid]],
                 'code' => ['text' => 'Консультація Ендокринолога'],
             ];
@@ -63,18 +66,18 @@ class ReferralIndexBrowserFixture extends ReferralTest
         }
         $this->instance(PatientServiceRequestApi::class, $api);
 
-        $component = Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity]);
+        $component = Livewire::test(ServiceRequestIndexFixture::class);
         $fixtures = ['initial' => $this->capture($component)];
         $component->set('requisition', 'ABCD-1234-EFGH-5678')->call('search')->assertHasNoErrors();
         $fixtures['search'] = $this->capture($component);
         $component->call('$refresh');
         $fixtures['refresh'] = $this->capture($component);
 
-        $service = Mockery::mock(ReferralRequestLifecycleService::class);
-        $service->shouldReceive('takeIntoWork')->once()
-            ->with('ready', Mockery::any(), 'patient-id', [])->andReturn(['status' => 'in_progress']);
-        $this->instance(ReferralRequestLifecycleService::class, $service);
-        $component->call('process', 'ready', 'patient-id')->assertSet('searchResults.9.status', 'in_progress');
+        $details = Mockery::mock(EHealthResponse::class);
+        $details->shouldReceive('validate')->andReturn($this->serviceRequestDetails($rows[9]));
+        $api->shouldReceive('getById')->once()->with($patientUuid, 'ready')->andReturn($details);
+        $api->shouldReceive('process')->once()->with('ready', Mockery::type('array'))->andReturn($details);
+        $component->call('process', 'ready')->assertSet('searchResults.9.status', 'in_progress');
         $fixtures['process'] = $this->capture($component);
 
         // Also exercise the short table where a dropdown cannot fit inside its scroll container.

@@ -12,6 +12,8 @@ use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\RemoteEHealthLinksProcessing;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -19,10 +21,12 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
 use Mockery;
 use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
+use Tests\Support\ServiceRequestIndexFixture;
 use Tests\TestCase;
 
 class ServiceRequestSubmissionTest extends TestCase
@@ -34,7 +38,7 @@ class ServiceRequestSubmissionTest extends TestCase
 
     private function context(): array
     {
-        $context = $this->compositionFixture(scopes: ['service_request:write', 'service_request:cancel']);
+        $context = $this->compositionFixture(scopes: ['service_request:write', 'service_request:cancel', 'service_request:use']);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
         unset($resource['subject']);
         $repository = app(ServiceRequestRequestRepository::class);
@@ -101,7 +105,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $api->shouldReceive('recall')->once()->with($person->uuid, $record->uuid, ['signed_data' => 'synthetic-signature', 'signed_data_encoding' => 'base64'])
             ->andReturn($this->submittedJobResponse('synthetic-recall'));
         $this->instance(ServiceRequestApi::class, $api);
-        $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->recallReferral($person->uuid, $record->uuid, [
+        $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->submitSignedRecall($person->uuid, $record->uuid, [
             'signed_data' => 'synthetic-signature',
             'explanatory_letter' => 'Synthetic explanation',
         ]);
@@ -116,6 +120,22 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertFalse($repository->hasPendingSubmission($record));
     }
 
+    private function releaseServiceRequest(ServiceRequestRequest $record, Person $person): void
+    {
+        Livewire::test(ServiceRequestIndexFixture::class)
+            ->call('seedResults', [[
+                'id' => $record->uuid,
+                'status' => 'in_progress',
+                'subject' => ['identifier' => ['value' => $person->uuid]],
+            ]])
+            ->call('openCancelModal', $record->uuid)
+            ->set('releaseForm.explanatoryLetter', 'Synthetic explanation')
+            ->call('confirmCancelUsage')
+            ->assertSet('showCancelModal', false)
+            ->assertSet('searchResults.0.status', 'in_progress')
+            ->assertSee(__('care-plan.submission_pending'));
+    }
+
     public function test_release_keeps_local_usage_until_processed_and_resets_program_progress(): void
     {
         [$repository, $record, $user, $person] = $this->context();
@@ -127,8 +147,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
             ->andReturn($this->submittedJobResponse('release-job'));
         $this->instance(ServiceRequestApi::class, $api);
-        $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->cancelUsage($record->uuid, $person->uuid, ['explanatory_letter' => 'Synthetic explanation']);
-        $this->assertTrue($result['submissionPending']);
+        $this->releaseServiceRequest($record, $person);
         $this->assertSame('in_progress', $record->fresh()->status);
         $link = $record->ehealthLinks()->firstOrFail();
         $this->assertSame('service_request:use', $link->job->request_data['requiredScope']);
@@ -150,7 +169,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
             ->andReturn($this->submittedJobResponse('failed-release'));
         $this->instance(ServiceRequestApi::class, $api);
-        app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->cancelUsage($record->uuid, $person->uuid);
+        $this->releaseServiceRequest($record, $person);
         $link = $record->ehealthLinks()->firstOrFail();
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic rejection']], $user);
         $this->assertSame('in_progress', $record->fresh()->status);

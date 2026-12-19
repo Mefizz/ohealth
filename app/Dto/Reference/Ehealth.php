@@ -48,6 +48,50 @@ class Ehealth
     }
 
     /**
+     * Reference to the division with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function division(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::DIVISION);
+    }
+
+    /**
+     * Reference to the medical program with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function medicalProgram(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::MEDICAL_PROGRAM);
+    }
+
+    /**
+     * Reference to the procedure with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function procedure(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::PROCEDURE);
+    }
+
+    /**
+     * Reference to the diagnostic report with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function diagnosticReport(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::DIAGNOSTIC_REPORT);
+    }
+
+    /**
      * References to the employees with the given UUIDs; an empty selection and a repeated employee are skipped.
      *
      * @param  list<string|null>  $uuids

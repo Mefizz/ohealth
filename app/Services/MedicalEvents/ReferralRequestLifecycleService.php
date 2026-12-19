@@ -1147,34 +1147,6 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         return ['submissionPending' => false, 'status' => $record->fresh()->status];
     }
 
-    /**
-     * Recall Service Request (TV 3.17.1.13) — Active → Recalled (not entered-in-error).
-     *
-     * @param  array<string, mixed>  $payload  Must include explanatory_letter; typically also signed_data
-     * @return array<string, mixed>
-     */
-    public function recallReferral(string $patientUuid, string $referralUuid, array $payload): array
-    {
-        return $this->submitSignedRecall($patientUuid, $referralUuid, $payload);
-    }
-
-    /**
-     * @param  string  $referralUuid
-     * @param  string  $patientId
-     * @param  array  $payload  Optional payload for cancel
-     * @return array
-     */
-    public function cancelUsage(string $referralUuid, string $patientId, array $payload = []): array
-    {
-        return $this->submitServiceRequestOperation(
-            $this->signedServiceRequestRecord($patientId, $referralUuid),
-            ['status' => 'active', 'programProcessingStatus' => 'new'],
-            fn () => EHealth::serviceRequest()->cancelUsage($referralUuid),
-            'service_request:use',
-            ['localStatus' => 'active', 'releaseExplanation' => $payload['explanatory_letter'] ?? null]
-        );
-    }
-
     private function buildTakeIntoWorkPayload(Employee $employee, mixed $programId): array
     {
         return ServiceRequestForm::buildUseContent(Repository::serviceRequest()->executorContext($employee), $programId);

@@ -6,7 +6,7 @@ namespace Tests\Feature\Person;
 
 use App\Enums\Person\ServiceRequestStatus;
 use App\Livewire\DiagnosticReport\DiagnosticReportEdit;
-use App\Livewire\EncounterPackage\EncounterPackageComponent;
+use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -21,6 +21,7 @@ use App\Services\Dictionary\DictionaryManager;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
 use Tests\TestCase;
@@ -182,57 +183,44 @@ class PatientReferralsPhase6Test extends TestCase
         $manager->shouldReceive('services')->andReturn(ServiceCollection::make($services));
         $this->instance(DictionaryManager::class, $manager);
 
-        $component = new EncounterPackageComponent();
-        $component->personId = $this->person->id;
-        $component->dictionaries = [
-            'eHealth/procedure_categories' => ['procedure' => 'Procedure'],
-            'eHealth/diagnostic_report_categories' => ['laboratory' => 'Laboratory'],
-        ];
-        (new ReflectionMethod(EncounterPackageComponent::class, 'loadAvailableReferrals'))->invoke($component);
+        $options = Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('loadOptions')->get('options');
 
-        $this->assertTrue($component->referralsLoaded);
-        $this->assertCount(3, $component->availableReferrals);
-        $this->assertNotContains($missingNumberUuid, array_column($component->availableReferrals, 'id'));
-        foreach ($component->availableReferrals as $referral) {
-            [$category, $procedureAllowed, $reportAllowed, $number] = $expected[$referral['id']];
-            $this->assertSame($category === null
-                ? __('encounters.electronic_referral')
-                : __('care-plan.referral_category.'.$category), $referral['category']);
-            $this->assertSame($procedureAllowed, $referral['isProcedureAllowed']);
-            $this->assertSame($reportAllowed, $referral['isDiagnosticReportAllowed']);
-            $this->assertSame($number, $referral['requisition']);
-            $this->assertNotSame($referral['id'], $referral['requisition']);
+        $this->assertCount(3, $options);
+        $this->assertNotContains($missingNumberUuid, array_column($options, 'id'));
+        foreach ($options as $option) {
+            [$category, , , $number] = $expected[$option['id']];
+            $this->assertSame($number, $option['requisition']);
+            if ($category !== null) {
+                $this->assertStringContainsString(__('care-plan.referral_category.'.$category), $option['description']);
+            }
         }
 
         $edit = new DiagnosticReportEdit();
-        $edit->dictionaries = [...$component->dictionaries, 'custom/services' => $services];
-        foreach ($component->availableReferrals as $referral) {
-            [$category, , $reportAllowed] = $expected[$referral['id']];
-            $this->assertSame($category === null
-                ? __('encounters.electronic_referral')
-                : __('care-plan.referral_category.'.$category), $referral['category']);
-            $this->assertSame($reportAllowed, $referral['isDiagnosticReportAllowed']);
-            (new ReflectionMethod(DiagnosticReportEdit::class, 'loadSelectedElectronicReferral'))
-                ->invoke($edit, $referral['id']);
+        $edit->dictionaries = [
+            'eHealth/procedure_categories' => ['procedure' => 'Procedure'],
+            'eHealth/diagnostic_report_categories' => ['laboratory' => 'Laboratory'],
+            'custom/services' => $services,
+        ];
+        foreach ($expected as $uuid => [, , $reportAllowed]) {
+            (new ReflectionMethod(DiagnosticReportEdit::class, 'loadSelectedElectronicReferral'))->invoke($edit, $uuid);
             $this->assertCount(1, $edit->availableReferrals);
-            $this->assertSame($referral['id'], $edit->availableReferrals[0]['id']);
+            $this->assertSame($uuid, $edit->availableReferrals[0]['id']);
             $this->assertSame($reportAllowed, $edit->availableReferrals[0]['isDiagnosticReportAllowed']);
         }
     }
 
     public function testEncounterReferralsRequireReadPermissionBeforeLoadingTheDictionary(): void
     {
+        $this->actingAs($this->user);
         $manager = Mockery::mock(DictionaryManager::class);
         $manager->shouldNotReceive('services');
         $this->instance(DictionaryManager::class, $manager);
-        $component = new EncounterPackageComponent();
-        $component->personId = $this->person->id;
 
-        $component->loadAvailableReferrals();
-
-        $this->assertFalse($component->referralsLoaded);
-        $this->assertSame([], $component->availableReferrals);
-        $this->assertSame(__('service-requests.policy.search'), session()->get('error'));
+        Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('loadOptions')
+            ->assertSet('options', [])
+            ->assertSee(__('service-requests.policy.search'));
     }
 
     public function test_repository_filters_by_status_and_period(): void

@@ -89,6 +89,21 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
         return $query->wherePersonId($personId);
     }
 
+    /**
+     * Filter the numbered service requests an encounter can be provided by.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function offeredForEncounter(Builder $query): Builder
+    {
+        return $query
+            ->whereIn('status', [ServiceRequestStatus::ACTIVE->value, ServiceRequestStatus::IN_PROGRESS->value])
+            ->whereNotNull('request_number')
+            ->where('request_number', '!=', '');
+    }
+
     /** Patient-wide grants and record-specific grounds for reading a local referral. */
     #[Scope]
     protected function readableFor(Builder $query, Person $patient, User $user, LegalEntity $legalEntity): Builder

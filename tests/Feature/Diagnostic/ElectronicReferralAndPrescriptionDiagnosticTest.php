@@ -13,6 +13,7 @@ use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
 use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
 use App\Livewire\ServiceRequest\ServiceRequestCompletion;
+use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -20,7 +21,6 @@ use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
 use App\Services\Dictionary\DictionaryManager;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
@@ -28,6 +28,7 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Support\ServiceRequestIndexFixture;
 use Tests\TestCase;
 
 /**
@@ -131,6 +132,7 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => ServiceRequestStatus::ACTIVE->value,
+            'request_number' => '0000-1111-2222-3333',
             'service_id' => '59300-00',
             'quantity' => 1,
             'intent' => 'order',
@@ -143,10 +145,15 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'process' => $this->serviceRequestDetails(['status' => ServiceRequestStatus::IN_PROGRESS->value]),
         ]);
 
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid);
+        Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('loadOptions')
+            ->call('select', $referralUuid)
+            ->assertSet('selectedId', $referralUuid);
 
-        $this->assertSame(ServiceRequestStatus::IN_PROGRESS->value, $result['status'] ?? null);
+        $this->assertSame(
+            ServiceRequestStatus::IN_PROGRESS->value,
+            ServiceRequestRequest::whereUuid($referralUuid)->value('status'),
+        );
     }
 
     public function test_take_into_work_from_search_includes_program_when_not_local(): void
@@ -176,10 +183,13 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
                 'intent' => 'order',
             ])));
 
-        $service = app(ReferralRequestLifecycleService::class);
-        $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid, [
-            'program_id' => $programId,
-        ]);
+        Livewire::test(ServiceRequestIndexFixture::class)
+            ->call('seedResults', [[
+                'id' => $referralUuid,
+                'status' => ServiceRequestStatus::ACTIVE->value,
+                'subject' => ['identifier' => ['value' => $this->person->uuid]],
+            ]])
+            ->call('process', $referralUuid);
 
         $this->assertSame($programId, data_get($capturedPayload, 'program.identifier.value'));
     }

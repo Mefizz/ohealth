@@ -345,13 +345,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         return CarePlanActivity::whereKey($id)->whereCarePlanId($carePlanId)->whereHas('carePlan', fn ($query) => $query->wherePersonId($personId))->with('carePlan')->firstOrFail();
     }
 
-    public function executorContext(Employee $employee): array
-    {
-        $employee->loadMissing(['division', 'legalEntity']);
-
-        return ['employee_uuid' => $employee->uuid, 'division_uuid' => $employee->divisionUuid ?: $employee->division?->uuid, 'legal_entity_uuid' => $employee->legalEntityUuid ?: $employee->legalEntity?->uuid];
-    }
-
     public function updateRequestNumber(string $uuid, string $number): void
     {
         $this->model->newQuery()->whereUuid($uuid)->update(['request_number' => $number]);
@@ -857,39 +850,6 @@ class ServiceRequestRequestRepository extends BaseRepository
             ->where('person_id', $personId)
             ->whereIn('status', (array) $status)
             ->get($columns);
-    }
-
-    public function encounterOptions(int $personId, array $procedureCategories, array $diagnosticReportCategories): array
-    {
-        $services = dictionary()->services()->flattened();
-
-        return $this->model->newQuery()
-            ->wherePersonId($personId)
-            ->whereIn('status', [ServiceRequestStatus::ACTIVE->value, ServiceRequestStatus::IN_PROGRESS->value])
-            ->whereNotNull('request_number')
-            ->where('request_number', '!=', '')
-            ->with(['category.coding', 'priority', 'programReference', 'basedOn', 'context'])
-            ->withExists(['ehealthLinks as submission_pending' => static fn ($query) => $query->where('status', JobStatus::PENDING->value)])
-            ->orderByDesc('id')
-            ->get()
-            ->map(function (ServiceRequestRequest $referral) use ($services, $procedureCategories, $diagnosticReportCategories): array {
-                $row = $this->toPatientRegistryRow($referral);
-                $service = $services->firstWhere('id', $referral->serviceId);
-
-                return [
-                    'id' => $referral->uuid,
-                    'requisition' => $row['requestNumber'],
-                    'category' => $row['categoryLabel'] === '—' ? __('encounters.electronic_referral') : $row['categoryLabel'],
-                    'serviceName' => $service['name'] ?? $row['itemName'],
-                    'programName' => $row['programName'],
-                    'priority' => $row['priorityLabel'],
-                    'status' => $row['statusLabel'],
-                    'period' => $row['periodLabel'],
-                    'service' => $service,
-                    'isProcedureAllowed' => $service !== null && in_array($service['category'] ?? null, $procedureCategories, true),
-                    'isDiagnosticReportAllowed' => $service !== null && in_array($service['category'] ?? null, $diagnosticReportCategories, true),
-                ];
-            })->all();
     }
 
     /**

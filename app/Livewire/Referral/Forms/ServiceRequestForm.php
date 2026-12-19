@@ -39,21 +39,4 @@ class ServiceRequestForm extends Form
 
         return ['signed_data' => $payload['signed_data'], 'signed_data_encoding' => 'base64'];
     }
-
-    public static function buildUseContent(array $context, mixed $programId): array
-    {
-        $payload = [];
-        $references = ['used_by_employee' => ['employee_uuid', 'employee'], 'used_by_division' => ['division_uuid', 'division'], 'used_by_legal_entity' => ['legal_entity_uuid', 'legal_entity']];
-        if ($programId !== null && $programId !== '') {
-            $context['program_uuid'] = (string) $programId;
-            $references['program'] = ['program_uuid', 'medical_program'];
-        }
-        foreach ($references as $field => [$key, $type]) {
-            if (!empty($context[$key])) {
-                $payload[$field] = ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $type]]], 'value' => $context[$key]]];
-            }
-        }
-
-        return $payload;
-    }
 }

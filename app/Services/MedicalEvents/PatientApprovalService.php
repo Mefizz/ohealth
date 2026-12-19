@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -30,6 +31,7 @@ use App\Models\User;
 use App\Enums\JobStatus;
 use App\Enums\Person\AuthenticationMethod;
 use App\Enums\Person\ApprovalStatus;
+use App\Enums\Person\ServiceRequestStatus;
 use App\Enums\Specimen\Status as SpecimenStatus;
 use App\Repositories\MedicalEvents\Repository;
 use Carbon\CarbonImmutable;
@@ -208,18 +210,18 @@ class PatientApprovalService
                 ['page' => $page]
             );
 
-            foreach ($response->getData() as $referral) {
-                $uuid = $referral['id'];
+            foreach ($response->validate() as $referral) {
+                $uuid = $referral->get('id');
 
                 $referrals[$uuid] = [
                     'id' => $uuid,
-                    'requisition' => $referral['requisition'] ?? '',
-                    'status' => $referral['status'],
-                    'authored_on' => $referral['authored_on'] ?? null,
-                    'program_processing_status' => $referral['program_processing_status'] ?? null,
+                    'requisition' => $referral->get('requisition'),
+                    'status' => $referral->get('status'),
+                    'authored_on' => $referral->get('inserted_at'),
+                    'program_processing_status' => $referral->get('program_processing_status'),
                     'category' => data_get($referral, 'category.coding.0.code'),
                     'service_id' => data_get($referral, 'code.identifier.value'),
-                    'selectable' => $referral['status'] === 'active' && !empty($referral['permitted_resources']),
+                    'selectable' => $referral->get('status') === ServiceRequestStatus::ACTIVE->value && !empty($referral->get('permitted_resources')),
                 ];
             }
 
@@ -375,13 +377,16 @@ class PatientApprovalService
     /**
      * Returns referral details from eHealth, including its permitted resources.
      *
-     * @return array<string, mixed>
+     * @param  Person  $person
+     * @param  string  $uuid
+     * @return ServiceRequestDetails
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException
      */
-    public function referralDetails(Person $person, string $uuid): array
+    public function referralDetails(Person $person, string $uuid): ServiceRequestDetails
     {
         return EHealth::serviceRequest()
             ->getById($person->uuid, $uuid)
-            ->getData();
+            ->validate();
     }
 
     /** @return array{approval_id: ?string, link_id: ?int} */

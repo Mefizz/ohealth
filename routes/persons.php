@@ -2,7 +2,8 @@
 
 declare(strict_types=1);
 
-use App\Livewire\CarePlan\CarePlanCreate;
+use App\Livewire\CarePlan\CarePlanEncounterSelect;
+use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Livewire\ClinicalImpression\ClinicalImpressionIndex;
 use App\Livewire\ClinicalImpression\ClinicalImpressionView;
 use App\Livewire\Composition\CompositionCreate;
@@ -31,7 +32,6 @@ use App\Livewire\EncounterPackage\EncounterEPrescriptionCreate;
 use App\Livewire\EncounterPackage\EncounterPackageCreate;
 use App\Livewire\EncounterPackage\EncounterPackageEdit;
 use App\Livewire\EncounterPackage\EncounterPackageView;
-use App\Livewire\EncounterPackage\EncounterReferralCreate;
 use App\Livewire\Episode\EpisodeCreate;
 use App\Livewire\Episode\EpisodeEdit;
 use App\Livewire\Episode\EpisodeIndex;
@@ -63,6 +63,8 @@ use App\Livewire\Procedure\ProcedureCreate;
 use App\Livewire\Procedure\ProcedureEdit;
 use App\Livewire\Procedure\ProcedureIndex;
 use App\Livewire\Procedure\ProcedureView;
+use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestCreate;
+use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestEdit;
 use App\Livewire\ServiceRequestRequest\ServiceRequestRequestEdit;
 use App\Livewire\Specimen\SpecimenCreate;
 use App\Livewire\Specimen\SpecimenEdit;
@@ -271,25 +273,25 @@ Route::prefix('persons')->whereNumber('person')
         });
 
         Route::prefix('{person}')->name('persons.encounters.')->group(function () {
-            Route::get('/encounters/{encounter}/care-plans/create', CarePlanCreate::class)
-                ->can('create', CarePlan::class)
+            Route::get('/encounters/{encounter}/care-plans/create', EncounterCarePlanCreate::class)
+                ->can('create', [CarePlan::class, 'encounter', 'person'])
                 ->whereNumber('encounter')
                 ->name('care-plans.create');
             Route::get('/encounters/{encounter}/eprescriptions/create', EncounterEPrescriptionCreate::class)
                 ->can('createMedicationRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber('encounter')
                 ->name('eprescriptions.create');
-            Route::get('/encounters/{encounter}/referrals/create', EncounterReferralCreate::class)
+            Route::get('/encounters/{encounter}/referrals/create', EncounterServiceRequestRequestCreate::class)
                 ->can('createServiceRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber('encounter')
                 ->name('referrals.create');
             if (app()->environment('local') || app()->runningUnitTests()) {
-                Route::get('/encounters/{encounter}/referrals/preview', EncounterReferralCreate::class)
+                Route::get('/encounters/{encounter}/referrals/preview', EncounterServiceRequestRequestCreate::class)
                     ->can('createServiceRequest', ['encounter', 'person', 'legalEntity'])
                     ->whereNumber('encounter')
                     ->name('referrals.preview');
             }
-            Route::get('/encounters/{encounter}/referrals/{referral}/edit', EncounterReferralCreate::class)
+            Route::get('/encounters/{encounter}/referrals/{referral}/edit', EncounterServiceRequestRequestEdit::class)
                 ->can('createServiceRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber(['encounter', 'referral'])
                 ->name('referrals.edit');
@@ -308,12 +310,12 @@ Route::prefix('persons')->whereNumber('person')
                 ->name('edit');
         });
 
-        Route::get('/{personId}/care-plan/create', CarePlanCreate::class)
-            ->can('create', CarePlan::class)
-            ->whereNumber('personId')
-            ->name('care-plan.create');
-
         Route::prefix('{person}')->group(static function () {
+            Route::get('/care-plan/create', CarePlanEncounterSelect::class)
+                ->can('create', CarePlan::class)
+                ->can('viewAny', Encounter::class)
+                ->name('care-plan.create');
+
             Route::get('/diagnostic-report/create', DiagnosticReportCreate::class)
                 ->can('create', DiagnosticReport::class)
                 ->name('diagnostic-report.create');

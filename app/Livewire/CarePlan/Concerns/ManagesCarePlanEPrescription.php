@@ -147,7 +147,7 @@ trait ManagesCarePlanEPrescription
             if ($eHealthActivity['id'] !== $activity->uuid) {
                 throw new RuntimeException('Activity details do not match the requested resource.');
             }
-            $eHealthRemaining = data_get($eHealthActivity, 'detail.remainingQuantity.value');
+            $eHealthRemaining = data_get($eHealthActivity, 'detail.remaining_quantity.value');
             if ($eHealthRemaining !== null) {
                 $this->ePrescriptionRemainingQty = max(0.0, (float) $eHealthRemaining);
             }

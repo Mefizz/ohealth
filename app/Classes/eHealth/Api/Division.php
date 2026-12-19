@@ -14,11 +14,13 @@ use GuzzleHttp\Promise\PromiseInterface;
 use App\Classes\eHealth\EHealthResponse;
 use App\Models\Division as DivisionModel;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 use App\Dto\Division\Location as LocationData;
 use App\Classes\eHealth\EHealthRequest as Request;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthValidationException;
+use App\Classes\eHealth\Api\Responses\Collections\DivisionSearch;
 use App\Classes\eHealth\Api\Responses\Collections\Addresses\DivisionCreate;
 
 class Division extends Request
@@ -61,20 +63,60 @@ class Division extends Request
     }
 
     /**
-     * Search the public registry, including divisions of other legal entities.
+     * Get a page of the public registry divisions of the given legal entity, which may differ from the current one.
      * This response is not the administrative Get Divisions schema.
+     *
+     * @param  string  $legalEntityUuid
+     * @param  int  $page
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      *
      * @see https://ehealthmisapi1.docs.apiary.io/#reference/public.-portal-and-reports/divisions/search-divisions
      */
     public function search(string $legalEntityUuid, int $page = 1): PromiseInterface|EHealthResponse
     {
-        $this->validator = null;
+        $this->setValidator($this->validateSearch(...));
 
         return parent::get(self::SEARCH_URL, [
             'legal_entity_id' => $legalEntityUuid,
             'page' => $page,
             'page_size' => 100,
         ]);
+    }
+
+    /**
+     * Validate a page of the divisions found in the public registry.
+     *
+     * @param  EHealthResponse  $response
+     * @return DivisionSearch
+     * @throws ValidationException
+     */
+    protected function validateSearch(EHealthResponse $response): DivisionSearch
+    {
+        $divisions = $response->getData();
+
+        if (is_array($divisions)) {
+            $divisions = array_map(
+                static fn(mixed $division): mixed => is_array($division) ? self::replaceEHealthPropNames($division) : $division,
+                $divisions,
+            );
+        }
+
+        $validator = Validator::make(['divisions' => $divisions], [
+            'divisions' => ['present', 'array', 'list'],
+            'divisions.*' => ['array'],
+            'divisions.*.uuid' => ['required', 'uuid'],
+            'divisions.*.name' => ['required', 'string'],
+            'divisions.*.type' => ['required', 'string'],
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Division search validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return new DivisionSearch($validator->validate()['divisions']);
     }
 
     /**

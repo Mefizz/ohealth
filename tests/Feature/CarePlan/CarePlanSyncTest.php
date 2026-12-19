@@ -15,10 +15,12 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Mockery;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 
 class CarePlanSyncTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use DatabaseTransactions;
 
     public function test_requisition_search_fetches_each_plan_and_activity_only_once(): void
@@ -37,23 +39,23 @@ class CarePlanSyncTest extends TestCase
             $activities[] = $activity;
         }
         $search = Mockery::mock(EHealthResponse::class);
-        $search->shouldReceive('validate')->once()->andReturn(array_map(static fn (array $plan): array => [
+        $search->shouldReceive('validate')->once()->andReturn($this->carePlanList(array_map(static fn (array $plan): array => [
             'id' => $plan['id'], 'subject' => $plan['subject'],
-        ], $plans));
+        ], $plans)));
         $search->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 1]);
         $planApi = Mockery::mock(CarePlanApi::class);
         $planApi->shouldReceive('getMany')->once()->with(['requisition' => 'search-number', 'page' => 1])->andReturn($search);
         $activityApi = Mockery::mock(ActivityApi::class);
         foreach ($plans as $index => $plan) {
             $details = Mockery::mock(EHealthResponse::class);
-            $details->shouldReceive('validate')->once()->andReturn($plan);
+            $details->shouldReceive('validate')->once()->andReturn($this->carePlanDetails($plan));
             $planApi->shouldReceive('getDetails')->once()->with($person->uuid, $plan['id'])->andReturn($details);
             $summary = Mockery::mock(EHealthResponse::class);
-            $summary->shouldReceive('validate')->once()->andReturn([['id' => $activities[$index]['id']]]);
+            $summary->shouldReceive('validate')->once()->andReturn($this->activityList([['id' => $activities[$index]['id']]]));
             $summary->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 1]);
             $activityApi->shouldReceive('getSummary')->once()->with($person->uuid, $plan['id'], ['page' => 1])->andReturn($summary);
             $activityDetails = Mockery::mock(EHealthResponse::class);
-            $activityDetails->shouldReceive('validate')->once()->andReturn($activities[$index]);
+            $activityDetails->shouldReceive('validate')->once()->andReturn($this->activityDetails($activities[$index]));
             $activityApi->shouldReceive('getDetails')->once()->with($person->uuid, $plan['id'], $activities[$index]['id'])->andReturn($activityDetails);
         }
         $this->instance(CarePlanApi::class, $planApi);
@@ -223,7 +225,7 @@ class CarePlanSyncTest extends TestCase
         $activity = $activityRepository->storeResource($resource, $plan);
         foreach ([$activity, $plan] as $record) {
             $repository->beginSubmission($record, ['status' => 'new']);
-            $this->assertFalse($repository->deleteDraft($plan->id));
+            $this->assertTrue($repository->hasPendingSubmission($record));
             try {
                 $record instanceof \App\Models\CarePlan
                     ? $repository->saveForm(['title' => 'Changed while pending'], $person->id, $employee->legalEntityId, $record->id)
@@ -233,7 +235,7 @@ class CarePlanSyncTest extends TestCase
                 $this->assertArrayHasKey('submission', $exception->errors());
             }
         }
-        $this->assertFalse($repository->deleteDraft($plan->id));
+        $this->assertTrue($repository->hasPendingSubmission($plan));
         $this->assertFalse($activityRepository->deleteById($activity->id));
         $this->assertSame('draft', $plan->fresh()->status);
         $this->assertSame('draft', $activity->fresh()->status);
@@ -289,7 +291,7 @@ class CarePlanSyncTest extends TestCase
         $link = $repository->beginSubmission($plan, ['status' => 'new']);
         $resource['requisition'] = 'confirmed-from-details';
         $details = Mockery::mock(EHealthResponse::class);
-        $details->shouldReceive('validate')->once()->andReturn($resource);
+        $details->shouldReceive('validate')->once()->andReturn($this->carePlanDetails($resource));
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('synthetic-job-token')->andReturnSelf();
         $api->shouldReceive('getDetails')->once()->with($person->uuid, $plan->uuid)->andReturn($details);
@@ -320,7 +322,7 @@ class CarePlanSyncTest extends TestCase
         $link = $repository->beginSubmission($activity, ['status' => 'scheduled']);
         $resource['status'] = 'active';
         $details = Mockery::mock(EHealthResponse::class);
-        $details->shouldReceive('validate')->once()->andReturn($resource);
+        $details->shouldReceive('validate')->once()->andReturn($this->carePlanDetails($resource));
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('synthetic-job-token')->andReturnSelf();
         $api->shouldReceive('getDetails')->once()->with($person->uuid, $plan->uuid)->andReturn($details);
@@ -340,17 +342,17 @@ class CarePlanSyncTest extends TestCase
     private function bindRemote(array $plan, array $activities, string $patientUuid): CarePlanSynchronizationHarness
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($plan);
+        $response->shouldReceive('validate')->once()->andReturn($this->carePlanDetails($plan));
         $api = Mockery::mock(CarePlanApi::class)->makePartial();
         $api->shouldReceive('getDetails')->once()->with($patientUuid, $plan['id'])->andReturn($response);
         $activityApi = Mockery::mock(ActivityApi::class);
         $summary = Mockery::mock(EHealthResponse::class);
-        $summary->shouldReceive('validate')->once()->andReturn(array_map(fn ($activity) => ['id' => $activity['id']], $activities));
+        $summary->shouldReceive('validate')->once()->andReturn($this->activityList(array_map(static fn (array $activity): array => ['id' => $activity['id']], $activities)));
         $summary->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 1]);
         $activityApi->shouldReceive('getSummary')->once()->with($patientUuid, $plan['id'], ['page' => 1])->andReturn($summary);
         foreach ($activities as $activity) {
             $detail = Mockery::mock(EHealthResponse::class);
-            $detail->shouldReceive('validate')->once()->andReturn($activity);
+            $detail->shouldReceive('validate')->once()->andReturn($this->activityDetails($activity));
             $activityApi->shouldReceive('getDetails')->once()->with($patientUuid, $plan['id'], $activity['id'])->andReturn($detail);
         }
         $this->instance(CarePlanApi::class, $api);

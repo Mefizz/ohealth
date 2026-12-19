@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\EHealthResponse;
+use App\Enums\ProgramQualificationStatus;
+use App\Exceptions\EHealth\EHealthValidationException;
 use Closure;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -58,6 +62,26 @@ abstract class EHealthRequestLifecycleService
         $data = $response instanceof EHealthResponse ? $response->getData() : $response;
 
         $this->jobResolver->assertPrequalifyValid($this->jobResolver->resolve($data));
+    }
+
+    /**
+     * Stop when eHealth does not allow one of the medical programs for the request.
+     *
+     * @param  ProgramQualificationGetMany  $programs
+     * @return void
+     * @throws EHealthValidationException
+     */
+    protected function assertProgramsQualified(ProgramQualificationGetMany $programs): void
+    {
+        $rejected = $programs->first(
+            static fn (ProgramQualificationDetails $program): bool => $program->get('status') === ProgramQualificationStatus::INVALID->value
+        );
+
+        if ($rejected !== null) {
+            throw new EHealthValidationException([
+                'error' => ['message' => $rejected->get('rejection_reason') ?? __('care-plan.referral_prequalify_failed')],
+            ]);
+        }
     }
 
     /**

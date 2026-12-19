@@ -130,14 +130,6 @@ class MedicationRequest
     }
 
     /**
-     * Qualify Medication Request by ID.
-     */
-    public static function qualify(string $id, array $payload = []): array
-    {
-        return EHealth::medicationRequest()->qualify($id, $payload)->getData();
-    }
-
-    /**
      * Get Medication Requests in Care Plan context.
      */
     public static function getByCarePlan(string $carePlanId, array $query = []): array
@@ -215,16 +207,5 @@ class MedicationRequest
     public static function rejectByPharmacy(string $id, array $payload = []): array
     {
         return EHealth::medicationRequest()->rejectByPharmacy($id, $payload)->getData();
-    }
-
-    /**
-     * Search medication requests as a pharmacy user.
-     *
-     * @param  array<string, mixed>  $query
-     * @return array
-     */
-    public static function searchByPharmacy(array $query = []): array
-    {
-        return EHealth::medicationRequest()->searchByPharmacy($query)->getData();
     }
 }

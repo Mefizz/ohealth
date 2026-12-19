@@ -5,26 +5,25 @@ declare(strict_types=1);
 namespace Tests\Feature\Diagnostic;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequest;
-use App\Classes\eHealth\Api\ServiceRequest as ExecutorServiceRequest;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
-use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\ServiceRequestStatus;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
+use App\Livewire\ServiceRequest\ServiceRequestCompletion;
+use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\Dictionary\DictionaryManager;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Support\ServiceRequestIndexFixture;
 use Tests\TestCase;
 
 /**
@@ -36,6 +35,7 @@ use Tests\TestCase;
  */
 class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     protected User $user;
@@ -91,6 +91,8 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'party_id' => $party->id,
         ]);
         $this->user->employees()->attach($this->employee->id);
+        $this->grantMedicalEventAbilities($this->user);
+        $this->actingAs($this->user);
 
         $this->person = Person::create([
             'uuid' => (string) Str::uuid(),
@@ -112,11 +114,6 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         foreach (['qualify', 'process', 'complete', 'cancelUsage'] as $method) {
             $this->assertTrue(method_exists($api, $method));
         }
-
-        $executor = app(ExecutorServiceRequest::class);
-        foreach (['qualify', 'process', 'complete', 'cancelUsage'] as $method) {
-            $this->assertTrue(method_exists($executor, $method));
-        }
     }
 
     public function test_take_into_work_does_not_call_missing_patient_api_methods(): void
@@ -130,6 +127,7 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => ServiceRequestStatus::ACTIVE->value,
+            'request_number' => '0000-1111-2222-3333',
             'service_id' => '59300-00',
             'quantity' => 1,
             'intent' => 'order',
@@ -138,41 +136,19 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         ]);
 
         $this->bindExecutorApi([
-            'qualify' => ['data' => [['status' => 'VALID']]],
-            'process' => ['status' => ServiceRequestStatus::IN_PROGRESS->value],
+            'qualify' => $this->qualifiedPrograms(),
+            'process' => $this->serviceRequestDetails(['status' => ServiceRequestStatus::IN_PROGRESS->value]),
         ]);
 
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid);
+        Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('loadOptions')
+            ->call('select', $referralUuid)
+            ->assertSet('selectedId', $referralUuid);
 
-        $this->assertSame(ServiceRequestStatus::IN_PROGRESS->value, $result['status'] ?? null);
-    }
-
-    public function test_complete_referral_uses_available_complete_api(): void
-    {
-        $referralUuid = (string) Str::uuid();
-        $encounterUuid = (string) Str::uuid();
-
-        ServiceRequestRequest::create([
-            'uuid' => $referralUuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => ServiceRequestStatus::IN_PROGRESS->value,
-            'service_id' => '59300-00',
-            'quantity' => 1,
-            'intent' => 'order',
-            'priority' => 'routine',
-        ]);
-
-        $this->createEncounter($encounterUuid);
-        $this->bindExecutorApi([
-            'complete' => ['status' => ServiceRequestStatus::COMPLETED->value],
-        ]);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->completeReferral($referralUuid, $encounterUuid);
-
-        $this->assertSame(ServiceRequestStatus::COMPLETED->value, $result['status'] ?? null);
+        $this->assertSame(
+            ServiceRequestStatus::IN_PROGRESS->value,
+            ServiceRequestRequest::whereUuid($referralUuid)->value('status'),
+        );
     }
 
     public function test_take_into_work_from_search_includes_program_when_not_local(): void
@@ -182,10 +158,10 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         $this->mockRemoteReferral($referralUuid, $programId);
 
         $capturedPayload = null;
-        $mock = Mockery::mock(ExecutorServiceRequest::class);
+        $mock = app(PatientServiceRequest::class);
         $mock->shouldReceive('qualify')
             ->once()
-            ->andReturn($this->responseWithData(['data' => [['status' => 'VALID']]]));
+            ->andReturn($this->responseWithData($this->qualifiedPrograms()));
         $mock->shouldReceive('process')
             ->once()
             ->withArgs(function (string $uuid, array $payload) use ($referralUuid, &$capturedPayload): bool {
@@ -193,53 +169,24 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
 
                 return $uuid === $referralUuid;
             })
-            ->andReturn($this->responseWithData([
+            ->andReturn($this->responseWithData($this->serviceRequestDetails([
                 'status' => ServiceRequestStatus::IN_PROGRESS->value,
                 'requisition' => 'SR-DIAG-1',
                 'code' => ['identifier' => ['value' => '59300-00']],
                 'quantity' => ['value' => 1],
                 'category' => ['coding' => [['code' => 'procedure']]],
                 'intent' => 'order',
-            ]));
-        $this->app->instance(ExecutorServiceRequest::class, $mock);
+            ])));
 
-        $service = app(ReferralRequestLifecycleService::class);
-        $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid, [
-            'program_id' => $programId,
-        ]);
+        Livewire::test(ServiceRequestIndexFixture::class)
+            ->call('seedResults', [[
+                'id' => $referralUuid,
+                'status' => ServiceRequestStatus::ACTIVE->value,
+                'subject' => ['identifier' => ['value' => $this->person->uuid]],
+            ]])
+            ->call('process', $referralUuid);
 
         $this->assertSame($programId, data_get($capturedPayload, 'program.identifier.value'));
-    }
-
-    public function test_standalone_referral_drawer_defaults_to_pmg_program(): void
-    {
-        $pmgId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-        $otherId = '11111111-2222-3333-4444-555555555555';
-
-        $manager = Mockery::mock(DictionaryManager::class);
-        $manager->shouldReceive('medicalPrograms')->andReturn(collect([
-            [
-                'id' => $otherId,
-                'name' => 'Інша програма',
-                'type' => 'SERVICE',
-                'is_active' => true,
-            ],
-            [
-                'id' => $pmgId,
-                'name' => 'Програма державних фінансових гарантій медичного обслуговування населення',
-                'type' => 'SERVICE',
-                'is_active' => true,
-            ],
-        ]));
-        $this->instance(DictionaryManager::class, $manager);
-
-        $encounter = $this->createEncounter((string) Str::uuid(), EncounterStatus::FINISHED->value);
-        $harness = new DiagnosticEncounterStandaloneHarness();
-        $harness->encounterId = $encounter->id;
-        $harness->openEncounterReferralDrawer();
-
-        $this->assertTrue($harness->showEncounterReferralDrawer);
-        $this->assertSame($pmgId, $harness->encounterReferralForm['program_id']);
     }
 
     public function test_complete_referral_does_not_mark_local_completed_while_job_pending(): void
@@ -259,18 +206,18 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'priority' => 'routine',
         ]);
 
-        $this->createEncounter($encounterUuid);
+        $this->createEncounter($encounterUuid)->update([
+            'incoming_referral_id' => \App\Models\MedicalEvents\Sql\Identifier::create(['value' => $referralUuid])->id,
+        ]);
 
         config([
             'ehealth.jobs.max_attempts' => 1,
             'ehealth.jobs.interval_seconds' => 0,
         ]);
 
+        $this->mockRemoteReferral($referralUuid, (string) Str::uuid());
         $this->bindExecutorApi([
-            'complete' => [
-                'status' => 'pending',
-                'links' => [['href' => '/api/jobs/'.$jobId]],
-            ],
+            'complete' => $this->submittedJob($jobId),
         ]);
 
         $jobApi = Mockery::mock(\App\Classes\eHealth\Api\Job::class);
@@ -280,50 +227,67 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             ->andReturn($this->responseWithData(['status' => 'pending']));
         $this->app->instance(\App\Classes\eHealth\Api\Job::class, $jobApi);
 
-        $service = app(ReferralRequestLifecycleService::class);
-
-        try {
-            $service->completeReferral($referralUuid, $encounterUuid);
-            $this->fail('Expected completeReferral to reject pending job before returning.');
-        } catch (\Throwable) {
-            // Expected: timeout or validation from job resolver.
-        }
+        Livewire::test(ServiceRequestCompletion::class, ['personId' => $this->person->id])
+            ->call('openCompleteModal', $referralUuid)
+            ->set('completionForm.resourceUuid', $encounterUuid)
+            ->call('confirmComplete')
+            ->assertSet('pendingCompletions', [$referralUuid => true]);
 
         $local = ServiceRequestRequest::query()->where('uuid', $referralUuid)->first();
         $this->assertNotSame(ServiceRequestStatus::COMPLETED->value, $local?->status);
     }
 
     /**
-     * @param  array<string, array<string, mixed>>  $methods
+     * Set the responses of the executor actions of the service request API.
+     *
+     * @param  array<string, Collection|array>  $methods  Validated response data by the method name
+     * @return void
      */
     private function bindExecutorApi(array $methods): void
     {
-        $mock = Mockery::mock(ExecutorServiceRequest::class);
+        $api = app(PatientServiceRequest::class);
         foreach ($methods as $method => $data) {
-            $mock->shouldReceive($method)->andReturn($this->responseWithData($data));
+            $api->shouldReceive($method)->andReturn($this->responseWithData($data));
         }
-        $this->app->instance(ExecutorServiceRequest::class, $mock);
     }
 
+    /**
+     * Set the service request eHealth returns by the given UUID.
+     *
+     * @param  string  $uuid
+     * @param  string  $programId
+     * @return void
+     */
     private function mockRemoteReferral(string $uuid, string $programId): void
     {
+        $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
+        $resource['id'] = $uuid;
+        $resource['programProcessingStatus'] = 'new';
+        $resource['subject'] = ['identifier' => [
+            'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]],
+            'value' => $this->person->uuid,
+        ]];
+        $resource['program']['identifier']['value'] = $programId;
+        $resource['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
+        $resource['requesterLegalEntity']['identifier']['value'] = $this->legalEntity->uuid;
+
         $api = Mockery::mock(PatientServiceRequest::class)->makePartial();
         $api->shouldReceive('getById')->once()->with($this->person->uuid, $uuid)
-            ->andReturn($this->responseWithData([
-                'id' => $uuid, 'status' => 'active', 'program_processing_status' => 'new',
-                'subject' => ['identifier' => ['value' => $this->person->uuid]],
-                'program' => ['identifier' => ['value' => $programId]],
-            ]));
+            ->andReturn($this->responseWithData($this->serviceRequestDetails($resource)));
         $this->instance(PatientServiceRequest::class, $api);
     }
 
     /**
-     * @param  array<string, mixed>  $data
+     * Response with the given validated data.
+     *
+     * @param  Collection|array  $data
+     * @return EHealthResponse
      */
-    private function responseWithData(array $data): EHealthResponse
+    private function responseWithData(Collection|array $data): EHealthResponse
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn($data);
+        $response->shouldReceive('validate')->andReturn($data);
+        $response->shouldReceive('getStatusCode')->andReturn(200);
 
         return $response;
     }
@@ -347,21 +311,4 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'ehealth_inserted_at' => now(),
         ]);
     }
-}
-
-/**
- * Lightweight host for standalone encounter referral drawer diagnostics.
- */
-class DiagnosticEncounterStandaloneHarness extends \Livewire\Component
-{
-    use ResolvesEncounterStandaloneContext;
-    use ManagesEncounterEPrescription;
-    use ManagesEncounterReferrals;
-
-    public int $encounterId;
-
-    public bool $showSignatureModal = false;
-
-    public ?string $actionType = null;
-
 }

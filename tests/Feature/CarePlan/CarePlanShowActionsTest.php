@@ -28,6 +28,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 use Tests\Concerns\MocksBasicDictionaries;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -52,11 +53,6 @@ use App\Models\Role as RoleModel;
 use App\Models\Permission;
 use App\Livewire\Person\Records\PatientApproval;
 use Illuminate\Support\Facades\Http;
-use App\Models\MedicalEvents\Sql\Encounter;
-use App\Livewire\EncounterPackage\Forms\EncounterForm;
-use App\Contracts\SignatureProvider;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
-use App\Enums\JobStatus;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Repositories\CarePlanActivityRepository;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
@@ -68,12 +64,11 @@ use App\Services\MedicalEvents\EHealthJobResolver;
 use App\Classes\eHealth\Api\Patient\ServiceRequest;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Enums\CarePlanStatus;
-use Livewire\Component;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
 use RuntimeException;
 
 class CarePlanShowActionsTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CreatesFhirCarePlans;
 
     use DatabaseTransactions;
@@ -707,61 +702,6 @@ class CarePlanShowActionsTest extends TestCase
         ]);
     }
 
-    public function test_encounter_referral_signing_persists_for_the_encounter_patient_before_submission(): void
-    {
-        $this->actingAs($this->user);
-        Http::preventStrayRequests();
-        $encounter = new Encounter();
-        $encounter->setRawAttributes(['id' => 99, 'person_id' => $this->person->id, 'uuid' => (string) Str::uuid()]);
-        $encounter->exists = true;
-        $encounter->setRelation('episode', null);
-        $context = Identifier::create(['value' => $encounter->uuid]);
-        $request = ServiceRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'context_id' => $context->id, 'status' => 'draft',
-            'service_id' => (string) Str::uuid(),
-        ]);
-        $component = new BrowserUatReferralSigningHarness();
-        $component->encounter = $encounter;
-        $component->encounterReferralRequestIdToSign = $request->uuid;
-        $component->form = Mockery::mock(EncounterForm::class);
-        $component->form->shouldReceive('signingRules')->andReturn([]);
-        $component->form->shouldReceive('validate')->andReturn([
-            'password' => 'synthetic', 'knedp' => 'synthetic',
-            'keyContainer' => base64_encode('key-container'),
-        ]);
-        $lifecycle = $this->mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldReceive('resolveEncounterEmployeeContext')->andReturn([
-            'employee_uuid' => $this->employee->uuid, 'legal_entity_uuid' => $this->legalEntity->uuid,
-        ]);
-        $lifecycle->shouldReceive('buildSignDbData')->andReturn([
-            'uuid' => $request->uuid, 'service_id' => (string) Str::uuid(),
-            'started_at' => now()->addMinutes(30)->toIso8601String(),
-            'ended_at' => now()->addDay()->toIso8601String(),
-        ]);
-        $this->mock(SignatureProvider::class)->shouldReceive('signData')->once()->andReturn('synthetic-signature');
-        $repository = $this->mock(ServiceRequestRequestRepository::class);
-        $repository->shouldReceive('hasPendingSubmission')->once()->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))->andReturn(false);
-        $repository->shouldReceive('submissionState')->once()->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))->andReturn([
-            'id' => 1, 'status' => JobStatus::PENDING->value, 'error' => null,
-        ]);
-        $repository->shouldReceive('getResource')->once()
-            ->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))
-            ->andReturn(['id' => $request->uuid]);
-        $repository->shouldReceive('storeResource')->once()
-            ->with(Mockery::type('array'), $this->person->id, $this->employee->id, null)->andReturn($request);
-        $previous = Model::preventsAccessingMissingAttributes();
-        Model::preventAccessingMissingAttributes();
-
-        try {
-            $component->signEncounterReferral();
-            $this->assertTrue($component->submitted, (string) session('error'));
-            Http::assertNothingSent();
-        } finally {
-            Model::preventAccessingMissingAttributes($previous);
-        }
-    }
-
     public function test_synced_plan_with_code_only_category_renders_under_strict_eloquent_guards(): void
     {
         $this->actingAs($this->user);
@@ -1113,7 +1053,7 @@ class CarePlanShowActionsTest extends TestCase
 
         $lifecycle->shouldReceive('trySyncDraftFromEHealth')->twice()->andReturnFalse();
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn(['status' => 'VALID']);
+        $response->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
         $api->shouldReceive('prequalify')->once()->andReturn($response);
         $component->call('validateReferral')->assertHasNoErrors()->assertSet('showSignatureModal', true)
             ->assertSet('referralRequestIdToSign', $uuid);
@@ -1267,27 +1207,6 @@ class CarePlanShowActionsTest extends TestCase
             ->assertDontSeeHtml('wire:click="recreateApproval')
             ->assertDontSeeHtml('wire:click="verifyExistingApproval')
             ->call('createApproval')->assertSee(__('care-plan.cannot_grant_terminal', ['status' => CarePlanStatus::labelFor($plan->status)]));
-    }
-}
-
-class BrowserUatReferralSigningHarness extends Component
-{
-    use ManagesEncounterReferrals;
-
-    public Encounter $encounter;
-    public EncounterForm $form;
-    public bool $submitted = false;
-
-    protected function resolveEncounterModelForStandalone(): ?Encounter
-    {
-        return $this->encounter;
-    }
-
-    protected function submitClinicalOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null): ?array
-    {
-        $this->submitted = true;
-
-        return null;
     }
 }
 

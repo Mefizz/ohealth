@@ -76,6 +76,7 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     protected $casts = [
         'started_at' => UtcDateTimeCast::class,
         'ended_at' => UtcDateTimeCast::class,
+        'occurrence_date_time' => UtcDateTimeCast::class,
         'quantity' => 'decimal:10',
 
         'details_synced_at' => 'datetime',
@@ -87,6 +88,50 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     protected function forPerson(Builder $query, int $personId): Builder
     {
         return $query->wherePersonId($personId);
+    }
+
+    /**
+     * Filter the service requests issued in the encounter.
+     *
+     * @param  Builder  $query
+     * @param  string  $encounterUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedInEncounter(Builder $query, string $encounterUuid): Builder
+    {
+        return $query->whereHas('context', static fn (Builder $identifier) => $identifier->whereValue($encounterUuid));
+    }
+
+    /**
+     * Filter the numbered service requests an encounter can be provided by.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function offeredForEncounter(Builder $query): Builder
+    {
+        return $query
+            ->whereIn('status', [ServiceRequestStatus::ACTIVE->value, ServiceRequestStatus::IN_PROGRESS->value])
+            ->whereNotNull('request_number')
+            ->where('request_number', '!=', '');
+    }
+
+    /**
+     * Filter the service requests issued by the legal entity. The author is stored either as a local employee or only as
+     * the references returned by eHealth.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->where(static fn (Builder $issued) => $issued
+            ->whereHas('employee', static fn (Builder $employee) => $employee->whereLegalEntityId($legalEntity->id))
+            ->orWhereHas('requesterLegalEntity', static fn (Builder $identifier) => $identifier->whereValue($legalEntity->uuid)));
     }
 
     /** Patient-wide grants and record-specific grounds for reading a local referral. */

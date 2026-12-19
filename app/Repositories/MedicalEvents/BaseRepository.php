@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Repositories\MedicalEvents;
 
 use App\Dto\CodeableConcept\Model as CodeableConceptData;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\Preperson;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 
 abstract class BaseRepository
@@ -257,6 +259,41 @@ abstract class BaseRepository
         }
 
         return $identifierIds;
+    }
+
+    /**
+     * Store the identifier of a reference, updating the one the resource already has; null when there is no reference.
+     *
+     * @param  Identifier|null  $identifier
+     * @param  ReferenceData|null  $reference
+     * @return Identifier|null
+     */
+    protected function storeReference(?Identifier $identifier, ?ReferenceData $reference): ?Identifier
+    {
+        if ($reference === null) {
+            return null;
+        }
+
+        return $identifier === null
+            ? Repository::identifier()->store($reference->identifier, $reference->displayValue)
+            : Repository::identifier()->update($identifier, $reference->identifier, $reference->displayValue);
+    }
+
+    /**
+     * Store the identifiers of the references a resource has several of, such as the co-authors of a care plan.
+     * The identifiers the resource already has are updated in their order.
+     *
+     * @param  Collection<int, Identifier>  $identifiers
+     * @param  list<ReferenceData>  $references
+     * @return list<int>
+     */
+    protected function storeReferences(Collection $identifiers, array $references): array
+    {
+        return array_map(
+            fn (ReferenceData $reference, int $index): int => $this->storeReference($identifiers->get($index), $reference)->id,
+            $references,
+            array_keys($references)
+        );
     }
 
     /**

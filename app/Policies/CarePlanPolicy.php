@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace App\Policies;
 
 use App\Enums\CarePlanStatus;
+use App\Enums\JobStatus;
+use App\Enums\Person\EncounterStatus;
 use App\Models\CarePlan;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\Person\Person;
 use App\Models\User;
 use Illuminate\Auth\Access\Response;
 
@@ -75,38 +79,50 @@ class CarePlanPolicy
 
     /**
      * Determine whether the user can create care plan.
+     * A care plan based on an encounter needs a finished encounter the user may view as a record of the patient,
+     * including a record of a person or preperson merged into the patient.
+     *
+     * @param  User  $user
+     * @param  Encounter|null  $encounter  Encounter the care plan is based on
+     * @param  Person|null  $patient
+     * @return Response
      */
-    public function create(User $user): Response
+    public function create(User $user, ?Encounter $encounter = null, ?Person $patient = null): Response
     {
         if ($user->cannot('care_plan:write')) {
             return Response::deny(__('care-plan.no_permission_create'));
+        }
+
+        if ($encounter !== null && (
+            $patient === null
+            || $encounter->status !== EncounterStatus::FINISHED
+            || $user->cannot('view', [$encounter, $patient])
+        )) {
+            return Response::denyWithStatus(404);
         }
 
         return Response::allow();
     }
 
     /**
-     * Determine whether the user can update the care plan.
+     * Determine whether the user can edit the care plan. Only a draft is editable, unless it is waiting for eHealth
+     * to process its submission. A draft stored before its details were kept as related records has to be converted first.
+     *
+     * @param  User  $user
+     * @param  CarePlan  $carePlan
+     * @return Response
      */
     public function update(User $user, CarePlan $carePlan): Response
     {
-        if ($user->cannot('care_plan:write')) {
+        if ($user->cannot('care_plan:write')
+            || $carePlan->legalEntityId !== legalEntity()->id
+            || CarePlanStatus::fromStored($carePlan->status) !== CarePlanStatus::DRAFT
+            || $carePlan->ehealthLinks()->whereStatus(JobStatus::PENDING->value)->exists()) {
             return Response::denyWithStatus(404);
         }
 
-        if ((int) $carePlan->legalEntityId !== (int) legalEntity()?->id) {
-            return Response::denyWithStatus(404);
-        }
-
-        if (\App\Repositories\Repository::carePlan()->hasPendingSubmission($carePlan)) {
-            return Response::denyWithStatus(404);
-        }
-
-        $status = CarePlanStatus::fromStored($carePlan->status);
-        if ($status !== CarePlanStatus::DRAFT) {
-            return Response::denyWithStatus(404);
-        }
-
-        return Response::allow();
+        return $carePlan->requiresFhirImport() || $carePlan->encounterId === null
+            ? Response::deny(__('care-plan.draft_backfill_required'))
+            : Response::allow();
     }
 }

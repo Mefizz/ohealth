@@ -1,3 +1,5 @@
+@use('App\Models\MedicalEvents\Sql\ServiceRequestRequest')
+
 @php
     $linkedReferrals = collect($activeReferrals)->filter(
         fn ($item) => $activity->uuid && ($item['based_on_uuid'] ?? null) === $activity->uuid
@@ -114,47 +116,61 @@
                                     type="button"
                                     class="flex items-center gap-1 text-blue-500 transition-colors hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300"
                                     title="Друк пам'ятки"
-                                    @click="
-                                            $wire.loadReferralPrintoutForm('{{ $referral['uuid'] }}').then((html) => {
-                                                if (! html) {
-                                                    return;
-                                                }
-                                                window.printSandboxedHtml(html);
-                                            });
-                                        "
+                                    @if ($referralKind === 'service_request')
+                                        wire:click="$dispatch('print-service-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                    @else
+                                        @click="$wire.loadDeviceRequestMemo('{{ $referral['uuid'] }}').then((html) => html && window.printSandboxedHtml(html))"
+                                    @endif
                                 >
                                     @icon('printer', 'w-4 h-4')
                                     <span class="text-xs">Пам'ятка</span>
                                 </button>
-                                <button
-                                    type="button"
-                                    class="flex items-center gap-1 text-yellow-600 transition-colors hover:text-yellow-500 dark:text-yellow-400 dark:hover:text-yellow-300"
-                                    title="Повторно надіслати SMS"
-                                    wire:click="resendReferralSms('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
-                                >
-                                    @icon('mail', 'w-4 h-4')
-                                    <span class="text-xs">SMS</span>
-                                </button>
-                                @if ($referralKind === 'service_request')
-                                    <button
-                                        type="button"
-                                        class="flex items-center gap-1 text-amber-600 transition-colors hover:text-amber-500 dark:text-amber-400 dark:hover:text-amber-300"
-                                        title="Відкликати (за непотрібністю)"
-                                        wire:click="recallReferral('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
+                                @if ($referralKind === 'device_request')
+                                    <a
+                                        href="{{ route('persons.device-requests', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId]) }}"
+                                        class="text-link text-xs"
                                     >
-                                        @icon('trash', 'w-4 h-4')
-                                        <span class="text-xs">Відкликати</span>
-                                    </button>
+                                        {{ __('device-requests.labels.registry') }}
+                                    </a>
+                                @else
+                                    @if ($this->canManageActivities)
+                                        <button
+                                            type="button"
+                                            class="flex items-center gap-1 text-yellow-600 transition-colors hover:text-yellow-500 dark:text-yellow-400 dark:hover:text-yellow-300"
+                                            title="Повторно надіслати SMS"
+                                            wire:click="$dispatch('resend-service-request-sms', { uuid: '{{ $referral['uuid'] }}' })"
+                                        >
+                                            @icon('mail', 'w-4 h-4')
+                                            <span class="text-xs">SMS</span>
+                                        </button>
+                                    @endif
+                                    @if (!$this->isTerminalCarePlan)
+                                        @can('manage', $carePlan)
+                                            @can('recall', ServiceRequestRequest::class)
+                                                <button
+                                                    type="button"
+                                                    class="flex items-center gap-1 text-amber-600 transition-colors hover:text-amber-500 dark:text-amber-400 dark:hover:text-amber-300"
+                                                    title="Відкликати (за непотрібністю)"
+                                                    wire:click="$dispatch('recall-service-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                                >
+                                                    @icon('trash', 'w-4 h-4')
+                                                    <span class="text-xs">Відкликати</span>
+                                                </button>
+                                            @endcan
+                                            @can('cancel', ServiceRequestRequest::class)
+                                                <button
+                                                    type="button"
+                                                    class="flex items-center gap-1 text-red-500 transition-colors hover:text-red-400 dark:text-red-400 dark:hover:text-red-300"
+                                                    title="Позначити внесеним помилково"
+                                                    wire:click="$dispatch('cancel-service-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                                >
+                                                    @icon('trash', 'w-4 h-4')
+                                                    <span class="text-xs">Внесено помилково</span>
+                                                </button>
+                                            @endcan
+                                        @endcan
+                                    @endif
                                 @endif
-                                <button
-                                    type="button"
-                                    class="flex items-center gap-1 text-red-500 transition-colors hover:text-red-400 dark:text-red-400 dark:hover:text-red-300"
-                                    title="Позначити внесеним помилково"
-                                    wire:click="cancelReferral('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
-                                >
-                                    @icon('trash', 'w-4 h-4')
-                                    <span class="text-xs">Внесено помилково</span>
-                                </button>
                             @endif
                         </div>
                     </div>

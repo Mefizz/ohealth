@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Livewire\EncounterPackage;
 
+use App\Core\BaseForm;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
 use Illuminate\View\View;
 
 class EncounterEPrescriptionCreate extends EncounterDocumentCreate
 {
     use ManagesEncounterEPrescription;
+
+    public BaseForm $form;
 
     protected function documentAbility(): string
     {

@@ -125,7 +125,7 @@ class MedicationRequestTest extends TestCase
     {
         $this->actingAs($this->user);
 
-        Livewire::test(\App\Livewire\MedicationRequest\MedicationRequestIndex::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(\App\Livewire\MedicationRequest\MedicationRequestIndex::class)
             ->assertStatus(200)
             ->assertSee('Електронні рецепти');
     }

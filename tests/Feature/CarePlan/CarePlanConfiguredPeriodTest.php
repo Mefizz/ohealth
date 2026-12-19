@@ -6,7 +6,7 @@ namespace Tests\Feature\CarePlan;
 
 use App\Classes\eHealth\Api\Person as PersonApi;
 use App\Classes\eHealth\EHealthResponse;
-use App\Livewire\CarePlan\CarePlanUpdate;
+use App\Livewire\CarePlan\CarePlanEdit;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
@@ -136,25 +136,25 @@ class CarePlanConfiguredPeriodTest extends TestCase
         });
 
         $earlier = CarbonImmutable::parse('2026-11-09')->format($format);
-        Livewire::test(CarePlanUpdate::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft])
+        Livewire::test(CarePlanEdit::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft])
             ->set('form.periodEnd', $earlier)->call('save')
             ->assertHasErrors(['form.periodEnd'])
             ->assertSee(__('care-plan.period_end_before_start'))
             ->assertSet('showSignatureModal', false);
 
-        Livewire::test(CarePlanUpdate::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft])
+        Livewire::test(CarePlanEdit::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft])
             ->assertSet('form.episodes.0.name', 'Контроль лікування')
             ->assertSet('form.episodes.0.date', $start)
             ->assertSet('form.periodStart', $start)->assertSet('form.periodEnd', $end)
-            ->set('form.intent', 'proposal')->set('form.termsOfService', 'INPATIENT')->call('save')->assertHasNoErrors()
+            ->call('save')->assertHasNoErrors()
             ->assertSet('form.intent', 'order')->assertSet('form.termsOfService', 'OUTPATIENT')
             ->assertDontSeeHtml('<select id="intent"');
         $this->assertSame('2026-11-10', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
         $this->assertSame('2026-11-11', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
 
-        Livewire::test(CarePlanUpdate::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft->fresh()])
+        Livewire::test(CarePlanEdit::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft->fresh()])
             ->assertSet('form.periodStart', $start)->assertSet('form.periodEnd', $end)
-            ->set('form.termsOfService', 'OUTPATIENT')->set('form.knedp', 'test-knedp')
+            ->set('form.knedp', 'test-knedp')
             ->call('sign', base64_encode('key-container'), 'secret')->assertHasNoErrors();
 
         $this->assertNotNull($payload);

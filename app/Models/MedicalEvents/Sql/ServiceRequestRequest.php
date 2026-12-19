@@ -91,6 +91,19 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Filter the service requests issued in the encounter.
+     *
+     * @param  Builder  $query
+     * @param  string  $encounterUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedInEncounter(Builder $query, string $encounterUuid): Builder
+    {
+        return $query->whereHas('context', static fn (Builder $identifier) => $identifier->whereValue($encounterUuid));
+    }
+
+    /**
      * Filter the numbered service requests an encounter can be provided by.
      *
      * @param  Builder  $query

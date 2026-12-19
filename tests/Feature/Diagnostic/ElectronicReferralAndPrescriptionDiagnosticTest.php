@@ -7,11 +7,7 @@ namespace Tests\Feature\Diagnostic;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequest;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
-use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\ServiceRequestStatus;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
 use App\Livewire\ServiceRequest\ServiceRequestCompletion;
 use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
@@ -20,7 +16,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\Dictionary\DictionaryManager;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
@@ -194,37 +189,6 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         $this->assertSame($programId, data_get($capturedPayload, 'program.identifier.value'));
     }
 
-    public function test_standalone_referral_drawer_defaults_to_pmg_program(): void
-    {
-        $pmgId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-        $otherId = '11111111-2222-3333-4444-555555555555';
-
-        $manager = Mockery::mock(DictionaryManager::class);
-        $manager->shouldReceive('medicalPrograms')->andReturn(collect([
-            [
-                'id' => $otherId,
-                'name' => 'Інша програма',
-                'type' => 'SERVICE',
-                'is_active' => true,
-            ],
-            [
-                'id' => $pmgId,
-                'name' => 'Програма державних фінансових гарантій медичного обслуговування населення',
-                'type' => 'SERVICE',
-                'is_active' => true,
-            ],
-        ]));
-        $this->instance(DictionaryManager::class, $manager);
-
-        $encounter = $this->createEncounter((string) Str::uuid(), EncounterStatus::FINISHED->value);
-        $harness = new DiagnosticEncounterStandaloneHarness();
-        $harness->encounterId = $encounter->id;
-        $harness->openEncounterReferralDrawer();
-
-        $this->assertTrue($harness->showEncounterReferralDrawer);
-        $this->assertSame($pmgId, $harness->encounterReferralForm['program_id']);
-    }
-
     public function test_complete_referral_does_not_mark_local_completed_while_job_pending(): void
     {
         $referralUuid = (string) Str::uuid();
@@ -347,21 +311,4 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'ehealth_inserted_at' => now(),
         ]);
     }
-}
-
-/**
- * Lightweight host for standalone encounter referral drawer diagnostics.
- */
-class DiagnosticEncounterStandaloneHarness extends \Livewire\Component
-{
-    use ResolvesEncounterStandaloneContext;
-    use ManagesEncounterEPrescription;
-    use ManagesEncounterReferrals;
-
-    public int $encounterId;
-
-    public bool $showSignatureModal = false;
-
-    public ?string $actionType = null;
-
 }

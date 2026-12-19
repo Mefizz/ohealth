@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Dto\ServiceRequest;
 
+use App\Enums\ResourceType;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
@@ -26,8 +27,8 @@ class DraftForm
     #[Map(source: '[serviceId]')]
     public string $serviceId;
 
-    #[Map(source: '[codeReference]', transform: [self::class, 'resourceType'])]
-    public string $serviceType;
+    #[Map(source: '[codeReference]', if: new IsNotNull(), transform: [self::class, 'resourceType'])]
+    public string $serviceType = ResourceType::SERVICE->value;
 
     #[Map(source: '[category]', transform: [self::class, 'code'])]
     public string $category = '';

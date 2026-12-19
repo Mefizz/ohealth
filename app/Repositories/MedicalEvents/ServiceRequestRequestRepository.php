@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Repositories\MedicalEvents;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
+use App\Core\Arr;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Dto\ServiceRequest\Model as ServiceRequestData;
+use App\Dto\ServiceRequest\ModelUpdate as ServiceRequestUpdateData;
 use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\ServiceRequestProgramStatus;
@@ -50,14 +53,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         parent::__construct($model);
     }
 
-    /**
-     * Create or update service request request in DB for patient.
-     *
-     * @param  array  $data
-     * @param  int  $personId
-     * @return int
-     * @throws Throwable
-     */
     private const FHIR_REFERENCES = ['code' => ['codeReference', 'codeIdentifierId'], 'program' => ['programReference', 'programIdentifierId'], 'context' => ['context', 'contextId'], 'requesterEmployee' => ['requesterEmployee', 'requesterEmployeeId'], 'requesterLegalEntity' => ['requesterLegalEntity', 'requesterLegalEntityId'], 'subject' => ['subjectReference', 'subjectIdentifierId'], 'performer' => ['performer', 'performerId'], 'locationReference' => ['locationReference', 'locationReferenceId']];
     private const FHIR_COLLECTIONS = ['basedOn' => 'basedOnReferences', 'supportingInfo' => 'supportingInfoReferences', 'reasonReference' => 'reasonReferences', 'permittedResources' => 'permittedReferences', 'specimens' => 'specimenReferences', 'focus' => 'focusReferences'];
 
@@ -98,89 +93,106 @@ class ServiceRequestRequestRepository extends BaseRepository
         ], $beforeSubmission ? 'clinical-storage.submission_update_required' : 'clinical-storage.update_required');
     }
 
+    /**
+     * Store a service request mapped from an eHealth response with its concepts, references, quantities and period.
+     * The related records of a stored service request are updated in place.
+     *
+     * @param  ServiceRequestData  $data
+     * @param  ServiceRequestRequest  $record
+     * @return ServiceRequestRequest
+     * @throws Throwable
+     */
+    public function save(ServiceRequestData $data, ServiceRequestRequest $record): ServiceRequestRequest
+    {
+        return $this->storageTransaction(function () use ($data, $record): ServiceRequestRequest {
+            objectMapper()->map($data, $record);
+
+            $this->syncPriority($record, $data->priorityCode);
+            $record->intent()->associate(Coding::firstOrCreate(['system' => self::REQUEST_INTENT_SYSTEM, 'code' => $data->intentCode]));
+            $record->category()->associate($this->syncCodeableConcept($record, $data->categoryConcept, 'category'));
+            $record->performerType()->associate($this->syncCodeableConcept($record, $data->performerTypeConcept, 'performerType'));
+            $record->statusReasonConcept()->associate($this->syncCodeableConcept($record, $data->statusReasonConcept, 'statusReasonConcept'));
+            $record->quantityQuantity()->associate(MedicalEventsRepository::quantity()->replaceComplete($record->quantityQuantity, $data->quantityQuantity?->toArray()));
+            $record->remainingQuantity()->associate(MedicalEventsRepository::quantity()->replaceComplete($record->remainingQuantity, $data->remainingQuantity?->toArray()));
+            $record->codeReference()->associate($this->storeReference($record->codeReference, $data->codeReference));
+            $record->programReference()->associate($this->storeReference($record->programReference, $data->programReference));
+            $record->subjectReference()->associate($this->storeReference($record->subjectReference, $data->subjectReference));
+            $record->context()->associate($this->storeReference($record->context, $data->contextReference));
+            $record->requesterEmployee()->associate($this->storeReference($record->requesterEmployee, $data->requesterEmployee));
+            $record->requesterLegalEntity()->associate($this->storeReference($record->requesterLegalEntity, $data->requesterLegalEntity));
+            $record->performer()->associate($this->storeReference($record->performer, $data->performerReference));
+            $record->locationReference()->associate($this->storeReference($record->locationReference, $data->locationReference));
+            $record->touch('details_synced_at');
+
+            MedicalEventsRepository::period()->sync(
+                $record,
+                array_filter([$data->startedAt, $data->endedAt]) === [] ? null : ['start' => $data->startedAt, 'end' => $data->endedAt],
+                'occurrencePeriod'
+            );
+
+            $this->syncPivot($record, 'basedOnReferences', $this->storeReferences($record->basedOnReferences, $data->basedOnReferences));
+            $this->syncPivot($record, 'supportingInfoReferences', $this->storeReferences($record->supportingInfoReferences, $data->supportingInfoReferences));
+            $this->syncPivot($record, 'reasonReferences', $this->storeReferences($record->reasonReferences, $data->reasonReferences));
+            $this->syncPivot($record, 'permittedReferences', $this->storeReferences($record->permittedReferences, $data->permittedReferences));
+            $this->syncPivot($record, 'specimenReferences', $this->storeReferences($record->specimenReferences, $data->specimenReferences));
+            $this->syncPivot($record, 'focusReferences', $this->storeReferences($record->focusReferences, $data->focusReferences));
+
+            $record->basedOn()->associate($record->basedOnReferences()
+                ->whereHas('type.coding', static fn (Builder $coding) => $coding->whereIn('code', ['activity', 'care_plan_activity']))
+                ->first())->save();
+
+            return $record;
+        });
+    }
+
+    /**
+     * Store the service request returned by eHealth, linking it to its author when they are synchronized, and finish
+     * the submission whose result its status confirms.
+     *
+     * @param  ServiceRequestDetails  $details
+     * @param  Person  $person
+     * @return ServiceRequestRequest
+     * @throws Throwable
+     */
+    public function sync(ServiceRequestDetails $details, Person $person): ServiceRequestRequest
+    {
+        return $this->storageTransaction(function () use ($details, $person): ServiceRequestRequest {
+            $data = objectMapper()->map($details, ServiceRequestData::class);
+            $record = $this->findOrNewLocked($data, $person);
+
+            $this->save($data, $record->fill(['employee_id' => $this->requesterId($data)]));
+            $this->reconcileSubmissionFromResource($record, $details->all());
+
+            return $record->unsetRelations();
+        });
+    }
+
+    /**
+     * Store a service request given as an array of the eHealth fields.
+     *
+     * @deprecated Map the validated response or the form to the DTO and use sync() or save().
+     *
+     * @param  array  $resource
+     * @param  int  $personId
+     * @param  int|null  $employeeId  Author of a service request without a reference to them
+     * @param  int|null  $divisionId
+     * @return ServiceRequestRequest
+     * @throws Throwable
+     */
     public function storeResource(array $resource, int $personId, ?int $employeeId = null, ?int $divisionId = null): ServiceRequestRequest
     {
         if (empty($resource['id']) || empty(data_get($resource, 'code.identifier.value'))) {
             throw new InvalidArgumentException('A complete Service Request requires its identity and service reference.');
         }
-        $person = Person::findOrFail($personId);
-        $subject = data_get($resource, 'subject.identifier.value') ?? data_get($resource, 'patient.identifier.value');
-        if ($subject !== null && $subject !== $person->uuid) {
-            throw new InvalidArgumentException('The Service Request patient does not match its import context.');
-        }
-        if (isset($resource['requesterEmployee']['identifier']['value'])) {
-            $employeeId = Employee::whereUuid($resource['requesterEmployee']['identifier']['value'])->value('id');
-        }
 
         return $this->storageTransaction(function () use ($resource, $personId, $employeeId, $divisionId): ServiceRequestRequest {
-            $request = $this->model->newQuery()->whereUuid($resource['id'])->lockForUpdate()->first();
-            if ($request !== null && $request->personId !== $personId) {
-                throw new InvalidArgumentException('The Service Request belongs to another patient.');
-            }
-            $request ??= new ServiceRequestRequest();
-            if ($request->exists) {
-                $request->load($this->fhirRelations());
-            }
-            $attributes = [
-                'uuid' => $resource['id'], 'personId' => $personId, 'employeeId' => $employeeId, 'divisionId' => $divisionId,
-                'status' => $resource['status'], 'clinicalStatus' => $resource['status'], 'requestNumber' => $resource['requisition'] ?? null,
-                'serviceId' => data_get($resource, 'code.identifier.value'), 'quantity' => data_get($resource, 'quantity.value'),
-                'programId' => data_get($resource, 'program.identifier.value'), 'note' => $resource['note'] ?? null,
-                'patientInstruction' => $resource['patientInstruction'] ?? null,
-                'startedAt' => $this->formatUtcDatabaseTimestamp(data_get($resource, 'occurrencePeriod.start')),
-                'endedAt' => $this->formatUtcDatabaseTimestamp(data_get($resource, 'occurrencePeriod.end')),
-                'occurrenceDateTime' => $this->formatUtcDatabaseTimestamp($resource['occurrenceDateTime'] ?? null),
-                'programProcessingStatus' => $resource['programProcessingStatus'] ?? null,
-                'authoredOn' => $this->formatUtcDatabaseTimestamp($resource['authoredOn'] ?? null),
-                'explanatoryLetter' => $resource['explanatoryLetter'] ?? null,
-                'informWith' => data_get($resource, 'informWith.authMethodId'), 'detailsSyncedAt' => now(),
-                'supportingInfo' => (new ServiceRequestMapper())->fromFhir($resource)['supporting_info'],
-                'reasonReference' => (new ServiceRequestMapper())->fromFhir($resource)['reason_reference'],
-            ];
-            foreach (self::FHIR_REFERENCES as $field => [$relation, $attribute]) {
-                $existing = $request->exists ? $request->getRelation($relation) : null;
-                $attributes[$attribute] = isset($resource[$field]) ? $this->syncIdentifier($request->exists ? $request : null, $resource[$field], $relation)->id : null;
-            }
-            foreach (['category' => ['category', 'categoryId'], 'performerType' => ['performerType', 'performerTypeId'], 'statusReason' => ['statusReasonConcept', 'statusReasonId']] as $field => [$relation, $attribute]) {
-                $existing = $request->exists ? $request->getRelation($relation) : null;
-                $attributes[$attribute] = isset($resource[$field]) ? $this->syncCodeableConcept($request->exists ? $request : null, $resource[$field], $relation)->id : null;
-            }
-            $attributes['intentId'] = isset($resource['intent']) ? Coding::firstOrCreate(['system' => self::REQUEST_INTENT_SYSTEM, 'code' => $resource['intent']])->id : null;
-            $this->syncPriority($request, $resource['priority'] ?? null);
-            foreach (['quantity' => ['quantityQuantity', 'quantityId'], 'remainingQuantity' => ['remainingQuantity', 'remainingQuantityId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = MedicalEventsRepository::quantity()->replaceComplete($request->exists ? $request->getRelation($relation) : null, $resource[$field] ?? null)?->id;
-            }
-            $request->forceFill($attributes)->save();
-            MedicalEventsRepository::period()->sync($request, !empty($resource['occurrencePeriod']) ? $resource['occurrencePeriod'] + ['start' => null] : null, 'occurrencePeriod');
-            foreach (self::FHIR_COLLECTIONS as $field => $relation) {
-                $this->syncPivot($request, $relation, $this->syncIdentifiers($request, $resource[$field] ?? [], $relation));
-            }
-            $activity = $request->basedOnReferences()->whereHas('type.coding', fn ($query) => $query->whereIn('code', ['activity', 'care_plan_activity']))->first();
-            $request->basedOnId = $activity?->id;
-            $request->save();
+            $data = objectMapper()->map(new ServiceRequestDetails(Arr::toSnakeCase($resource)), ServiceRequestData::class);
+            $record = $this->findOrNewLocked($data, Person::findOrFail($personId));
 
-            return $request;
-        });
-    }
-
-    /**
-     * Store the service request returned by eHealth and finish the submission whose result its status confirms.
-     *
-     * @param  ServiceRequestDetails  $details
-     * @param  int  $personId
-     * @param  int|null  $employeeId
-     * @param  int|null  $divisionId
-     * @return ServiceRequestRequest
-     * @throws Throwable
-     */
-    public function importResource(ServiceRequestDetails $details, int $personId, ?int $employeeId = null, ?int $divisionId = null): ServiceRequestRequest
-    {
-        return $this->storageTransaction(function () use ($details, $personId, $employeeId, $divisionId): ServiceRequestRequest {
-            $resource = (new ServiceRequestMapper())->normalize($details->all());
-            $record = $this->storeResource($resource, $personId, $employeeId, $divisionId);
-            $this->reconcileSubmissionFromResource($record, $resource);
-
-            return $record;
+            return $this->save($data, $record->fill([
+                'employee_id' => $data->requesterEmployee === null ? $employeeId : $this->requesterId($data),
+                'division_id' => $divisionId,
+            ]));
         });
     }
 
@@ -359,31 +371,23 @@ class ServiceRequestRequestRepository extends BaseRepository
         $record->forceFill($attributes)->save();
     }
 
+    /**
+     * Store that the service request is taken into work, with the medical program it is used within.
+     *
+     * @param  ServiceRequestRequest  $record
+     * @param  array<string, mixed>  $response
+     * @param  string|null  $programId
+     * @return void
+     */
     public function applyExecutionResult(ServiceRequestRequest $record, array $response, ?string $programId): void
     {
-        $programProcessingStatus = $response['program_processing_status'] ?? $response['programProcessingStatus'] ?? ServiceRequestProgramStatus::IN_PROGRESS->value;
+        $programProcessingStatus = $response['program_processing_status'] ?? ($response['programProcessingStatus'] ?? ServiceRequestProgramStatus::IN_PROGRESS->value);
         $record->forceFill(['status' => ServiceRequestStatus::IN_PROGRESS->value, 'programProcessingStatus' => $programProcessingStatus]);
         if ($programId !== null) {
-            $reference = ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'medical_program']]], 'value' => $programId]];
-            $record->programIdentifierId = $this->syncIdentifier($record, $reference, 'programReference')->id;
+            $record->programReference()->associate($this->storeReference($record->programReference, ReferenceData::medicalProgram($programId)));
             $record->programId = $programId;
         }
         $record->save();
-    }
-
-    /**
-     * Store the service request taken into work, null when its patient is not stored locally.
-     *
-     * @param  ServiceRequestDetails  $details
-     * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null
-     * @throws Throwable
-     */
-    public function cacheExecutionResource(ServiceRequestDetails $details, string $patientUuid): ?ServiceRequestRequest
-    {
-        $personId = Person::whereUuid($patientUuid)->value('id');
-
-        return $personId === null ? null : $this->importResource($details, $personId);
     }
 
     public function activityContext(string $uuid, int $personId): array
@@ -422,9 +426,38 @@ class ServiceRequestRequestRepository extends BaseRepository
         return ['statusReasonConcept.coding', 'intent', 'priority', 'category.coding', 'performerType.coding', 'quantityQuantity', 'remainingQuantity', 'occurrencePeriod', ...array_map(static fn (array $entry): string => $entry[0].'.type.coding', array_values(self::FHIR_REFERENCES)), ...array_map(static fn (string $name): string => $name.'.type.coding', array_values(self::FHIR_COLLECTIONS))];
     }
 
-    private function formatUtcDatabaseTimestamp(?string $value): ?string
+    /**
+     * Find the stored service request and lock it until the transaction ends, a new one of the patient when none is stored.
+     *
+     * @param  ServiceRequestData  $data
+     * @param  Person  $person
+     * @return ServiceRequestRequest
+     * @throws InvalidArgumentException
+     */
+    protected function findOrNewLocked(ServiceRequestData $data, Person $person): ServiceRequestRequest
     {
-        return $value === null ? null : CarbonImmutable::parse($value, 'UTC')->utc()->format('Y-m-d H:i:s.u');
+        $record = $this->model->newQuery()->whereUuid($data->uuid)->lockForUpdate()->first()
+            ?? new ServiceRequestRequest(['person_id' => $person->id]);
+        $patientUuid = $data->subjectReference?->identifier->value ?? $person->uuid;
+
+        if ($record->personId !== $person->id || $patientUuid !== $person->uuid) {
+            throw new InvalidArgumentException(__('care-plan.document_context_unavailable'));
+        }
+
+        return $record;
+    }
+
+    /**
+     * Local ID of the author of the service request, null when they are not synchronized.
+     *
+     * @param  ServiceRequestData  $data
+     * @return int|null
+     */
+    protected function requesterId(ServiceRequestData $data): ?int
+    {
+        return $data->requesterEmployee === null
+            ? null
+            : Employee::whereUuid($data->requesterEmployee->identifier->value)->value('id');
     }
 
     /**
@@ -567,7 +600,7 @@ class ServiceRequestRequestRepository extends BaseRepository
 
     /** Apply the partial update inside the lock held by withLockedRequest(). */
     public function saveRequest(
-        ServiceRequestData $data,
+        ServiceRequestUpdateData $data,
         ServiceRequestRequest $serviceRequest,
         ObjectMapperInterface $mapper
     ): ServiceRequestRequest {
@@ -664,7 +697,7 @@ class ServiceRequestRequestRepository extends BaseRepository
             if ($existing !== null && ($existing->personId !== $person->id || $this->hasPendingSubmission($existing))) {
                 return;
             }
-            $this->importResource($details, $person->id, $existing?->employeeId, $existing?->divisionId);
+            $this->sync($details, $person);
         });
     }
 
@@ -735,15 +768,15 @@ class ServiceRequestRequestRepository extends BaseRepository
      */
     public function storeExternalIfMissing(ServiceRequestDetails $details, Employee $employee, int $personId): void
     {
-        $existing = $this->findByUuid($details->get('id'));
-        if ($existing !== null) {
-            if ((int) $existing->personId !== $personId) {
-                throw new InvalidArgumentException('A Service Request UUID already belongs to another patient.');
-            }
+        $this->storageTransaction(function () use ($details, $employee, $personId): void {
+            $existing = $this->findByUuid($details->get('id'));
 
-            return;
-        }
-        $this->storeResource((new ServiceRequestMapper())->normalize($details->all()), $personId, null, $employee->divisionId);
+            if ($existing === null) {
+                $this->sync($details, Person::findOrFail($personId))->update(['division_id' => $employee->divisionId]);
+            } elseif ($existing->personId !== $personId) {
+                throw new InvalidArgumentException(__('care-plan.document_context_unavailable'));
+            }
+        });
     }
 
     /**
@@ -779,64 +812,6 @@ class ServiceRequestRequestRepository extends BaseRepository
             ->whereIn('status', ['draft', 'DRAFT'])
             ->latest('id')
             ->first();
-    }
-
-    /**
-     * Resolve optional transfer fields to the existing FHIR Identifier/CodeableConcept tables.
-     * Omitted fields preserve a draft's references during partial response updates.
-     *
-     * @param  array<string, mixed>  $data
-     * @return array<string, int|null>
-     */
-    private function transferPerformerAttributes(array $data): array
-    {
-        if (!array_key_exists('performer', $data)
-            && !array_key_exists('location_reference', $data)
-            && !array_key_exists('performer_type', $data)) {
-            return [];
-        }
-
-        $existing = $this->model->newQuery()
-            ->with(['performer', 'locationReference', 'performerType.coding'])
-            ->where('uuid', $data['uuid'] ?? $data['id'])
-            ->first();
-        $attributes = [];
-
-        foreach (['performer' => 'legal_entity', 'location_reference' => 'division'] as $field => $type) {
-            if (!array_key_exists($field, $data)) {
-                continue;
-            }
-
-            $value = trim((string) ($data[$field] ?? ''));
-            $relation = $field === 'performer' ? $existing?->performer : $existing?->locationReference;
-            if ($value === '') {
-                $attributes[$field.'_id'] = null;
-            } elseif ($relation?->value === $value) {
-                $attributes[$field.'_id'] = $relation->id;
-            } else {
-                $identifier = MedicalEventsRepository::identifier()->store($value);
-                MedicalEventsRepository::codeableConcept()->attach($identifier, [
-                    'identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $type]]]],
-                ]);
-                $attributes[$field.'_id'] = $identifier->id;
-            }
-        }
-
-        if (array_key_exists('performer_type', $data)) {
-            $code = trim((string) ($data['performer_type'] ?? ''));
-            $concept = $existing?->performerType;
-            if ($code === '') {
-                $attributes['performer_type_id'] = null;
-            } elseif ($concept?->coding->first()?->code === $code) {
-                $attributes['performer_type_id'] = $concept->id;
-            } else {
-                $attributes['performer_type_id'] = MedicalEventsRepository::codeableConcept()->store([
-                    'coding' => [['system' => 'SPECIALITY_TYPE', 'code' => $code]],
-                ])->id;
-            }
-        }
-
-        return $attributes;
     }
 
     /**

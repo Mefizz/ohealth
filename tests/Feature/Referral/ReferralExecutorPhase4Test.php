@@ -605,7 +605,7 @@ class ReferralExecutorPhase4Test extends TestCase
     public function testDropdownKeepsTheNumberSeparateFromUuidAndDisplaysServiceContext(): void
     {
         $resource = $this->fullReferralForNumber((string) Str::uuid());
-        $record = MedicalEventsRepository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $this->person->id);
+        $record = MedicalEventsRepository::serviceRequest()->sync($this->serviceRequestDetails($resource), $this->person);
 
         $option = $this->selectionComponent()->get('options.0');
 
@@ -653,9 +653,9 @@ class ReferralExecutorPhase4Test extends TestCase
     private function referralWithPendingUse(): array
     {
         $repository = MedicalEventsRepository::serviceRequest();
-        $record = $repository->importResource(
+        $record = $repository->sync(
             $this->serviceRequestDetails($this->fullReferralForNumber((string) Str::uuid())),
-            $this->person->id,
+            $this->person,
         );
         $link = $repository->beginSubmission(
             $record, ['programProcessingStatus' => 'in_progress'], 'service_request:use', ['execution' => true],

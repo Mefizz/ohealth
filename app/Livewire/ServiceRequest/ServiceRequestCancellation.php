@@ -128,12 +128,7 @@ class ServiceRequestCancellation extends Component
                 return;
             }
 
-            $record = Repository::serviceRequest()->importResource(
-                $details,
-                $record->personId,
-                $record->employeeId,
-                $record->divisionId,
-            );
+            $record = Repository::serviceRequest()->sync($details, $record->person);
             $response = $this->submitSigned($record, $snapshot->getData(), $validated);
         } catch (SignatureException|EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while cancelling a service request');

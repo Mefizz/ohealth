@@ -16,6 +16,7 @@ use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Concerns\ResolvesEmployeeContext;
 use DateTimeInterface;
@@ -421,7 +422,7 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
 
         $personId = $contextModel instanceof CarePlan ? $contextModel->personId : $contextModel->person_id;
         if ($remote instanceof ServiceRequestDetails) {
-            Repository::serviceRequest()->importResource($remote, (int) $personId, $dbData['employee_id'], $dbData['division_id']);
+            Repository::serviceRequest()->sync($remote, Person::findOrFail((int) $personId));
         } else {
             $this->persistSignedReferral($dbData, $kind, (int) $personId);
         }

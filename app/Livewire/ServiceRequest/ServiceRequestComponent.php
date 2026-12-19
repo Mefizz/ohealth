@@ -642,9 +642,9 @@ abstract class ServiceRequestComponent extends Component
      */
     protected function storeDetails(ServiceRequestDetails $details, ?ServiceRequestRequest $record, string $patientUuid): ?ServiceRequestRequest
     {
-        $personId = $record?->personId ?? Person::whereUuid($patientUuid)->value('id');
+        $person = $record?->person ?? Person::whereUuid($patientUuid)->first();
 
-        if ($personId === null) {
+        if ($person === null) {
             return null;
         }
 
@@ -652,12 +652,7 @@ abstract class ServiceRequestComponent extends Component
             && $details->get('status') === ServiceRequestStatus::ACTIVE->value
             && $details->get('program_processing_status') === null;
 
-        $storedRecord = Repository::serviceRequest()->importResource(
-            $details,
-            $personId,
-            $record?->employeeId,
-            $record?->divisionId,
-        );
+        $storedRecord = Repository::serviceRequest()->sync($details, $person);
 
         if ($isInWork) {
             Repository::serviceRequest()->saveStatus($storedRecord, ServiceRequestStatus::IN_PROGRESS->value);

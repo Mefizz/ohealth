@@ -195,7 +195,7 @@ class EncounterReferralFlowTest extends TestCase
         $repository = $this->mock(\App\Repositories\MedicalEvents\ServiceRequestRequestRepository::class);
         $repository->shouldReceive('person')->once()->with(1)->andReturn($person);
         $repository->shouldReceive('submissionState')->once()->with($record)->andReturn($pending);
-        $repository->shouldNotReceive('importResource');
+        $repository->shouldNotReceive('sync');
         $this->mock(ReferralRequestLifecycleService::class)
             ->shouldReceive('fetchRemoteReferral')->once()->andThrow(new RuntimeException('Unavailable'));
 

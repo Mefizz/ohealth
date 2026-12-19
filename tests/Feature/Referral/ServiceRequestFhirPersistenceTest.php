@@ -57,6 +57,35 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $this->assertNull($record->employeeId, 'An unknown external author must not become the current employee.');
     }
 
+    public function test_validated_response_is_stored_with_its_author_and_replaces_the_previous_details(): void
+    {
+        $person = $this->person();
+        $employee = Employee::factory()->create(['uuid' => data_get($this->resource(), 'requesterEmployee.identifier.value')]);
+        $repo = app(ServiceRequestRequestRepository::class);
+        $response = $this->serviceRequestResponseData($this->resource(), $person->uuid);
+
+        $record = $repo->sync($this->serviceRequestDetails($response), $person);
+
+        $this->assertSame($employee->id, $record->employeeId);
+        $this->assertSame($person->uuid, $record->subjectReference->value);
+        $this->assertSame('0000-0000-0000-0000', $record->requestNumber);
+        $this->assertSame(data_get($this->resource(), 'basedOn.1.identifier.value'), $record->basedOn->value);
+        $this->assertSame([
+            ['uuid' => data_get($this->resource(), 'supportingInfo.0.identifier.value'), 'type' => 'diagnostic_report'],
+            ['uuid' => data_get($this->resource(), 'supportingInfo.1.identifier.value'), 'type' => 'episode_of_care'],
+        ], $record->supportingInfo);
+
+        unset($response['program'], $response['note'], $response['based_on'], $response['occurrence_period']);
+        $updated = $repo->sync($this->serviceRequestDetails($response), $person);
+
+        $this->assertSame($record->id, $updated->id);
+        $this->assertNull($updated->programId);
+        $this->assertNull($updated->programReference);
+        $this->assertNull($updated->note);
+        $this->assertNull($updated->basedOn);
+        $this->assertNull($updated->occurrencePeriod);
+    }
+
     public function test_editing_a_form_preserves_unrepresented_metadata_and_reference_types(): void
     {
         $person = $this->person();
@@ -102,7 +131,7 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     public function test_over_precision_quantity_rolls_back_the_entire_import(): void
     {
         $resource = $this->resource();
-        $resource['quantity']['value'] = '1.12345678901';
+        $resource['quantity']['value'] = 1.12345678901;
         try {
             app(ServiceRequestRequestRepository::class)->storeResource($resource, $this->person()->id);
             $this->fail('Precision must not be silently lost.');
@@ -114,7 +143,7 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     {
         $repo = app(ServiceRequestRequestRepository::class);
         $person = $this->person();
-        foreach (['1e-20', '13123456789012.1234567890'] as $value) {
+        foreach ([1e-20, 1e14] as $value) {
             $resource = $this->resource();
             $resource['quantity']['value'] = $value;
             try {

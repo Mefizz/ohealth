@@ -17,6 +17,14 @@
             :pending-completions="$pendingCompletions"
             :key="'service-request-completion-' . $personId"
         />
+        <livewire:service-request.service-request-cancellation
+            :person-id="$personId"
+            :key="'service-request-cancellation-' . $personId"
+        />
+        <livewire:service-request.service-request-memo
+            :person-id="$personId"
+            :key="'service-request-memo-' . $personId"
+        />
     @endif
     @if ($syncBatchId !== null)
         <div wire:poll.5s="checkSyncStatus" role="status">{{ __('referrals.messages.sync_running') }}</div>
@@ -274,45 +282,56 @@
                                                 @endif
                                             @endcan
 
-                                            @if (!empty($referral['canOperate']))
-                                                @if (!empty($referral['canRecall']))
-                                                    <button
-                                                        type="button"
-                                                        class="dropdown-item"
-                                                        @click="close($refs.button)"
-                                                        wire:click="recallReferral('{{ $referral['uuid'] }}', '{{ $referral['kind'] }}')"
-                                                    >
-                                                        @icon('close', 'w-5 h-5 text-gray-500')
-                                                        {{ __('referrals.actions.recall') }}
-                                                    </button>
-
-                                                @endif
-
-                                                @if (!empty($referral['canCancel']))
-                                                    <button
-                                                        type="button"
-                                                        class="dropdown-item"
-                                                        @click="close($refs.button)"
-                                                        wire:click="cancelReferral('{{ $referral['uuid'] }}', '{{ $referral['kind'] }}')"
-                                                    >
-                                                        @icon('alert-circle', 'w-5 h-5 text-gray-500')
-                                                        {{ __('medical-events.mark_as_error') }}
-                                                    </button>
-
-                                                @endif
-
+                                            @if (!empty($referral['canOperate']) && $referral['kind'] === 'device_request')
                                                 <button
                                                     type="button"
                                                     class="dropdown-item"
                                                     @click="
- close($refs.button);
-                                                    $wire.loadReferralPrintoutForm('{{ $referral['uuid'] }}').then((html) => {
-                                                        if (! html) {
-                                                            return;
-                                                        }
-                                                        window.printSandboxedHtml(html);
-                                                    });
-                                                "
+                                                        close($refs.button);
+                                                        $wire.loadDeviceRequestMemo('{{ $referral['uuid'] }}').then((html) => html && window.printSandboxedHtml(html));
+                                                    "
+                                                >
+                                                    @icon('printer', 'w-5 h-5 text-gray-500')
+                                                    {{ __('referrals.actions.print_memo') }}
+                                                </button>
+                                                <a
+                                                    class="dropdown-item"
+                                                    href="{{ route('persons.device-requests', ['legalEntity' => legalEntity(), 'person' => $personId]) }}"
+                                                >
+                                                    {{ __('device-requests.labels.registry') }}
+                                                </a>
+                                            @elseif (!empty($referral['canOperate']))
+                                                @if (!empty($referral['canRecall']))
+                                                    @can('recall', ServiceRequestRequest::class)
+                                                        <button
+                                                            type="button"
+                                                            class="dropdown-item"
+                                                            @click="close($refs.button)"
+                                                            wire:click="$dispatch('recall-service-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                                        >
+                                                            @icon('close', 'w-5 h-5 text-gray-500')
+                                                            {{ __('referrals.actions.recall') }}
+                                                        </button>
+                                                    @endcan
+                                                @endif
+                                                @if (!empty($referral['canCancel']))
+                                                    @can('cancel', ServiceRequestRequest::class)
+                                                        <button
+                                                            type="button"
+                                                            class="dropdown-item"
+                                                            @click="close($refs.button)"
+                                                            wire:click="$dispatch('cancel-service-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                                        >
+                                                            @icon('alert-circle', 'w-5 h-5 text-gray-500')
+                                                            {{ __('medical-events.mark_as_error') }}
+                                                        </button>
+                                                    @endcan
+                                                @endif
+                                                <button
+                                                    type="button"
+                                                    class="dropdown-item"
+                                                    @click="close($refs.button)"
+                                                    wire:click="$dispatch('print-service-request', { uuid: '{{ $referral['uuid'] }}' })"
                                                 >
                                                     @icon('printer', 'w-5 h-5 text-gray-500')
                                                     {{ __('referrals.actions.print_memo') }}
@@ -321,12 +340,11 @@
                                                     type="button"
                                                     class="dropdown-item"
                                                     @click="close($refs.button)"
-                                                    wire:click="resendSms('{{ $referral['uuid'] }}', '{{ $referral['kind'] }}')"
+                                                    wire:click="$dispatch('resend-service-request-sms', { uuid: '{{ $referral['uuid'] }}' })"
                                                 >
                                                     @icon('refresh', 'w-5 h-5 text-gray-500')
                                                     SMS
                                                 </button>
-
                                             @endif
                                         </div>
                                     </div>
@@ -468,19 +486,5 @@
         </div>
     </div>
 
-    <x-signature-modal
-        method="sign"
-        :only-actions="['sign_referral', 'sign_devicerequest', 'recall_referral', 'cancel_referral']"
-    >
-        <x-slot:customFields>
-            @if (in_array($actionType, ['recall_referral', 'cancel_referral'], true))
-                <x-referral-status-fields
-                    reason-model="referralStatusReason"
-                    letter-model="referralExplanatoryLetter"
-                    :reasons="$referralStatusReasons"
-                />
-
-            @endif
-        </x-slot:customFields>
-    </x-signature-modal>
+    <x-signature-modal method="sign" :only-actions="['sign_referral']" />
 </x-layouts.patient>

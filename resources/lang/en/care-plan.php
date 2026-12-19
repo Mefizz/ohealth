@@ -92,7 +92,6 @@ return [
     'sync_from_ehealth' => 'Refresh from eHealth',
     'sync_error' => 'Failed to sync with eHealth.',
     'referral_printout_type_service' => 'Service referral',
-    'referral_printout_type_device' => 'Electronic medical device prescription',
     'no_activity_selected' => 'No activity selected for signing.',
     'activity_not_found' => 'Activity not found.',
     'activity_signed' => 'Activity successfully signed and created in eHealth.',

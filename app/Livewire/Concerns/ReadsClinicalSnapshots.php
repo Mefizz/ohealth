@@ -45,26 +45,4 @@ trait ReadsClinicalSnapshots
 
         return $snapshot;
     }
-
-    /**
-     * Service request as eHealth keeps it, which is signed again to cancel or recall it. The validated response is
-     * returned unchanged, since eHealth compares the signed content with the stored service request.
-     *
-     * @param  string  $patientUuid
-     * @param  string  $requestUuid
-     * @return array
-     */
-    protected function fetchServiceRequestSnapshot(string $patientUuid, string $requestUuid): array
-    {
-        $response = EHealth::serviceRequest()->getById($patientUuid, $requestUuid);
-        $response->validate();
-        $snapshot = $response->getData();
-        Validator::make($snapshot, [
-            'id' => ['required', 'in:'.$requestUuid],
-            'status' => ['required', 'in:active'],
-            'subject.identifier.value' => ['required', 'in:'.$patientUuid],
-        ])->validate();
-
-        return $snapshot;
-    }
 }

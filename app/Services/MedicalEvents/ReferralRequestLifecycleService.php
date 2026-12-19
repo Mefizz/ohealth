@@ -6,14 +6,11 @@ namespace App\Services\MedicalEvents;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
-use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Person\DeviceRequestStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Jobs\RemoteEHealthLinksProcessing;
-use App\Livewire\Referral\Forms\ServiceRequestForm;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
@@ -21,15 +18,12 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Concerns\ResolvesEmployeeContext;
-use Carbon\Carbon;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
-use Picqer\Barcode\BarcodeGeneratorPNG;
-use RuntimeException;
 use Throwable;
 
 class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
@@ -324,99 +318,6 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         }
     }
 
-    public function resendSms(string $personUuid, string $requestId, string $kind): EHealthResponse
-    {
-        return $kind === 'service_request'
-            ? EHealth::serviceRequest()->resendSms($personUuid, $requestId)
-            : EHealth::deviceRequest()->resendSms($personUuid, $requestId);
-    }
-
-    public function buildPrintoutHtml(CarePlan|Encounter $contextModel, string $requestId): string
-    {
-        $record = Repository::serviceRequest()->findByUuid($requestId)
-            ?? Repository::deviceRequest()->findByUuid($requestId);
-
-        if (!$record instanceof ServiceRequestRequest && !$record instanceof DeviceRequestRequest) {
-            throw new RuntimeException('Направлення не знайдено');
-        }
-
-        $record->loadMissing(['employee', 'employee.party']);
-        if ($contextModel instanceof CarePlan) {
-            $contextModel->loadMissing(['person']);
-        }
-
-        $code = $record instanceof ServiceRequestRequest ? $record->serviceId : $record->deviceId;
-        $name = $record instanceof ServiceRequestRequest
-            ? __('care-plan.referral_printout_type_service')
-            : __('care-plan.referral_printout_type_device');
-        $statusLabel = ServiceRequestStatus::labelFor((string) $record->status);
-        $employeeName = $record->employee?->fullName ?? $record->employee?->full_name ?? '—';
-        $patient = $contextModel instanceof CarePlan
-            ? $contextModel->person
-            : Repository::serviceRequest()->person((int) $contextModel->person_id);
-        if ($record instanceof DeviceRequestRequest && $patient !== null) {
-            app(DeviceRequestLifecycleService::class)->authorizeAction(legalEntity(), 'device_request:read');
-
-            return app(DeviceRequestLifecycleService::class)->printoutHtml($patient, $requestId);
-        }
-        $patientName = $patient?->fullName
-            ?? ($patient?->primaryName ? trim($patient->primaryName->last_name.' '.$patient->primaryName->first_name) : '—');
-        $adviceText = $record instanceof ServiceRequestRequest
-            ? 'Зверніться до будь-якого медичного закладу, що надає відповідні послуги за контрактом з НСЗУ.'
-            : 'Зверніться до аптеки або закладу, що бере участь у програмі реімбурсації чи відпуску відповідних медичних виробів за контрактом з НСЗУ.';
-
-        $requisition = (string) ($record->requestNumber ?: $record->uuid);
-        $barcodeHtml = $this->buildCode128BarcodeHtml($requisition);
-
-        return "
-            <div style='font-family: sans-serif; padding: 40px; max-width: 600px; margin: 0 auto; border: 1px solid #ccc; border-radius: 8px;'>
-                <h2 style='text-align: center; color: #1e3a8a;'>ІНФОРМАЦІЙНА ДОВІДКА НАПРАВЛЕННЯ</h2>
-                <p style='text-align: center; font-size: 14px; color: #555;'>Електронне направлення № " . e($requisition) . "</p>
-                <div style='text-align: center; margin: 16px 0;'>" . $barcodeHtml . "</div>
-                <hr style='border-top: 1px solid #eee; margin: 20px 0;'/>
-                <table style='width: 100%; font-size: 14px; border-collapse: collapse;'>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Тип:</td><td style='padding: 8px 0;'>" . e($name) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Статус:</td><td style='padding: 8px 0;'>" . e($statusLabel) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Пацієнт:</td><td style='padding: 8px 0;'>" . e($patientName) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Код послуги/виробу:</td><td style='padding: 8px 0;'>" . e($code) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Кількість:</td><td style='padding: 8px 0;'>" . e((string) $record->quantity) . " од.</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Термін дії:</td><td style='padding: 8px 0;'>з " . e(Carbon::parse($record->startedAt)->format('d.m.Y')) . " по " . e(Carbon::parse($record->endedAt)->format('d.m.Y')) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Лікар:</td><td style='padding: 8px 0;'>" . e($employeeName) . "</td></tr>
-                    <tr><td style='padding: 8px 0; font-weight: bold;'>Примітки:</td><td style='padding: 8px 0;'>" . e((string) $record->note) . "</td></tr>
-                </table>
-                <div style='margin-top: 40px; text-align: center; font-size: 12px; color: #888;'>
-                    " . e($adviceText) . "
-                </div>
-            </div>
-        ";
-    }
-
-    /**
-     * TV 3.17.1.10.2.1 — requisition as CODE128 barcode on the printout.
-     */
-    public function buildCode128BarcodeHtml(string $requisition): string
-    {
-        $value = trim($requisition);
-        if ($value === '') {
-            return '';
-        }
-
-        try {
-            $generator = new BarcodeGeneratorPNG();
-            $binary = $generator->getBarcode($value, $generator::TYPE_CODE_128, 2, 60);
-
-            return '<img alt="CODE128 '.e($value).'" src="data:image/png;base64,'.base64_encode($binary).'" style="max-width:100%;height:auto;" />'
-                .'<div style="font-family:monospace;font-size:12px;margin-top:4px;">'.e($value).'</div>';
-        } catch (Throwable $exception) {
-            Log::warning('Failed to render CODE128 barcode for referral printout: '.$exception->getMessage());
-
-            return '<div style="font-family:monospace;font-size:14px;">'.e($value).'</div>';
-        }
-    }
-
-    /**
-     * @param  array<string, mixed>  $dbData
-     */
     /**
      * Referrals and device prescriptions share this lifecycle but keep separate status
      * vocabularies, so the draft status is resolved from the kind rather than hard-coded.
@@ -765,64 +666,6 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
     }
 
     /**
-     * Post a signed request; service receipts are returned pending without polling.
-     *
-     * Livewire still builds the KEP body and persists locally.
-     *
-     * @return array<string, mixed>
-     */
-    public function submitSignedCreate(string $kind, string $patientUuid, string $signedContent): array
-    {
-        if ($kind === 'service_request') {
-            return $this->submitServiceRequestOperation(null, ['status' => 'active'], fn () => EHealth::serviceRequest()->createSigned($patientUuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']), 'service_request:write', []);
-        }
-        $payload = [
-            'signed_data' => $signedContent,
-            'signed_data_encoding' => 'base64',
-        ];
-
-        $response = match ($kind) {
-            'device_request' => EHealth::deviceRequest()->createSigned($patientUuid, $payload),
-            default => throw new InvalidArgumentException(__('care-plan.referral_wrong_activity_kind')),
-        };
-
-        return $this->jobResolver->resolve($response->getData());
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
-     */
-    public function submitSignedCancel(string $kind, string $patientUuid, string $referralUuid, array $payload): array
-    {
-        if ($kind === 'service_request') {
-            return $this->submitServiceRequestOperation($this->signedServiceRequestRecord($patientUuid, $referralUuid), ['status' => ServiceRequestStatus::ENTERED_IN_ERROR->value], fn () => EHealth::serviceRequest()->cancel($patientUuid, $referralUuid, ServiceRequestForm::buildSignedEnvelope($payload)), 'service_request:cancel', []);
-        }
-        $response = match ($kind) {
-            'device_request' => EHealth::deviceRequest()->cancel($patientUuid, $referralUuid, $payload),
-            default => throw new InvalidArgumentException(__('care-plan.referral_wrong_activity_kind')),
-        };
-
-        return $this->jobResolver->resolve($response->getData());
-    }
-
-    /**
-     * Recall a service request (Active → Recalled). Device requests cannot be recalled.
-     *
-     * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
-     */
-    public function submitSignedRecall(string $patientUuid, string $referralUuid, array $payload): array
-    {
-        $letter = trim((string) ($payload['explanatory_letter'] ?? ''));
-        if ($letter === '') {
-            throw new InvalidArgumentException(__('care-plan.referral_recall_letter_required'));
-        }
-
-        return $this->submitServiceRequestOperation($this->signedServiceRequestRecord($patientUuid, $referralUuid), ['status' => 'recalled'], fn () => EHealth::serviceRequest()->recall($patientUuid, $referralUuid, ServiceRequestForm::buildSignedEnvelope($payload)), 'service_request:recall', []);
-    }
-
-    /**
      * Persist local referral state after a signed create job finishes.
      *
      * Async job envelopes often report status=processed without embedding the
@@ -965,68 +808,5 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         }
 
         return convertToYmd($value);
-    }
-
-    private function signedServiceRequestRecord(string $patientUuid, string $referralUuid): ?ServiceRequestRequest
-    {
-        $repository = Repository::serviceRequest();
-        $record = $repository->findByUuid($referralUuid);
-        if ($record === null) {
-            return null;
-        }
-        $person = $repository->person($record->personId);
-        if ($person?->uuid !== $patientUuid) {
-            throw new InvalidArgumentException('The Service Request belongs to another patient.');
-        }
-        if ($repository->hasPendingSubmission($record)) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-        }
-        if ($record->detailsSyncedAt === null) {
-            $details = EHealth::serviceRequest()->getById($patientUuid, $referralUuid)->validate();
-            if ($details->get('id') !== $referralUuid) {
-                throw new InvalidArgumentException(__('care-plan.referral_full_details_required'));
-            }
-            $record = $repository->importResource($details, $record->personId, $record->employeeId, $record->divisionId);
-        }
-
-        return $record;
-    }
-
-    private function resolveMutation(array $response): array
-    {
-        if ($response === [] || in_array(strtolower((string) ($response['status'] ?? '')), ['failed', 'rejected', 'error'], true) || !empty($response['error'])) {
-            throw new EHealthValidationException(['error' => ['message' => __('errors.ehealth.messages.request_error')]]);
-        }
-
-        return $response;
-    }
-
-    /**
-     * Submit a change of the referral to eHealth. The result of a local referral is tracked by its submission.
-     *
-     * @param  ServiceRequestRequest|null  $record  Null when the referral is not stored locally
-     * @param  array<string, mixed>  $changes
-     * @param  callable(): EHealthResponse  $send
-     * @param  string  $requiredScope
-     * @param  array<string, mixed>  $operationContext
-     * @return array<string, mixed>  Changed referral or the pending job
-     */
-    private function submitServiceRequestOperation(?ServiceRequestRequest $record, array $changes, callable $send, string $requiredScope, array $operationContext): array
-    {
-        if ($record !== null) {
-            $result = RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope, $operationContext);
-
-            return match (true) {
-                $result === null => ['submissionPending' => true],
-                $result instanceof ServiceRequestDetails => $result->all(),
-                default => $result,
-            };
-        }
-
-        $result = $send()->validate();
-
-        return $result instanceof ServiceRequestDetails
-            ? $result->all()
-            : ['submissionPending' => true] + $this->resolveMutation($result);
     }
 }

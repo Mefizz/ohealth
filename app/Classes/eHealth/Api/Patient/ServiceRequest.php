@@ -100,7 +100,7 @@ class ServiceRequest extends PatientApiBase
      */
     public function resendSms(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
-        $this->setValidator($this->validateResponse(...));
+        $this->setValidator($this->validateSubmission(...));
 
         return $this->patch(self::URL . "/$patientId/service_requests/$id/actions/resend");
     }

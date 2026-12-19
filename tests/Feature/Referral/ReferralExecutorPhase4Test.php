@@ -21,7 +21,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
@@ -735,53 +734,6 @@ class ReferralExecutorPhase4Test extends TestCase
             ->assertSet('selectedId', null)
             ->assertSet('pendingId', null)
             ->assertSee('limit exceeded');
-    }
-
-    public function test_recall_updates_local_status_to_recalled(): void
-    {
-        $referralUuid = (string) Str::uuid();
-
-        ServiceRequestRequest::create([
-            'uuid' => $referralUuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'active',
-            'service_id' => '59300-00',
-            'quantity' => 1,
-            'intent' => 'order',
-            'priority' => 'routine',
-        ]);
-
-        $recallResponse = Mockery::mock(EHealthResponse::class);
-        $recallResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $recallResponse->shouldReceive('validate')->andReturn(['status' => 'recalled']);
-
-        $mockPatientApi = Mockery::mock(PatientServiceRequestApi::class)->makePartial();
-        $detail = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
-        $detail['id'] = $referralUuid;
-        unset($detail['subject']);
-        $detailResponse = Mockery::mock(EHealthResponse::class);
-        $detailResponse->shouldReceive('validate')->once()->andReturn($this->serviceRequestDetails($detail));
-        $mockPatientApi->shouldReceive('getById')->once()->with($this->person->uuid, $referralUuid)->andReturn($detailResponse);
-        $mockPatientApi->shouldReceive('recall')
-            ->once()
-            ->with($this->person->uuid, $referralUuid, Mockery::on(static function (array $payload): bool {
-                return ($payload['signed_data'] ?? '') === 'signed-payload' && !isset($payload['explanatory_letter']);
-            }))
-            ->andReturn($recallResponse);
-        $this->app->instance(PatientServiceRequestApi::class, $mockPatientApi);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->submitSignedRecall($this->person->uuid, $referralUuid, [
-            'signed_data' => 'signed-payload',
-            'explanatory_letter' => 'Пацієнт більше не потребує послуги',
-        ]);
-
-        $this->assertSame('recalled', $result['status']);
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $referralUuid,
-            'status' => 'recalled',
-        ]);
     }
 
     public function test_complete_referral_rejects_another_patients_encounter(): void

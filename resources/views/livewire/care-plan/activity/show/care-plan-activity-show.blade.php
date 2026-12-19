@@ -22,6 +22,17 @@
         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
     @endphp
 
+    @if ($resolvedKind === 'service_request')
+        <livewire:service-request.service-request-cancellation
+            :person-id="$carePlan->personId"
+            :key="'service-request-cancellation-' . $activity->id"
+        />
+        <livewire:service-request.service-request-memo
+            :person-id="$carePlan->personId"
+            :key="'service-request-memo-' . $activity->id"
+        />
+    @endif
+
     <div
         x-data="{
         showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live,
@@ -132,16 +143,6 @@
             @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
         @elseif ($actionType === 'complete_activity')
             @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @elseif (in_array($actionType, ['cancel_referral', 'recall_referral'], true))
-            <x-signature-modal method="sign">
-                <x-slot:customFields>
-                    <x-referral-status-fields
-                        reason-model="statusReason"
-                        letter-model="referralExplanatoryLetter"
-                        :reasons="$this->statusReasons"
-                    />
-                </x-slot:customFields>
-            </x-signature-modal>
         @else
             @include('components.signature-modal', ['method' => 'sign'])
         @endif

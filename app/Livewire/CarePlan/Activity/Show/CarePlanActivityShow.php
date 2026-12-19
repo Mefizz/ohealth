@@ -16,6 +16,7 @@ use App\Repositories\Repository;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 
 class CarePlanActivityShow extends CarePlanComponent
 {
@@ -45,6 +46,12 @@ class CarePlanActivityShow extends CarePlanComponent
         $this->refreshSubmissionStatus();
     }
 
+    /**
+     * Reload the care plan with its documents and the results of their submissions.
+     *
+     * @return void
+     */
+    #[On('service-request-updated')]
     public function checkSubmissionStatus(): void
     {
         $this->refreshCarePlan();

@@ -98,28 +98,6 @@ class ServiceRequestSubmissionTest extends TestCase
         Notification::assertNothingSent();
     }
 
-    public function test_signed_lifecycle_recall_keeps_local_status_pending_until_the_job_finishes(): void
-    {
-        [$repository, $record, $user, $person] = $this->context();
-        $api = Mockery::mock(ServiceRequestApi::class);
-        $api->shouldReceive('recall')->once()->with($person->uuid, $record->uuid, ['signed_data' => 'synthetic-signature', 'signed_data_encoding' => 'base64'])
-            ->andReturn($this->submittedJobResponse('synthetic-recall'));
-        $this->instance(ServiceRequestApi::class, $api);
-        $result = app(\App\Services\MedicalEvents\ReferralRequestLifecycleService::class)->submitSignedRecall($person->uuid, $record->uuid, [
-            'signed_data' => 'synthetic-signature',
-            'explanatory_letter' => 'Synthetic explanation',
-        ]);
-        $this->assertTrue($result['submissionPending']);
-        $this->assertSame('active', $record->fresh()->status);
-        $link = $record->ehealthLinks()->firstOrFail();
-        $this->assertSame('/jobs/synthetic-recall', $link->href);
-        $this->assertSame('service_request:recall', $link->job->request_data['requiredScope']);
-        Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
-        RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'processed', 'result' => ['id' => $record->uuid, 'status' => 'recalled']], $user);
-        $this->assertSame('recalled', $record->fresh()->status);
-        $this->assertFalse($repository->hasPendingSubmission($record));
-    }
-
     private function releaseServiceRequest(ServiceRequestRequest $record, Person $person): void
     {
         Livewire::test(ServiceRequestIndexFixture::class)

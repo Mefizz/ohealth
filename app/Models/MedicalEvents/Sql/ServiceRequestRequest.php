@@ -76,6 +76,7 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     protected $casts = [
         'started_at' => UtcDateTimeCast::class,
         'ended_at' => UtcDateTimeCast::class,
+        'occurrence_date_time' => UtcDateTimeCast::class,
         'quantity' => 'decimal:10',
 
         'details_synced_at' => 'datetime',

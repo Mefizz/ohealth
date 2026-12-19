@@ -52,4 +52,20 @@ class Model
 
         return $model;
     }
+
+    /**
+     * Quantity as database attributes.
+     *
+     * @return array{value: int|float, comparator: string|null, unit: string|null, system: string|null, code: string|null}
+     */
+    public function toArray(): array
+    {
+        return [
+            'value' => $this->value,
+            'comparator' => $this->comparator,
+            'unit' => $this->unit,
+            'system' => $this->system,
+            'code' => $this->code
+        ];
+    }
 }

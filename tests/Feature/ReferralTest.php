@@ -412,7 +412,7 @@ class ReferralTest extends TestCase
         $resource['id'] = $referral->uuid;
         $resource['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
         $resource['requesterLegalEntity']['identifier']['value'] = $this->legalEntity->uuid;
-        $resource['subject'] = ['identifier' => ['value' => $person->uuid]];
+        $resource['subject'] = ['identifier' => ['value' => $person->uuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]]]];
         $resource['programProcessingStatus'] = 'in_progress';
         $repository = app(\App\Repositories\MedicalEvents\ServiceRequestRequestRepository::class);
         $referral = $repository->storeResource($resource, $person->id);

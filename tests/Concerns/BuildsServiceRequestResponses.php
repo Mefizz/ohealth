@@ -38,14 +38,20 @@ trait BuildsServiceRequestResponses
     }
 
     /**
-     * Validated details of the synthetic service request.
+     * Validated details of the synthetic service request. A patient given only by UUID gets the type validation requires.
      *
      * @param  array  $resource
      * @return ServiceRequestDetails
      */
     protected function serviceRequestDetails(array $resource): ServiceRequestDetails
     {
-        return new ServiceRequestDetails(Arr::toSnakeCase($resource));
+        $resource = Arr::toSnakeCase($resource);
+
+        if (isset($resource['subject'])) {
+            data_fill($resource, 'subject.identifier.type', ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]]);
+        }
+
+        return new ServiceRequestDetails($resource);
     }
 
     /**

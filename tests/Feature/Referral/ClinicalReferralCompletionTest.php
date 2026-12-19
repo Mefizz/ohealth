@@ -79,7 +79,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $resource['authoredOn'] = '2026-11-06T07:00:00Z';
         $resource['programProcessingStatus'] = 'in_progress';
         unset($resource['basedOn']);
-        $record = Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        $record = Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         $encounter = $this->encounter($context['person'], $record->uuid);
 
         return $context + compact('record', 'resource', 'encounter');
@@ -132,7 +132,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['program']['displayValue'] = 'Програма медичних гарантій для тесту';
-        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee('1234-5678-9012-3456')->assertSee($context['record']->uuid)
             ->assertSee('Програма медичних гарантій для тесту')
@@ -150,7 +150,7 @@ class ClinicalReferralCompletionTest extends TestCase
         Cache::forever(MedicalProgramDictionary::KEY, [[
             'id' => $resource['program']['identifier']['value'], 'name' => 'Назва програми з довідника',
         ]]);
-        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee('Назва програми з довідника');
     }
@@ -160,7 +160,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         unset($resource['requisition'], $resource['program']);
-        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         $component = Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
             ->assertSee(__('referrals.registry.number_pending'))->assertSee(__('referrals.registry.program_not_specified'));
         $this->assertSame('', $component->get('referrals')[0]['requestNumber']);
@@ -192,7 +192,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['category']['coding'][0]['code'] = 'imaging';
-        Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         $this->mock(ServiceRequestApi::class)->shouldNotReceive('complete');
         $component = Livewire::test(EncounterServiceRequest::class, [
             'personId' => $context['person']->id, 'encounterId' => $context['encounter']->id,
@@ -464,7 +464,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $context = $this->context();
         $resource = $context['resource'];
         $resource['category']['coding'][0]['code'] = 'imaging';
-        $record = Repository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $context['person']->id);
+        $record = Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);
         $report = DiagnosticReport::create([
             'uuid' => (string) Str::uuid(), 'person_id' => $context['person']->id, 'status' => 'final',
             'based_on_id' => Identifier::create(['value' => $record->uuid])->id,

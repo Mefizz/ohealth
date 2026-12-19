@@ -85,6 +85,17 @@ class Model
     }
 
     /**
+     * Reference to the medical program with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function medicalProgram(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::MEDICAL_PROGRAM);
+    }
+
+    /**
      * References to the employees with the given UUIDs; an empty selection and a repeated employee are skipped.
      *
      * @param  list<string|null>  $uuids

@@ -95,6 +95,8 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'party_id' => $party->id,
         ]);
         $this->user->employees()->attach($this->employee->id);
+        $this->grantMedicalEventAbilities($this->user);
+        $this->actingAs($this->user);
 
         $this->person = Person::create([
             'uuid' => (string) Str::uuid(),
@@ -230,7 +232,9 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'priority' => 'routine',
         ]);
 
-        $this->createEncounter($encounterUuid);
+        $this->createEncounter($encounterUuid)->update([
+            'incoming_referral_id' => \App\Models\MedicalEvents\Sql\Identifier::create(['value' => $referralUuid])->id,
+        ]);
 
         config([
             'ehealth.jobs.max_attempts' => 1,

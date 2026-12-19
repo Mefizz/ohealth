@@ -141,77 +141,7 @@ abstract class ServiceRequestComponent extends Component
             return;
         }
 
-        $employee = Auth::user()->employees()->whereLegalEntityId(legalEntity()->id)->first();
-
-        if ($employee === null) {
-            Session::flash('error', __('care-plan.referral_api_no_active_employee'));
-
-            return;
-        }
-
-        try {
-            $record = $this->findRecord($uuid, $patientUuid);
-            $details = $this->fetchDetails($uuid, $patientUuid);
-
-            if (!$this->isAvailableForUse($details)) {
-                Session::flash('error', __('referrals.messages.action_unavailable'));
-
-                return;
-            }
-
-            $programUuid = data_get($details, 'program.identifier.value') ?? ($record?->programId ?: null);
-            $isUsedByLegalEntity = $this->isUsedByLegalEntity($details);
-            $requestData = objectMapper()->map($employee, EhealthUseData::class)->withProgram($programUuid)->toArray();
-
-            if (!$isUsedByLegalEntity && $programUuid !== null && !$this->isProgramQualified($uuid, $requestData['program'])) {
-                return;
-            }
-
-            if ($record?->detailsSyncedAt === null) {
-                $record = $this->storeDetails($details, $record, $patientUuid);
-            }
-
-            if ($isUsedByLegalEntity) {
-                if ($record !== null) {
-                    Repository::serviceRequest()->applyExecutionResult($record, $details->all(), $programUuid);
-                }
-
-                $response = $details;
-            } else {
-                $response = $this->submit(
-                    $record,
-                    [
-                        'status' => $details->get('status'),
-                        'programProcessingStatus' => ServiceRequestProgramStatus::IN_PROGRESS->value,
-                        ...Arr::toCamelCase($requestData),
-                    ],
-                    static fn (): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
-                    'service_request:use',
-                    ['execution' => true, 'programId' => $programUuid],
-                );
-            }
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while taking a service request into work');
-
-            return;
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Service request is not taken into work');
-
-            return;
-        }
-
-        if ($response === null) {
-            Session::flash('info', __('care-plan.submission_pending'));
-
-            return;
-        }
-
-        $this->updateServiceRequest($uuid, [
-            'status' => ServiceRequestStatus::IN_PROGRESS->value,
-            'program_processing_status' => data_get($response, 'program_processing_status'),
-        ]);
-
-        Session::flash('success', __('referrals.messages.taken_into_work'));
+        $this->takeIntoWork($uuid, $patientUuid);
     }
 
     /**
@@ -522,6 +452,91 @@ abstract class ServiceRequestComponent extends Component
     }
 
     /**
+     * Reserve the service request for the legal entity, checking its medical program first. The one the legal entity has
+     * already reserved is only updated locally.
+     *
+     * @param  string  $uuid
+     * @param  string  $patientUuid
+     * @return bool  False when the service request is refused or eHealth has not confirmed the request yet
+     */
+    protected function takeIntoWork(string $uuid, string $patientUuid): bool
+    {
+        $employee = Auth::user()->employees()->whereLegalEntityId(legalEntity()->id)->first();
+
+        if ($employee === null) {
+            Session::flash('error', __('care-plan.referral_api_no_active_employee'));
+
+            return false;
+        }
+
+        try {
+            $record = $this->findRecord($uuid, $patientUuid);
+            $details = $this->fetchDetails($uuid, $patientUuid);
+
+            if (!$this->isAvailableForUse($details)) {
+                Session::flash('error', __('referrals.messages.action_unavailable'));
+
+                return false;
+            }
+
+            $programUuid = data_get($details, 'program.identifier.value') ?? ($record?->programId ?: null);
+            $isUsedByLegalEntity = $this->isUsedByLegalEntity($details);
+            $requestData = objectMapper()->map($employee, EhealthUseData::class)->withProgram($programUuid)->toArray();
+
+            if (!$isUsedByLegalEntity && $programUuid !== null && !$this->isProgramQualified($uuid, $requestData['program'])) {
+                return false;
+            }
+
+            if ($record?->detailsSyncedAt === null) {
+                $record = $this->storeDetails($details, $record, $patientUuid);
+            }
+
+            if ($isUsedByLegalEntity) {
+                if ($record !== null) {
+                    Repository::serviceRequest()->applyExecutionResult($record, $details->all(), $programUuid);
+                }
+
+                $response = $details;
+            } else {
+                $response = $this->submit(
+                    $record,
+                    [
+                        'status' => $details->get('status'),
+                        'programProcessingStatus' => ServiceRequestProgramStatus::IN_PROGRESS->value,
+                        ...Arr::toCamelCase($requestData),
+                    ],
+                    static fn (): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
+                    'service_request:use',
+                    ['execution' => true, 'programId' => $programUuid],
+                );
+            }
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while taking a service request into work');
+
+            return false;
+        } catch (Throwable $exception) {
+            $this->handleOperationErrors($exception, 'Service request is not taken into work');
+
+            return false;
+        }
+
+        if ($response === null) {
+            Session::flash('info', __('care-plan.submission_pending'));
+
+            return false;
+        }
+
+        $this->updateServiceRequest($uuid, [
+            'status' => ServiceRequestStatus::IN_PROGRESS->value,
+            'program_processing_status' => data_get($response, 'program_processing_status'),
+        ]);
+
+        Session::flash('success', __('referrals.messages.taken_into_work'));
+
+        return true;
+    }
+
+    /**
      * Fields of the stored service request the actions work with, named as in the eHealth response.
      *
      * @param  ServiceRequestRequest  $record
@@ -787,10 +802,7 @@ abstract class ServiceRequestComponent extends Component
         unset($this->pendingCompletions[$record->uuid]);
 
         if ($submission?->status === JobStatus::FAILED->value) {
-            $job = $submission->job->response_data ?? [];
-            $job['error'] ??= $submission->error ?? __('referrals.messages.operation_failed');
-
-            EHealth::job()->jobError($job)->handle('eHealth rejected the completion of a service request');
+            $this->showRejection($submission, 'eHealth rejected the completion of a service request');
             $this->updateServiceRequest($record->uuid, ['hasCompletion' => true]);
 
             return;
@@ -808,6 +820,34 @@ abstract class ServiceRequestComponent extends Component
         } else {
             Session::flash('warning', __('referrals.messages.action_unavailable'));
         }
+    }
+
+    /**
+     * Show why eHealth rejected the submission.
+     *
+     * @param  EhealthLink  $submission
+     * @param  string  $logMessage
+     * @return void
+     */
+    protected function showRejection(EhealthLink $submission, string $logMessage): void
+    {
+        $job = $submission->job->response_data ?? [];
+        $job['error'] ??= $submission->error ?? __('referrals.messages.operation_failed');
+
+        EHealth::job()->jobError($job)->handle($logMessage);
+    }
+
+    /**
+     * Write the number of a service request the way eHealth does: groups of four characters separated by hyphens.
+     *
+     * @param  string  $requisition
+     * @return string
+     */
+    protected function formatRequisition(string $requisition): string
+    {
+        $characters = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $requisition));
+
+        return implode('-', str_split($characters, 4));
     }
 
     /**

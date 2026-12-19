@@ -12,6 +12,8 @@ use App\Enums\JobStatus;
 use App\Enums\ProgramQualificationStatus;
 use App\Livewire\ServiceRequest\EncounterServiceRequest;
 use App\Livewire\ServiceRequest\ServiceRequestCompletion;
+use App\Livewire\ServiceRequest\ServiceRequestSelection;
+use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -22,16 +24,15 @@ use App\Models\User;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Session;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use Illuminate\Support\Str;
 use Illuminate\Support\Collection;
+use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
-use RuntimeException;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 use Tests\Support\ServiceRequestIndexFixture;
@@ -194,7 +195,9 @@ class ReferralExecutorPhase4Test extends TestCase
         ])->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->ordered()->andReturn($this->remoteResponse(['status' => 'active']));
 
-        app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', $record->uuid)
+            ->assertDispatched('service-request-selected', uuid: $record->uuid);
 
         $this->assertSame('in_progress', $record->fresh()->status);
     }
@@ -210,9 +213,8 @@ class ReferralExecutorPhase4Test extends TestCase
         $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
 
-        $result = app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $record->uuid)->assertSet('selectedId', $record->uuid);
 
-        $this->assertSame($remote->all(), $result);
         $this->assertSame('in_progress', $record->fresh()->status);
     }
 
@@ -228,10 +230,14 @@ class ReferralExecutorPhase4Test extends TestCase
         ));
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
-        $api->shouldReceive('process')->once()->andThrow(new \RuntimeException('Reuse is temporarily blocked'));
+        $api->shouldReceive('process')->once()->andThrow(new EHealthValidationException([
+            'error' => ['message' => 'Reuse is temporarily blocked'],
+        ]));
 
-        $this->expectExceptionMessage('Reuse is temporarily blocked');
-        app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSet('pendingId', null)
+            ->assertNotDispatched('service-request-selected');
     }
 
     public function test_terminal_remote_referral_is_rejected_before_any_mutation(): void
@@ -243,8 +249,9 @@ class ReferralExecutorPhase4Test extends TestCase
         $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
 
-        $this->expectExceptionMessage('Направлення недоступне для взяття в роботу.');
-        app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('referrals.messages.action_unavailable'));
     }
 
     public function test_remote_patient_mismatch_is_rejected_before_any_mutation(): void
@@ -256,17 +263,20 @@ class ReferralExecutorPhase4Test extends TestCase
         $api = app(PatientServiceRequestApi::class);
         $api->shouldNotReceive('qualify', 'process');
 
-        $this->expectException(\InvalidArgumentException::class);
-        app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('referrals.messages.operation_failed'));
     }
 
-    public function test_local_patient_mismatch_does_not_even_fetch_remote_referral(): void
+    public function test_service_request_that_is_not_offered_is_not_requested_from_ehealth(): void
     {
         $record = $this->createActiveReferral();
         app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
 
-        $this->expectException(\InvalidArgumentException::class);
-        app(ReferralRequestLifecycleService::class)->takeIntoWork($record->uuid, $this->employee, (string) Str::uuid());
+        Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('encounters.messages.referral_not_found'));
     }
 
     private function createActiveReferral(): ServiceRequestRequest
@@ -282,7 +292,6 @@ class ReferralExecutorPhase4Test extends TestCase
     {
         $this->actingAs($this->user);
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
         $api->shouldReceive('process')->once()->andReturn($this->remoteResponse(['status' => 'active']));
@@ -293,13 +302,12 @@ class ReferralExecutorPhase4Test extends TestCase
                 'used_by_legal_entity' => ['identifier' => ['value' => $this->legalEntity->uuid]],
             ])),
         );
-        $lifecycle = app(ReferralRequestLifecycleService::class);
 
-        $component->selectElectronicReferral($record->uuid, $lifecycle);
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
-        $component->selectElectronicReferral($record->uuid, $lifecycle);
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
+        $this->selectionComponent()
+            ->call('select', $record->uuid)->assertSet('selectedId', $record->uuid)
+            ->call('select', $record->uuid)->assertSet('selectedId', $record->uuid);
 
+        $component = $this->encounterCreateComponent();
         $validated = ['encounter' => ['referralType' => 'electronic', 'referralNumber' => $record->uuid]];
         $method = new \ReflectionMethod($component, 'resolveAllReferrals');
         $method->invokeArgs($component, [&$validated, true]);
@@ -311,16 +319,12 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->user->revokePermissionTo('service_request:use');
         $this->actingAs($this->user);
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $component->confirmedElectronicReferralUuid = $record->uuid;
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
-        app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
+        app(PatientServiceRequestApi::class)->shouldNotReceive('getById', 'process');
 
-        $this->assertFalse($component->selectElectronicReferral($record->uuid, $lifecycle));
-        $this->assertSame(__('service-requests.policy.use'), Session::get('error'));
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('service-requests.policy.use'));
 
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
         $this->assertSame('active', $record->fresh()->status);
     }
 
@@ -328,7 +332,6 @@ class ReferralExecutorPhase4Test extends TestCase
     {
         $this->actingAs($this->user);
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         $encounter = $this->finishedEncounterForReferral($record);
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('qualify')->once()->ordered()->with($record->uuid, [
@@ -351,10 +354,8 @@ class ReferralExecutorPhase4Test extends TestCase
         app(PatientServiceRequestApi::class)->shouldReceive('getById')->once()
             ->with($this->person->uuid, $record->uuid)
             ->andReturn($this->remoteResponse($this->remoteReferral($record)));
-        $lifecycle = app(ReferralRequestLifecycleService::class);
 
-        $component->selectElectronicReferral($record->uuid, $lifecycle);
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
+        $this->selectionComponent()->call('select', $record->uuid)->assertSet('selectedId', $record->uuid);
         $this->assertSame('in_progress', $record->fresh()->status);
 
         // The async submission has been accepted; completion now runs on the encounter view.
@@ -385,39 +386,51 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->assertSame('active', $record->fresh()->status);
     }
 
-    public function test_failed_selection_clears_previous_confirmation_and_shows_a_field_error(): void
+    public function test_failed_selection_clears_the_previous_one(): void
     {
         $this->actingAs($this->user);
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $component->confirmedElectronicReferralUuid = (string) Str::uuid();
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldReceive('takeIntoWork')->once()->andThrow(new \RuntimeException('Not allowed'));
+        $first = $this->createActiveReferral();
+        $second = $this->createActiveReferral();
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->twice()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
+        $api->shouldReceive('process')->once()->with($first->uuid, Mockery::type('array'))
+            ->andReturn($this->remoteResponse(['status' => 'active']));
+        $api->shouldReceive('process')->once()->with($second->uuid, Mockery::type('array'))
+            ->andThrow(new EHealthValidationException(['error' => ['message' => 'Not allowed']]));
 
-        $component->selectElectronicReferral($record->uuid, $lifecycle);
-
-        $this->assertNull($component->confirmedElectronicReferralUuid);
-        $this->assertNull($component->selectedReferralUuid);
-        $this->assertTrue($component->getErrorBag()->has('form.encounter.referralNumber'));
-        $this->assertStringContainsString('Not allowed', session('error'));
+        $this->selectionComponent()
+            ->call('select', $first->uuid)->assertSet('selectedId', $first->uuid)
+            ->call('select', $second->uuid)->assertSet('selectedId', null)->assertSet('pendingId', null);
     }
 
-    public function test_client_prepared_uuid_does_not_bypass_confirmation(): void
+    public function test_selected_service_request_out_of_work_does_not_let_the_encounter_be_signed(): void
     {
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $component->preparedElectronicReferralUuid = $record->uuid;
-        $validated = ['encounter' => ['referralType' => 'electronic', 'referralNumber' => $record->uuid]];
+        $component = $this->encounterCreateComponent();
+        $component->selectReferral($record->uuid);
+        $validated = ['encounter' => ['referralType' => 'electronic', 'referralNumber' => $record->requestNumber]];
         $method = new \ReflectionMethod($component, 'resolveAllReferrals');
 
         $this->expectException(\Illuminate\Validation\ValidationException::class);
         $method->invokeArgs($component, [&$validated, true]);
     }
 
+    public function test_selected_service_request_is_resolved_among_those_with_the_same_number(): void
+    {
+        $first = $this->createActiveReferral();
+        $this->createActiveReferral();
+        $component = $this->encounterCreateComponent();
+        $component->selectReferral($first->uuid);
+        $validated = ['encounter' => ['referralType' => 'electronic', 'referralNumber' => $first->requestNumber]];
+
+        (new ReflectionMethod($component, 'resolveAllReferrals'))->invokeArgs($component, [&$validated]);
+
+        $this->assertSame($first->uuid, $validated['encounter']['referralNumber']);
+    }
+
     public function testPackageWithoutElectronicReferralKeepsItsUnrelatedClinicalFields(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
+        $component = $this->encounterCreateComponent();
         $method = new ReflectionMethod($component, 'resolveAllReferrals');
 
         foreach ([[], ['referralType' => 'paper', 'referralNumber' => 'Paper referral']] as $referral) {
@@ -437,7 +450,7 @@ class ReferralExecutorPhase4Test extends TestCase
     public function testProcedureReferralStillResolvesThroughTheSharedPackageLogic(): void
     {
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
+        $component = $this->encounterCreateComponent();
         $validated = ['encounter' => [], 'procedures' => [[
             'referralType' => 'electronic', 'basedOnIdentifier' => $record->requestNumber,
         ]]];
@@ -455,180 +468,153 @@ class ReferralExecutorPhase4Test extends TestCase
         $record->update(['status' => 'in_progress']);
         $terminal = $this->createActiveReferral();
         $terminal->update(['status' => 'completed']);
-        $component = $this->encounterCreateComponent($record);
 
-        (new \ReflectionMethod($component, 'loadAvailableReferrals'))->invoke($component);
-
-        $this->assertSame([$record->uuid], array_column($component->availableReferrals, 'id'));
+        $this->assertSame([$record->uuid], array_column($this->selectionComponent()->get('options'), 'id'));
     }
 
     public function testPastedNumberSearchesEhealthAndPreparesTheOnlyMatch(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $resource = $this->fullReferralForNumber($record->uuid);
+        $uuid = (string) Str::uuid();
+        $resource = [...$this->fullReferralForNumber($uuid), 'programProcessingStatus' => 'new'];
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->with([
             'requisition' => '0000-1111-2222-3333', 'status' => 'active', 'page' => 1, 'page_size' => 100,
         ])->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
-        $api->shouldReceive('getById')->once()->with($this->person->uuid, $record->uuid)
+        $api->shouldReceive('getById')->once()->with($this->person->uuid, $uuid)
             ->andReturn($this->remoteResponse($this->serviceRequestDetails($resource)));
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldReceive('takeIntoWork')->once()->with($record->uuid, Mockery::type(Employee::class), $this->person->uuid, Mockery::type('array'))
-            ->andReturn(['status' => 'active']);
+        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
+        $api->shouldReceive('process')->once()->andReturn($this->remoteResponse(['status' => 'active']));
 
-        $this->assertTrue($component->selectElectronicReferralByNumber(' 0000111122223333 ', $lifecycle));
-        $this->assertSame('0000-1111-2222-3333', $component->form->encounter['referralNumber']);
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
-        $this->assertSame('Тестовий А. І. 0 повних років', $component->availableReferrals[0]['identity']);
+        $this->selectionComponent()
+            ->set('number', ' 0000111122223333 ')->call('search')
+            ->assertSet('number', '0000-1111-2222-3333')
+            ->assertSet('selectedId', $uuid)
+            ->assertSet('options.0.identity', 'Тестовий А. І. 0 повних років');
+
         $validated = ['encounter' => ['referralType' => 'electronic', 'referralNumber' => '0000-1111-2222-3333']];
+        $component = $this->encounterCreateComponent();
         (new ReflectionMethod($component, 'resolveAllReferrals'))->invokeArgs($component, [&$validated, true]);
-        $this->assertSame($record->uuid, $validated['encounter']['referralNumber']);
+        $this->assertSame($uuid, $validated['encounter']['referralNumber']);
     }
 
-    public function testOneNumberWithSeveralReferralsRequiresAnExplicitServiceChoiceAcrossPages(): void
+    public function testOneNumberWithSeveralReferralsRequiresAnExplicitChoice(): void
     {
-        $first = $this->createActiveReferral();
-        $second = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($first);
         $api = app(PatientServiceRequestApi::class);
-        $pageOne = $this->remoteResponse($this->serviceRequestList([$this->fullReferralForNumber($first->uuid)]));
-        $pageOne->shouldReceive('isNotLast')->andReturnTrue();
-        $api->shouldReceive('searchForServiceRequestsByParams')->once()->with(Mockery::on(fn ($query) => $query['page'] === 1))
-            ->andReturn($pageOne);
-        $api->shouldReceive('searchForServiceRequestsByParams')->once()->with(Mockery::on(fn ($query) => $query['page'] === 2))
-            ->andReturn($this->remoteResponse($this->serviceRequestList([$this->fullReferralForNumber($second->uuid)])));
-        foreach ([$first, $second] as $record) {
-            $api->shouldReceive('getById')->once()->with($this->person->uuid, $record->uuid)
-                ->andReturn($this->remoteResponse($this->serviceRequestDetails($this->fullReferralForNumber($record->uuid))));
-        }
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
+        $api->shouldReceive('searchForServiceRequestsByParams')->once()->andReturn($this->remoteResponse($this->serviceRequestList([
+            [...$this->fullReferralForNumber((string) Str::uuid()), 'programProcessingStatus' => 'new'],
+            [...$this->fullReferralForNumber((string) Str::uuid()), 'programProcessingStatus' => 'new'],
+        ])));
+        $api->shouldNotReceive('getById', 'qualify', 'process');
 
-        $this->assertFalse($component->selectElectronicReferralByNumber('0000-1111-2222-3333', $lifecycle));
-        $this->assertCount(2, $component->availableReferrals);
-        $this->assertNull($component->confirmedElectronicReferralUuid);
-        $this->assertSame(__('encounters.messages.referral_number_multiple'), Session::get('info'));
+        $this->selectionComponent()
+            ->set('number', '0000-1111-2222-3333')->call('search')
+            ->assertCount('options', 2)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('encounters.messages.referral_number_multiple'));
     }
 
     public function testReferralFromAnotherPatientIsNeverImportedOrPrepared(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         $foreignUuid = (string) Str::uuid();
         $resource = $this->fullReferralForNumber($foreignUuid);
         $resource['subject']['identifier']['value'] = (string) Str::uuid();
-        app(PatientServiceRequestApi::class)->shouldReceive('searchForServiceRequestsByParams')->once()
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('searchForServiceRequestsByParams')->once()
             ->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
-        app(PatientServiceRequestApi::class)->shouldNotReceive('getById');
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
+        $api->shouldNotReceive('getById', 'qualify', 'process');
 
-        $this->assertFalse($component->selectElectronicReferralByNumber('0000-1111-2222-3333', $lifecycle));
-        $this->assertSame([], $component->availableReferrals);
+        $this->selectionComponent()
+            ->set('number', '0000-1111-2222-3333')->call('search')
+            ->assertSet('options', [])
+            ->assertHasErrors(['number']);
+
         $this->assertFalse(ServiceRequestRequest::whereUuid($foreignUuid)->exists());
-        $this->assertTrue($component->getErrorBag()->has('form.encounter.referralNumber'));
     }
 
     public function testManualNumberDeniedBeforeSearchOrDatabaseChanges(): void
     {
         $this->user->revokePermissionTo('service_request:use');
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         app(PatientServiceRequestApi::class)->shouldNotReceive('searchForServiceRequestsByParams', 'getById');
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
 
-        $this->assertFalse($component->selectElectronicReferralByNumber('0000-1111-2222-3333', $lifecycle));
-        $this->assertSame(__('service-requests.policy.use'), Session::get('error'));
-        $this->assertNull($component->confirmedElectronicReferralUuid);
+        $this->selectionComponent()
+            ->set('number', '0000-1111-2222-3333')->call('search')
+            ->assertSet('selectedId', null)
+            ->assertSee(__('service-requests.policy.use'));
     }
 
     public function testAcceptedUseWaitsForConfirmationWithoutRepeatingTheMutation(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldReceive('takeIntoWork')->once()->andReturn(['submissionPending' => true]);
-        $lifecycle->shouldReceive('checkCompletion')->once()->with(Mockery::type(ServiceRequestRequest::class), 'service_request:use')
-            ->andReturn(['submissionPending' => true]);
+        [$record, $link] = $this->referralWithPendingUse();
+        app(PatientServiceRequestApi::class)->shouldNotReceive('getById', 'qualify', 'process');
 
-        $this->assertSame('pending', $component->selectElectronicReferral($record->uuid, $lifecycle));
-        $this->assertSame($record->uuid, $component->pendingElectronicReferralUuid);
-        $this->assertNull($component->confirmedElectronicReferralUuid);
-        $this->assertFalse($component->getErrorBag()->has('form.encounter.referralNumber'));
-        $this->assertSame(__('encounters.messages.referral_use_pending'), Session::get('info'));
-        $this->assertSame('pending', $component->checkElectronicReferralPreparation($lifecycle));
+        $component = $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('pendingId', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSee(__('encounters.messages.referral_use_pending'))
+            ->call('checkPendingUse')
+            ->assertSet('pendingId', $record->uuid);
 
-        $record->update(['status' => 'in_progress']);
-        $lifecycle->shouldReceive('checkCompletion')->once()->with(Mockery::type(ServiceRequestRequest::class), 'service_request:use')
-            ->andReturn(['submissionPending' => false]);
-        $this->assertTrue($component->checkElectronicReferralPreparation($lifecycle));
-        $this->assertSame($record->uuid, $component->confirmedElectronicReferralUuid);
-        $this->assertNull($component->pendingElectronicReferralUuid);
+        MedicalEventsRepository::serviceRequest()->finishSubmission($link, ['status' => 'processed', 'result' => ['status' => 'active']]);
+
+        $component->call('checkPendingUse')
+            ->assertSet('pendingId', null)
+            ->assertSet('selectedId', $record->uuid)
+            ->assertDispatched('service-request-selected', uuid: $record->uuid);
     }
 
-    public function testRejectedAsyncUseLeavesAnActionableFieldErrorAndNoConfirmedSelection(): void
+    public function testRejectedAsyncUseLeavesNoSelection(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
-        $component->pendingElectronicReferralUuid = $record->uuid;
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
-        $lifecycle->shouldReceive('checkCompletion')->once()->andThrow(new RuntimeException('Synthetic rejected use'));
+        [$record, $link] = $this->referralWithPendingUse();
+        $component = $this->selectionComponent()->call('select', $record->uuid);
 
-        $this->assertFalse($component->checkElectronicReferralPreparation($lifecycle));
-        $this->assertNull($component->confirmedElectronicReferralUuid);
-        $this->assertNull($component->pendingElectronicReferralUuid);
-        $this->assertSame('Synthetic rejected use', $component->getErrorBag()->first('form.encounter.referralNumber'));
-        $this->assertStringContainsString('Synthetic rejected use', Session::get('error'));
+        MedicalEventsRepository::serviceRequest()->finishSubmission($link, [
+            'status' => 'failed', 'error' => ['message' => 'Synthetic rejected use'],
+        ]);
+
+        $component->call('checkPendingUse')
+            ->assertSet('pendingId', null)
+            ->assertSet('selectedId', null)
+            ->assertNotDispatched('service-request-selected');
     }
 
     public function testRetryingTheNumberResumesAnExistingUseWithoutImportingOverItsPendingChanges(): void
     {
-        $record = $this->createActiveReferral();
-        $resource = $this->fullReferralForNumber($record->uuid);
-        $repository = MedicalEventsRepository::serviceRequest();
-        $record = $repository->importResource($this->serviceRequestDetails($resource), $this->person->id);
-        $link = $repository->beginSubmission($record, ['programProcessingStatus' => 'in_progress'], 'service_request:use');
-        $component = $this->encounterCreateComponent($record);
+        [$record, $link] = $this->referralWithPendingUse();
+        $resource = [...$this->fullReferralForNumber($record->uuid), 'programProcessingStatus' => 'new'];
         $api = app(PatientServiceRequestApi::class);
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->andReturn($this->remoteResponse($this->serviceRequestList([$resource])));
-        $api->shouldReceive('getById')->once()->andReturn($this->remoteResponse($this->serviceRequestDetails($resource)));
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
+        $api->shouldNotReceive('getById', 'qualify', 'process');
 
-        $this->assertSame('pending', $component->selectElectronicReferralByNumber('0000-1111-2222-3333', $lifecycle));
+        $this->selectionComponent()
+            ->set('number', '0000-1111-2222-3333')->call('search')
+            ->assertSet('pendingId', $record->uuid)
+            ->assertSet('selectedId', null);
+
         $this->assertSame(JobStatus::PENDING->value, $link->fresh()->status);
-        $this->assertSame($record->uuid, $component->pendingElectronicReferralUuid);
-        $this->assertNull($component->confirmedElectronicReferralUuid);
     }
 
     public function testUuidCannotBeMistakenForTheHumanReferralNumber(): void
     {
-        $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         app(PatientServiceRequestApi::class)->shouldNotReceive('searchForServiceRequestsByParams', 'getById');
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
 
-        $this->assertFalse($component->selectElectronicReferralByNumber($record->uuid, $lifecycle));
-        $this->assertSame(__('encounters.messages.referral_number_invalid'), $component->getErrorBag()->first('form.encounter.referralNumber'));
+        $this->selectionComponent()
+            ->set('number', (string) Str::uuid())->call('search')
+            ->assertHasErrors(['number' => 'max'])
+            ->assertSee(__('encounters.messages.referral_number_invalid'));
     }
 
     public function testDropdownKeepsTheNumberSeparateFromUuidAndDisplaysServiceContext(): void
     {
-        $record = $this->createActiveReferral();
-        $resource = $this->fullReferralForNumber($record->uuid);
-        MedicalEventsRepository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $this->person->id);
-        $component = $this->encounterCreateComponent($record);
-        $component->loadAvailableReferrals();
+        $resource = $this->fullReferralForNumber((string) Str::uuid());
+        $record = MedicalEventsRepository::serviceRequest()->importResource($this->serviceRequestDetails($resource), $this->person->id);
 
-        $this->assertSame('0000-1111-2222-3333', $component->availableReferrals[0]['requisition']);
-        $this->assertSame($record->uuid, $component->availableReferrals[0]['id']);
-        $this->assertNotEmpty($component->availableReferrals[0]['serviceName']);
-        $this->assertNotEmpty($component->availableReferrals[0]['priority']);
-        $this->assertNotEmpty($component->availableReferrals[0]['programName']);
+        $option = $this->selectionComponent()->get('options.0');
+
+        $this->assertSame('0000-1111-2222-3333', $option['requisition']);
+        $this->assertSame($record->uuid, $option['id']);
+        $this->assertNotEmpty($option['serviceName']);
+        $this->assertNotEmpty($option['description']);
+        $this->assertNotEmpty($option['programName']);
     }
 
     private function fullReferralForNumber(string $uuid): array
@@ -642,15 +628,41 @@ class ReferralExecutorPhase4Test extends TestCase
         return $resource;
     }
 
-    private function encounterCreateComponent(ServiceRequestRequest $record): \App\Livewire\EncounterPackage\EncounterPackageCreate
+    private function encounterCreateComponent(): \App\Livewire\EncounterPackage\EncounterPackageCreate
     {
         $component = new \App\Livewire\EncounterPackage\EncounterPackageCreate();
         $component->form = new \App\Livewire\EncounterPackage\Forms\EncounterForm($component, 'form');
         $component->personId = $this->person->id;
         $component->patientUuid = $this->person->uuid;
-        $component->availableReferrals = [['id' => $record->uuid, 'requisition' => '0000-1111-2222-3333']];
 
         return $component;
+    }
+
+    /**
+     * Field of the encounter form with the stored service requests of the patient offered.
+     */
+    private function selectionComponent(): Testable
+    {
+        return Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])->call('loadOptions');
+    }
+
+    /**
+     * Stored service request with the submission that takes it into work.
+     *
+     * @return array{ServiceRequestRequest, EhealthLink}
+     */
+    private function referralWithPendingUse(): array
+    {
+        $repository = MedicalEventsRepository::serviceRequest();
+        $record = $repository->importResource(
+            $this->serviceRequestDetails($this->fullReferralForNumber((string) Str::uuid())),
+            $this->person->id,
+        );
+        $link = $repository->beginSubmission(
+            $record, ['programProcessingStatus' => 'in_progress'], 'service_request:use', ['execution' => true],
+        );
+
+        return [$record, $link];
     }
 
     private function remoteResponse(Collection|array $data): EHealthResponse
@@ -673,6 +685,7 @@ class ReferralExecutorPhase4Test extends TestCase
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => 'active',
+            'request_number' => '0000-1111-2222-3333',
             'service_id' => '59300-00',
             'quantity' => 1,
             'intent' => 'order',
@@ -688,12 +701,9 @@ class ReferralExecutorPhase4Test extends TestCase
             ]));
         $mockApi->shouldReceive('process')->never();
 
-        $service = app(ReferralRequestLifecycleService::class);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Результати перевірки не дають змоги використати електронне направлення');
-
-        $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $referralUuid)
+            ->assertSet('selectedId', null)
+            ->assertSet('pendingId', null);
     }
 
     public function test_take_into_work_blocks_when_qualify_returns_invalid(): void
@@ -706,6 +716,7 @@ class ReferralExecutorPhase4Test extends TestCase
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => 'active',
+            'request_number' => '0000-1111-2222-3333',
             'service_id' => '59300-00',
             'quantity' => 1,
             'intent' => 'order',
@@ -720,12 +731,10 @@ class ReferralExecutorPhase4Test extends TestCase
             ->andReturn($qualifyResponse);
         $mockApi->shouldReceive('process')->never();
 
-        $service = app(ReferralRequestLifecycleService::class);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Результати перевірки не дають змоги використати електронне направлення');
-
-        $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid);
+        $this->selectionComponent()->call('select', $referralUuid)
+            ->assertSet('selectedId', null)
+            ->assertSet('pendingId', null)
+            ->assertSee('limit exceeded');
     }
 
     public function test_recall_updates_local_status_to_recalled(): void
@@ -1029,43 +1038,20 @@ class ReferralExecutorPhase4Test extends TestCase
         return $this->serviceRequestDetails(array_replace(\App\Core\Arr::toSnakeCase($resource), ['program_processing_status' => 'new'], $overrides));
     }
 
-    public static function incomingReferralValidationPhases(): array
-    {
-        return ['selection' => [false], 'asynchronous confirmation' => [true]];
-    }
-
-    #[\PHPUnit\Framework\Attributes\DataProvider('incomingReferralValidationPhases')]
-    public function test_incoming_referral_validation_failure_preserves_details_and_clears_confirmation(bool $checking): void
+    public function test_refused_use_shows_the_details_of_the_validation_error(): void
     {
         $record = $this->createActiveReferral();
-        $component = $this->encounterCreateComponent($record);
         $exception = new EHealthValidationException(['error' => [
             'type' => 'validation_failed', 'message' => 'Validation failed',
             'invalid' => [['entry' => 'used_by_division.identifier.value', 'rules' => [['description' => 'Synthetic unavailable division']]]],
         ]]);
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        if ($checking) {
-            $component->pendingElectronicReferralUuid = $record->uuid;
-            $lifecycle->shouldNotReceive('takeIntoWork');
-            $lifecycle->shouldReceive('checkCompletion')->once()->andThrow($exception);
-        } else {
-            $lifecycle->shouldReceive('takeIntoWork')->once()->andThrow($exception);
-        }
-        \Illuminate\Support\Facades\Log::spy();
+        $api = app(PatientServiceRequestApi::class);
+        $api->shouldReceive('qualify')->once()->andReturn($this->remoteResponse($this->qualifiedPrograms()));
+        $api->shouldReceive('process')->once()->andThrow($exception);
 
-        $result = $checking
-            ? $component->checkElectronicReferralPreparation($lifecycle)
-            : $component->selectElectronicReferral($record->uuid, $lifecycle);
-
-        $this->assertFalse($result);
-        $this->assertNull($component->confirmedElectronicReferralUuid);
-        $this->assertNull($component->selectedReferralUuid);
-        $this->assertNull($component->pendingElectronicReferralUuid);
-        $this->assertSame($exception->getFormattedMessage(), $component->getErrorBag()->first('form.encounter.referralNumber'));
-        $this->assertSame(__('encounters.messages.referral_use_failed', ['message' => $exception->getFormattedMessage()]), Session::get('error'));
-        $this->assertStringContainsString('Synthetic unavailable division', Session::get('error'));
-        \Illuminate\Support\Facades\Log::shouldHaveReceived('error')->once()->with('eHealth API Validation Error Detail', [
-            'message' => $exception->getMessage(), 'details' => $exception->getDetails(),
-        ]);
+        $this->selectionComponent()->call('select', $record->uuid)
+            ->assertSet('selectedId', null)
+            ->assertSet('pendingId', null)
+            ->assertSee('Synthetic unavailable division');
     }
 }

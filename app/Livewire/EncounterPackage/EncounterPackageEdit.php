@@ -700,7 +700,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
             array_keys($numbers),
             $numbers,
         );
-        $this->referralsLoaded = true;
     }
 
     private function loadSelectedDeviceRequestsForView(array $records): void

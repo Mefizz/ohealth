@@ -55,8 +55,7 @@ class ServiceRequestIndex extends ServiceRequestComponent
 
         $this->reset('searchResults', 'pendingCompletions', 'errorMessage', 'hasSearched');
 
-        $characters = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $this->requisition));
-        $this->requisition = implode('-', str_split($characters, 4));
+        $this->requisition = $this->formatRequisition($this->requisition);
 
         $this->validate(
             ['requisition' => ['required', 'string', 'max:19']],

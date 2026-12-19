@@ -449,9 +449,6 @@
                                     $wire.showSignatureModal = true;
                                 "
                                 class="button-primary"
-                                @disabled(($pendingElectronicReferralUuid ?? null) !== null)
-                                wire:loading.attr="disabled"
-                                wire:target="selectElectronicReferral,selectElectronicReferralByNumber,checkElectronicReferralPreparation"
                             >
                                 {{ __('forms.complete_the_interaction_and_sign') }}
                             </button>

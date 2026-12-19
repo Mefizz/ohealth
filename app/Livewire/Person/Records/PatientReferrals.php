@@ -38,8 +38,8 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Livewire\WithFileUploads;
 use App\Enums\JobStatus;
-use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Throwable;
 
 class PatientReferrals extends BasePatientComponent
@@ -55,18 +55,11 @@ class PatientReferrals extends BasePatientComponent
     #[Locked]
     public ?string $syncBatchId = null;
 
-    public bool $showReferralRedeemModal = false;
-
-    #[Locked]
-    public ?string $referralToRedeemId = null;
-
-    #[Locked]
-    public array $referralCompletionTypes = ['encounter', 'procedure', 'diagnostic_report'];
-
-    public string $referralCompletionType = 'encounter';
-
-    public string $referralCompletionUuid = '';
-
+    /**
+     * Completions eHealth has not confirmed yet, keyed by the eHealth ID of the service request.
+     *
+     * @var array<string, bool>
+     */
     #[Locked]
     public array $pendingCompletions = [];
 
@@ -105,6 +98,12 @@ class PatientReferrals extends BasePatientComponent
             ->firstWhere('name', ServiceRequestSync::BATCH_NAME.'_'.$this->uuid)?->id;
     }
 
+    /**
+     * Load the service and device requests of the patient that meet the filters.
+     *
+     * @return void
+     */
+    #[On('service-request-updated')]
     public function loadReferrals(): void
     {
         if ($this->personId === null) {
@@ -161,129 +160,6 @@ class PatientReferrals extends BasePatientComponent
         }
         unset($row);
         $this->referrals = $rows;
-    }
-
-    #[Computed]
-    public function referralCompletionResources(): array
-    {
-        if ($this->referralToRedeemId === null || $this->personId === null) {
-            return [];
-        }
-        MedicalEventsRepository::serviceRequest()->completionForPerson($this->referralToRedeemId, $this->personId);
-
-        return MedicalEventsRepository::serviceRequest()->completionResources(
-            $this->patient(), $this->referralToRedeemId, $this->referralCompletionType
-        );
-    }
-
-    public function updatedReferralCompletionType(): void
-    {
-        unset($this->referralCompletionResources);
-        $this->referralCompletionUuid = $this->referralCompletionResources[0]['uuid'] ?? '';
-    }
-
-    public function openReferralRedeemModal(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($uuid, $this->personId);
-        if (!MedicalEventsRepository::serviceRequest()->canComplete($record)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-        if (MedicalEventsRepository::serviceRequest()->hasPendingSubmission($record)) {
-            Session::flash('info', __('care-plan.submission_pending'));
-
-            return;
-        }
-        $this->referralToRedeemId = $uuid;
-        $this->referralCompletionTypes = MedicalEventsRepository::serviceRequest()->completionTypes($record);
-        $this->referralCompletionType = $this->referralCompletionTypes[0];
-        foreach (['diagnostic_report', 'procedure', 'encounter'] as $type) {
-            if (MedicalEventsRepository::serviceRequest()->completionResources($this->patient(), $uuid, $type) !== []) {
-                $this->referralCompletionType = $type;
-                break;
-            }
-        }
-        $this->updatedReferralCompletionType();
-        $this->showReferralRedeemModal = true;
-    }
-
-    public function redeemReferral(ReferralRequestLifecycleService $service): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        if ($this->referralToRedeemId === null
-            || !in_array($this->referralCompletionUuid, array_column($this->referralCompletionResources, 'uuid'), true)) {
-            Session::flash('error', __('care-plan.referral_complete_emz_not_linked'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($this->referralToRedeemId, $this->personId);
-        if (!MedicalEventsRepository::serviceRequest()->canComplete($record)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-        try {
-            $response = $service->completeReferral($record->uuid, $this->referralCompletionUuid, $this->referralCompletionType);
-            $this->showReferralRedeemModal = false;
-            Session::flash(($response['submissionPending'] ?? false) ? 'info' : 'success', __(
-                ($response['submissionPending'] ?? false) ? 'care-plan.submission_pending' : 'referrals.messages.complete_success'
-            ));
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getFormattedMessage());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-        } catch (Throwable $exception) {
-            Session::flash('error', __('referrals.messages.operation_failed'));
-        }
-        $this->loadReferrals();
-    }
-
-    public function checkPendingCompletions(): void
-    {
-        foreach (array_keys($this->pendingCompletions) as $uuid) {
-            $this->checkReferralCompletion($uuid);
-        }
-    }
-
-    public function checkReferralCompletion(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            $this->pendingCompletions = [];
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($uuid, $this->personId);
-        if (!$record instanceof ServiceRequestRequest) {
-            return;
-        }
-        try {
-            $response = app(ReferralRequestLifecycleService::class)->checkCompletion($record);
-            if ($response['submissionPending']) {
-                return;
-            }
-            if ($response['status'] === 'completed') {
-                Session::flash('success', __('referrals.messages.complete_success'));
-            }
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getFormattedMessage());
-        } catch (Throwable $exception) {
-            unset($this->pendingCompletions[$uuid]);
-            Session::flash('error', __('referrals.messages.operation_failed'));
-
-            return;
-        }
-        $this->loadReferrals();
     }
 
     public function applyFilters(): void

@@ -522,6 +522,22 @@ abstract class ServiceRequestComponent extends Component
     }
 
     /**
+     * Fields of the stored service request the actions work with, named as in the eHealth response.
+     *
+     * @param  ServiceRequestRequest  $record
+     * @return array<string, mixed>
+     */
+    protected function toServiceRequest(ServiceRequestRequest $record): array
+    {
+        return [
+            'id' => $record->uuid,
+            'status' => $record->status,
+            'program_processing_status' => $record->programProcessingStatus,
+            'subject' => ['identifier' => ['value' => $record->person->uuid]],
+        ];
+    }
+
+    /**
      * Medical records of the given type that refer to the service request being completed.
      *
      * @param  string  $type
@@ -775,6 +791,7 @@ abstract class ServiceRequestComponent extends Component
             $job['error'] ??= $submission->error ?? __('referrals.messages.operation_failed');
 
             EHealth::job()->jobError($job)->handle('eHealth rejected the completion of a service request');
+            $this->updateServiceRequest($record->uuid, ['hasCompletion' => true]);
 
             return;
         }

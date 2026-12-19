@@ -12,6 +12,7 @@ use App\Enums\Person\ServiceRequestStatus;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
 use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
+use App\Livewire\ServiceRequest\ServiceRequestCompletion;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -24,6 +25,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Mockery;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
@@ -93,6 +95,8 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'party_id' => $party->id,
         ]);
         $this->user->employees()->attach($this->employee->id);
+        $this->grantMedicalEventAbilities($this->user);
+        $this->actingAs($this->user);
 
         $this->person = Person::create([
             'uuid' => (string) Str::uuid(),
@@ -143,34 +147,6 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
         $result = $service->takeIntoWork($referralUuid, $this->employee, $this->person->uuid);
 
         $this->assertSame(ServiceRequestStatus::IN_PROGRESS->value, $result['status'] ?? null);
-    }
-
-    public function test_complete_referral_uses_available_complete_api(): void
-    {
-        $referralUuid = (string) Str::uuid();
-        $encounterUuid = (string) Str::uuid();
-
-        ServiceRequestRequest::create([
-            'uuid' => $referralUuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => ServiceRequestStatus::IN_PROGRESS->value,
-            'service_id' => '59300-00',
-            'quantity' => 1,
-            'intent' => 'order',
-            'priority' => 'routine',
-        ]);
-
-        $this->createEncounter($encounterUuid);
-        $this->mockRemoteReferral($referralUuid, (string) Str::uuid());
-        $this->bindExecutorApi([
-            'complete' => $this->serviceRequestDetails(['status' => ServiceRequestStatus::COMPLETED->value]),
-        ]);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $result = $service->completeReferral($referralUuid, $encounterUuid);
-
-        $this->assertSame(ServiceRequestStatus::COMPLETED->value, $result['status'] ?? null);
     }
 
     public function test_take_into_work_from_search_includes_program_when_not_local(): void
@@ -256,7 +232,9 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'priority' => 'routine',
         ]);
 
-        $this->createEncounter($encounterUuid);
+        $this->createEncounter($encounterUuid)->update([
+            'incoming_referral_id' => \App\Models\MedicalEvents\Sql\Identifier::create(['value' => $referralUuid])->id,
+        ]);
 
         config([
             'ehealth.jobs.max_attempts' => 1,
@@ -275,14 +253,11 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             ->andReturn($this->responseWithData(['status' => 'pending']));
         $this->app->instance(\App\Classes\eHealth\Api\Job::class, $jobApi);
 
-        $service = app(ReferralRequestLifecycleService::class);
-
-        try {
-            $service->completeReferral($referralUuid, $encounterUuid);
-            $this->fail('Expected completeReferral to reject pending job before returning.');
-        } catch (\Throwable) {
-            // Expected: timeout or validation from job resolver.
-        }
+        Livewire::test(ServiceRequestCompletion::class, ['personId' => $this->person->id])
+            ->call('openCompleteModal', $referralUuid)
+            ->set('completionForm.resourceUuid', $encounterUuid)
+            ->call('confirmComplete')
+            ->assertSet('pendingCompletions', [$referralUuid => true]);
 
         $local = ServiceRequestRequest::query()->where('uuid', $referralUuid)->first();
         $this->assertNotSame(ServiceRequestStatus::COMPLETED->value, $local?->status);

@@ -16,7 +16,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -120,35 +119,6 @@ class ReferralTest extends TestCase
             ->validate();
 
         $this->assertSame('00000000-0000-4000-8000-000000000123', $serviceRequests->first()->get('id'));
-    }
-
-    public function test_it_can_complete_referral(): void
-    {
-        $this->actingAs($this->user);
-        [$referral, $person] = $this->createInProgressReferral();
-        $referral = $this->canonicalizeReferral($referral, $person);
-        $uuid = $referral->uuid;
-        $encounterUuid = (string) Str::uuid();
-        Encounter::create([
-            'uuid' => $encounterUuid, 'person_id' => $person->id, 'status' => 'finished',
-            'episode_id' => Identifier::create(['value' => (string) Str::uuid()])->id,
-            'incoming_referral_id' => Identifier::create(['value' => $uuid])->id,
-            'class_id' => Coding::create(['code' => 'AMB', 'system' => 'eHealth/encounter_classes'])->id,
-            'type_id' => CodeableConcept::create()->id,
-        ]);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getStatusCode')->andReturn(200);
-        $response->shouldReceive('validate')->andReturn($this->serviceRequestDetails(['id' => $uuid, 'status' => 'completed']));
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $api->shouldReceive('complete')->once()->with($uuid, Mockery::on(static function (array $sent) use ($encounterUuid): bool {
-            return !array_key_exists('status', $sent) && !array_key_exists('injected', $sent)
-                && data_get($sent, 'completed_with.identifier.value') === $encounterUuid;
-        }))->andReturn($response);
-        $this->instance(ServiceRequestApi::class, $api);
-        $result = app(ReferralRequestLifecycleService::class)->completeReferral($uuid, $encounterUuid, 'encounter', [
-            'status' => 'completed', 'injected' => 'must-not-reach-ehealth',
-        ]);
-        $this->assertSame('completed', $result['status']);
     }
 
     public function test_referral_index_component_renders(): void

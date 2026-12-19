@@ -33,13 +33,6 @@ class ServiceRequestForm extends Form
         return $snapshot;
     }
 
-    public static function buildCompleteContent(string $resourceUuid, string $resourceType, array $optional = []): array
-    {
-        Validator::make(['uuid' => $resourceUuid, 'type' => $resourceType], ['uuid' => ['required', 'uuid'], 'type' => ['required', 'in:encounter,procedure,diagnostic_report']])->validate();
-
-        return array_intersect_key($optional, array_flip(['program_service', 'status_reason'])) + ['completed_with' => ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $resourceType]]], 'value' => $resourceUuid]]];
-    }
-
     public static function buildSignedEnvelope(array $payload): array
     {
         Validator::make($payload, ['signed_data' => ['required', 'string']])->validate();

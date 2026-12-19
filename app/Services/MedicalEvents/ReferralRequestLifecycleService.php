@@ -1070,56 +1070,6 @@ class ReferralRequestLifecycleService extends EHealthRequestLifecycleService
         return $response;
     }
 
-    /**
-     * @param  string  $referralUuid
-     * @param  string  $resourceUuid  UUID of encounter / procedure / diagnostic_report
-     * @param  string  $resourceType  eHealth resource code: encounter|procedure|diagnostic_report
-     * @param  array  $payload  Optional payload for complete
-     * @return array
-     */
-    public function completeReferral(
-        string $referralUuid,
-        string $resourceUuid,
-        string $resourceType = 'encounter',
-        array $payload = []
-    ): array {
-        $allowedTypes = ['encounter', 'procedure', 'diagnostic_report'];
-        if (!in_array($resourceType, $allowedTypes, true)) {
-            throw new InvalidArgumentException(__('care-plan.referral_complete_invalid_emz_type'));
-        }
-
-        if ($resourceUuid === '') {
-            throw new InvalidArgumentException(__('care-plan.referral_complete_emz_required'));
-        }
-
-        $person = Repository::serviceRequest()->assertCompletionResourceOwned($referralUuid, $resourceUuid, $resourceType);
-
-        $payload = ServiceRequestForm::buildCompleteContent($resourceUuid, $resourceType, $payload);
-
-        $model = Repository::serviceRequest()->findByUuid($referralUuid);
-        if ($model !== null && Repository::serviceRequest()->hasPendingSubmission($model)) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-        }
-        if ($model === null || $model->detailsSyncedAt === null) {
-            $details = EHealth::serviceRequest()->getById($person->uuid, $referralUuid)->validate();
-            if ($details->get('id') !== $referralUuid) {
-                throw new InvalidArgumentException(__('care-plan.referral_full_details_required'));
-            }
-            $localStatus = $model?->status ?? $details->get('status');
-            $model = Repository::serviceRequest()->importResource($details, $person->id, $model?->employeeId, $model?->divisionId);
-            // Full detail owns the clinical status; omitted execution metadata does not undo an acknowledged local use.
-            if ($details->get('status') === ServiceRequestStatus::ACTIVE->value && $details->get('program_processing_status') === null) {
-                Repository::serviceRequest()->saveStatus($model, $localStatus);
-            }
-        }
-        $response = $this->submitServiceRequestOperation($model, ['status' => 'completed', 'programProcessingStatus' => 'completed'], fn () => EHealth::serviceRequest()->complete($referralUuid, $payload), 'service_request:complete', ['localStatus' => 'completed']);
-        if ($response['submissionPending'] ?? false) {
-            return $response;
-        }
-
-        return $response;
-    }
-
     public function checkCompletion(ServiceRequestRequest $record, string $requiredScope = 'service_request:complete'): array
     {
         $link = Repository::serviceRequest()->latestCompletion($record, $requiredScope);

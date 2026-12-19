@@ -4,21 +4,18 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api\Patient;
 
-use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\ServiceRequestErrorTranslator;
 use App\Classes\eHealth\ValidationRuleBuilder;
 use App\Contracts\ApiErrorTranslator;
-use App\Enums\ProgramQualificationStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -249,32 +246,6 @@ class ServiceRequest extends PatientApiBase
         return $response->getStatusCode() === Response::HTTP_CREATED
             ? $this->validateResponse($response)
             : $this->validateSubmittedJob($response);
-    }
-
-    /**
-     * Validate the results of checking the medical programs.
-     *
-     * @param  EHealthResponse  $response
-     * @return ProgramQualificationGetMany
-     * @throws ValidationException
-     */
-    protected function validatePrograms(EHealthResponse $response): ProgramQualificationGetMany
-    {
-        $validator = Validator::make(['programs' => $response->getData()], [
-            'programs' => ['present', 'array', 'list'],
-            'programs.*.program_id' => ['required', 'uuid'],
-            'programs.*.program_name' => ['required', 'string'],
-            'programs.*.status' => ['required', Rule::enum(ProgramQualificationStatus::class)],
-            'programs.*.rejection_reason' => ['nullable', 'string'],
-        ]);
-
-        if ($validator->fails()) {
-            Log::channel('e_health_errors')->error(
-                'Service request programs validation failed: ' . implode(', ', $validator->errors()->all())
-            );
-        }
-
-        return new ProgramQualificationGetMany($validator->validate()['programs']);
     }
 
     /**

@@ -74,6 +74,7 @@ use App\Models\LegalEntity;
 use App\Models\License;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Relations\Party;
 use App\Repositories\Repository;
@@ -245,7 +246,7 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
             // --- Medication Requests (ePrescriptions) ---
             Route::prefix('medication-requests')->name('medication-requests.')->group(function () {
                 Route::get('/', App\Livewire\MedicationRequest\MedicationRequestIndex::class)
-                    ->middleware('permission:medication_dispense:write|medication_dispense:process|medication_request:details_pharm')
+                    ->can('searchInPharmacy', MedicationRequestRequest::class)
                     ->name('index');
             });
 

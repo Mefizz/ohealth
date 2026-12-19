@@ -75,6 +75,28 @@ class ServiceRequestRequestPolicy
         return Response::allow();
     }
 
+    /**
+     * Determine whether the user can mark an electronic referral as entered in error.
+     *
+     * @param  User  $user
+     * @return Response
+     */
+    public function cancel(User $user): Response
+    {
+        return $user->can('service_request:cancel') ? Response::allow() : Response::denyWithStatus(404);
+    }
+
+    /**
+     * Determine whether the user can recall an electronic referral that is no longer needed.
+     *
+     * @param  User  $user
+     * @return Response
+     */
+    public function recall(User $user): Response
+    {
+        return $user->can('service_request:recall') ? Response::allow() : Response::denyWithStatus(404);
+    }
+
     public function complete(User $user): Response
     {
         return $user->can('service_request:complete') ? Response::allow() : Response::denyWithStatus(404);

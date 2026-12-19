@@ -8,7 +8,6 @@ use App\Classes\eHealth\Api\Patient\ServiceRequest;
 use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestGetMany;
-use App\Core\Arr;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -17,9 +16,6 @@ use Tests\TestCase;
 
 class ServiceRequestFhirApiTest extends TestCase
 {
-    use \App\Livewire\Concerns\ReadsClinicalSnapshots {
-        fetchServiceRequestSnapshot as private fetchSignedSnapshot;
-    }
     use BuildsServiceRequestResponses;
 
     private const string PATIENT_UUID = '10050000-0000-4000-8000-000000000997';
@@ -29,56 +25,6 @@ class ServiceRequestFhirApiTest extends TestCase
         parent::setUp();
         config()->set('ehealth.api.domain', 'https://ehealth.invalid');
         Http::preventStrayRequests();
-    }
-
-    public function test_cancel_and_recall_preserve_the_fresh_raw_resource(): void
-    {
-        $resource = $this->serviceRequestResponseData($this->resource(), self::PATIENT_UUID);
-        $resource['remote_extension'] = ['flag' => false, 'empty' => []];
-        Http::fake(['*' => Http::response(['data' => $resource])]);
-        $api = $this->api();
-        $this->instance(ServiceRequest::class, $api);
-        $snapshot = $this->fetchSignedSnapshot(self::PATIENT_UUID, $resource['id']);
-        $actual = \App\Livewire\Referral\Forms\ServiceRequestForm::buildStatusContent($snapshot, ['coding' => [['system' => 'eHealth/service_request_recall_reasons', 'code' => 'synthetic-reason']]], 'Synthetic explanation');
-        $this->assertSame(['coding' => [['system' => 'eHealth/service_request_recall_reasons', 'code' => 'synthetic-reason']]], $actual['status_reason']);
-        $this->assertSame('Synthetic explanation', $actual['explanatory_letter']);
-        unset($actual['status_reason'], $actual['explanatory_letter']);
-        $this->assertSame($resource, $actual);
-        $this->assertFalse($actual['remote_extension']['flag']);
-        $this->assertSame([], $actual['remote_extension']['empty']);
-        $this->assertSame(0, $actual['remaining_quantity']['value']);
-    }
-
-    public function test_mismatched_snapshot_identity_blocks_signing(): void
-    {
-        Http::fake(['*' => Http::response(['data' => $this->serviceRequestResponseData($this->resource(), self::PATIENT_UUID)])]);
-        $this->expectException(ValidationException::class);
-        $this->instance(ServiceRequest::class, $this->api());
-        $this->fetchSignedSnapshot(self::PATIENT_UUID, '10050000-0000-4000-8000-000000000999');
-    }
-
-    public function test_remote_failure_blocks_snapshot_signing(): void
-    {
-        Http::fake(['*' => Http::response(['error' => ['message' => 'Synthetic remote failure']], 503)]);
-        $this->expectException(\App\Exceptions\EHealth\EHealthResponseException::class);
-        $this->instance(ServiceRequest::class, $this->api());
-        $this->fetchSignedSnapshot(self::PATIENT_UUID, $this->resource()['id']);
-    }
-
-    public function test_snapshot_of_another_patient_is_rejected(): void
-    {
-        $resource = $this->serviceRequestResponseData($this->resource(), '10050000-0000-4000-8000-000000000998');
-        $resource['remote_extension'] = ['flag' => false, 'empty' => []];
-        Http::fake(['*' => Http::response(['data' => $resource])]);
-        $this->expectException(ValidationException::class);
-        $this->instance(ServiceRequest::class, $this->api());
-        $this->fetchSignedSnapshot(self::PATIENT_UUID, $resource['id']);
-    }
-
-    public function test_empty_explanation_is_rejected_before_signing(): void
-    {
-        $this->expectException(ValidationException::class);
-        \App\Livewire\Referral\Forms\ServiceRequestForm::buildStatusContent(Arr::toSnakeCase($this->resource()), ['coding' => [['system' => 'synthetic/reasons', 'code' => 'synthetic-reason']]], '  ');
     }
 
     public function test_create_content_excludes_server_metadata_and_preserves_quantity(): void
@@ -91,10 +37,10 @@ class ServiceRequestFhirApiTest extends TestCase
         $this->assertCount(2, $content['based_on']);
     }
 
-    public function test_signed_status_envelope_does_not_duplicate_fields_outside_the_signature(): void
+    public function test_recall_sends_the_signed_content_unchanged(): void
     {
         Http::fake(['*' => Http::response(['data' => ['status' => 'recalled']])]);
-        $this->api()->recall(self::PATIENT_UUID, $this->resource()['id'], \App\Livewire\Referral\Forms\ServiceRequestForm::buildSignedEnvelope(['signed_data' => 'immutable-signed-content', 'status_reason' => 'outside', 'explanatory_letter' => 'outside']));
+        $this->api()->recall(self::PATIENT_UUID, $this->resource()['id'], ['signed_data' => 'immutable-signed-content', 'signed_data_encoding' => 'base64']);
         Http::assertSentCount(1);
         Http::assertSent(fn ($request): bool => $request->data() === ['signed_data' => 'immutable-signed-content', 'signed_data_encoding' => 'base64']);
     }
@@ -214,9 +160,12 @@ class ServiceRequestFhirApiTest extends TestCase
     public function test_resend_sms_uses_the_documented_method(): void
     {
         $resource = $this->serviceRequestResponseData($this->resource(), self::PATIENT_UUID);
-        Http::fake(['*' => Http::response(['data' => $resource])]);
+        Http::fakeSequence()
+            ->push(['data' => $resource], 201)
+            ->push(['data' => $this->submittedJob('sms-job')], 202);
 
-        $this->api()->resendSms(self::PATIENT_UUID, $resource['id'])->validate();
+        $this->assertInstanceOf(ServiceRequestDetails::class, $this->api()->resendSms(self::PATIENT_UUID, $resource['id'])->validate());
+        $this->assertSame($this->submittedJob('sms-job'), $this->api()->resendSms(self::PATIENT_UUID, $resource['id'])->validate());
 
         Http::assertSent(static fn ($request): bool => $request->method() === 'PATCH'
             && str_ends_with($request->url(), "/service_requests/{$resource['id']}/actions/resend"));

@@ -187,32 +187,6 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'cancel_referral') {
-            if (!method_exists($this, 'signCancelReferral')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signCancelReferral($signingData);
-
-            return;
-        }
-
-        if ($this->actionType === 'recall_referral') {
-            if (!method_exists($this, 'signRecallReferral')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signRecallReferral($signingData);
-
-            return;
-        }
-
         if ($this->actionType === 'sign_plan') {
             if ($this->carePlan->status !== CarePlanStatus::DRAFT->value) {
                 $this->showSignatureModal = false;

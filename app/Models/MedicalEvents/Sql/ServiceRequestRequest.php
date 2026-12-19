@@ -104,6 +104,22 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
             ->where('request_number', '!=', '');
     }
 
+    /**
+     * Filter the service requests issued by the legal entity. The author is stored either as a local employee or only as
+     * the references returned by eHealth.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->where(static fn (Builder $issued) => $issued
+            ->whereHas('employee', static fn (Builder $employee) => $employee->whereLegalEntityId($legalEntity->id))
+            ->orWhereHas('requesterLegalEntity', static fn (Builder $identifier) => $identifier->whereValue($legalEntity->uuid)));
+    }
+
     /** Patient-wide grants and record-specific grounds for reading a local referral. */
     #[Scope]
     protected function readableFor(Builder $query, Person $patient, User $user, LegalEntity $legalEntity): Builder

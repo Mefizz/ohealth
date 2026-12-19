@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api\Patient;
 
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -11,6 +13,7 @@ use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class MedicationRequest extends PatientApiBase
 {
@@ -182,14 +185,17 @@ class MedicationRequest extends PatientApiBase
     }
 
     /**
-     * Qualify Medication Request by ID.
+     * Check the medical programs of a medication request in the pharmacy before it is dispensed.
      *
      * @param  string  $id
-     * @param  array  $payload
+     * @param  array{division_id: string, programs: list<array{id: string}>}  $payload
      * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function qualify(string $id, array $payload = []): PromiseInterface|EHealthResponse
+    public function qualify(string $id, array $payload): PromiseInterface|EHealthResponse
     {
+        $this->setValidator($this->validatePrograms(...));
+
         return $this->post("/api/medication_requests/{$id}/actions/qualify", $payload);
     }
 
@@ -321,13 +327,112 @@ class MedicationRequest extends PatientApiBase
     }
 
     /**
-     * Search medication requests as a pharmacy user (API-006).
+     * Find the medication requests with the given number as a pharmacy user.
      *
-     * @param  array<string, mixed>  $query
+     * @param  array{request_number: string}  $query
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function searchByPharmacy(array $query = []): PromiseInterface|EHealthResponse
+    public function searchByPharmacy(array $query): PromiseInterface|EHealthResponse
     {
+        $this->setValidator($this->validatePharmacyMany(...));
+
         return $this->get('/api/pharmacy/medication_requests', $query);
+    }
+
+    /**
+     * Validate the list of medication requests found by a pharmacy user.
+     *
+     * @param  EHealthResponse  $response
+     * @return MedicationRequestGetMany
+     * @throws ValidationException
+     */
+    protected function validatePharmacyMany(EHealthResponse $response): MedicationRequestGetMany
+    {
+        return new MedicationRequestGetMany(
+            array_map($this->validatePharmacyMedicationRequest(...), $response->getData())
+        );
+    }
+
+    /**
+     * Validate a medication request against the fields documented for a pharmacy user.
+     *
+     * @param  array  $medicationRequest
+     * @return MedicationRequestDetails
+     * @throws ValidationException
+     */
+    protected function validatePharmacyMedicationRequest(array $medicationRequest): MedicationRequestDetails
+    {
+        $validator = Validator::make($medicationRequest, $this->pharmacyValidationRules());
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Pharmacy medication request validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return new MedicationRequestDetails($validator->validate());
+    }
+
+    /**
+     * List of validation rules for the medication request returned to a pharmacy user.
+     *
+     * @return array
+     */
+    protected function pharmacyValidationRules(): array
+    {
+        return [
+            'id' => ['required', 'uuid'],
+            'status' => ['required', 'string'],
+            'request_number' => ['nullable', 'string'],
+            'created_at' => ['required', 'date'],
+            'started_at' => ['required', 'date'],
+            'ended_at' => ['required', 'date'],
+            'dispense_valid_from' => ['required', 'date'],
+            'dispense_valid_to' => ['required', 'date'],
+            'intent' => ['required', 'string'],
+            'category' => ['required', 'string'],
+            'priority' => ['nullable', 'string'],
+            'note' => ['nullable', 'string'],
+            'reject_reason' => ['nullable', 'string'],
+            'reject_reason_code' => ['nullable', 'string'],
+            'block_reason' => ['nullable', 'string'],
+            'block_reason_code' => ['nullable', 'string'],
+            'blocked_to' => ['nullable', 'date'],
+            'person' => ['required', 'array'],
+            'person.short_name' => ['required', 'string'],
+            'person.age' => ['required', 'numeric'],
+            'medical_program' => ['required', 'array'],
+            'medical_program.id' => ['required', 'uuid'],
+            'medical_program.name' => ['required', 'string'],
+            'medical_program.funding_source' => ['required', 'string'],
+            'medical_program.mr_blank_type' => ['required', 'string'],
+            'medication_info' => ['required', 'array'],
+            'medication_info.medication_id' => ['required', 'uuid'],
+            'medication_info.medication_name' => ['required', 'string'],
+            'medication_info.form' => ['required', 'string'],
+            'medication_info.medication_qty' => ['required', 'numeric'],
+            'medication_info.medication_remaining_qty' => ['nullable', 'numeric'],
+        ];
+    }
+
+    /**
+     * {@inheritDoc}
+     * The medications of the programs are taken from the documented example, since their schema is not documented.
+     */
+    protected function programRules(): array
+    {
+        return [
+            ...parent::programRules(),
+            'programs.*.participants' => ['present', 'array', 'list'],
+            'programs.*.participants.*.id' => ['required', 'uuid'],
+            'programs.*.participants.*.medication_id' => ['required', 'uuid'],
+            'programs.*.participants.*.medication_name' => ['required', 'string'],
+            'programs.*.participants.*.package_min_qty' => ['nullable', 'numeric'],
+            'programs.*.participants.*.package_qty' => ['nullable', 'numeric'],
+            'programs.*.participants.*.reimbursement_amount' => ['nullable', 'numeric'],
+            'programs.*.participants.*.estimated_payment_amount' => ['nullable', 'numeric'],
+        ];
     }
 
     protected function validateDetails(EHealthResponse $response): array
@@ -345,7 +450,7 @@ class MedicationRequest extends PatientApiBase
             Log::channel('e_health_errors')->error(
                 'MedicationRequest details validation failed: ' . implode(', ', $validator->errors()->all())
             );
-            throw new \Illuminate\Validation\ValidationException($validator);
+            throw new ValidationException($validator);
         }
 
         return $data;
@@ -377,7 +482,7 @@ class MedicationRequest extends PatientApiBase
             Log::channel('e_health_errors')->error(
                 'MedicationRequest many validation failed: ' . implode(', ', $validator->errors()->all())
             );
-            throw new \Illuminate\Validation\ValidationException($validator);
+            throw new ValidationException($validator);
         }
 
         return $response->getData();

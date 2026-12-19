@@ -112,15 +112,14 @@ async function mount(t, dark = false, width = 1440, selected = false, realLivewi
     await page.evaluate(fixture => {
         document.addEventListener('alpine:init', () => {
             const state = Alpine.reactive({
-                encounterReferralForm: fixture.form,
-                encounterReferralPrograms: fixture.programs,
-                encounterReferralReferenceOptions: fixture.records, showSignatureModal: false, form: {}, referenceCalls: [], referenceSearchCalls: [],
+                form: fixture.form,
+                encounterReferralReferenceOptions: fixture.records, showSignatureModal: false, selectedService: null, referenceCalls: [], referenceSearchCalls: [],
                 searchReferralReferenceOptions(query, type, episode) { this.referenceSearchCalls.push({ query, type, episode }); },
                 addReferralReference(field, type, uuid) {
                     this.referenceCalls.push({ field, type, uuid });
                     const record = Object.values(this.encounterReferralReferenceOptions).find(record => record.type === type && record.uuid === uuid);
-                    if (!this.encounterReferralForm[field].some(existing => existing.uuid === uuid && existing.type === type)) {
-                        this.encounterReferralForm[field].push(record);
+                    if (!this.form[field].some(existing => existing.uuid === uuid && existing.type === type)) {
+                        this.form[field].push(record);
                     }
                 },
                 entangle(name) { return this[name] ?? false; },
@@ -220,7 +219,7 @@ test('changing the program closes its help and questions do not change the selec
         const info = document.querySelector('#encounterReferralProgramInfo');
         return info.textContent.includes(expected);
     }, fixture.programs[0].name);
-    assert.equal(await page.evaluate(() => window.referralTestState.encounterReferralForm.program_id), 'preview-service-program');
+    assert.equal(await page.evaluate(() => window.referralTestState.form.programId), 'preview-service-program');
     assert.match(await help.textContent(), /Ні/);
     assert.deepEqual(errors, []);
 });
@@ -229,11 +228,11 @@ test('period selection updates both dates while retaining the signing times', as
     await page.locator('#encounterReferralPeriod').evaluate(input => input.dispatchEvent(new CustomEvent('date-range-change', {
         bubbles: true, detail: { from: '2026-12-13', to: '2026-12-15' },
     })));
-    const form = await page.evaluate(() => ({ ...window.referralTestState.encounterReferralForm }));
-    assert.equal(form.started_at, '13.12.2026');
-    assert.equal(form.ended_at, '15.12.2026');
-    assert.equal(form.start_time, fixture.form.start_time);
-    assert.equal(form.end_time, fixture.form.end_time);
+    const form = await page.evaluate(() => ({ ...window.referralTestState.form }));
+    assert.equal(form.startedAt, '13.12.2026');
+    assert.equal(form.endedAt, '15.12.2026');
+    assert.equal(form.startTime, fixture.form.startTime);
+    assert.equal(form.endTime, fixture.form.endTime);
     assert.deepEqual(errors, []);
 });
 
@@ -291,17 +290,17 @@ test('each record drawer has its own types and episode filter and adds to the co
     const episodeA = fixture.records['episode:d'].uuid;
     const episodeB = fixture.records['observation:b'].episode_uuid;
     for (const [index, field, allowedTypes, selectedType, selectedRecord] of [
-        [2, 'reason_reference', ['', 'condition', 'observation'], 'condition', fixture.records['condition:a']],
-        [3, 'supporting_info', ['', 'condition', 'episode', 'observation', 'diagnostic_report'], 'diagnostic_report', fixture.records['diagnostic_report:c']],
+        [2, 'reasonReference', ['', 'condition', 'observation'], 'condition', fixture.records['condition:a']],
+        [3, 'supportingInfo', ['', 'condition', 'episode', 'observation', 'diagnostic_report'], 'diagnostic_report', fixture.records['diagnostic_report:c']],
     ]) {
         const section = page.locator('form.space-y-6 > fieldset').nth(index);
         assert.equal(await section.locator('button.item-add').count(), 1);
-        await section.locator(field === 'supporting_info' ? '[data-reference-add="supporting"]' : 'button.item-add').click();
+        await section.locator(field === 'supportingInfo' ? '[data-reference-add="supporting"]' : 'button.item-add').click();
         const picker = page.locator('[data-selection-scope="' + field + '"]');
         await picker.waitFor({ state: 'visible' });
         assert.deepEqual(await picker.locator('[data-record-type] option').evaluateAll(options => options.map(option => option.value)), allowedTypes);
         assert.equal(await picker.locator('[data-record-episode] option').count(), 3);
-        assert.equal(await picker.locator('[data-record-row]:visible').count(), field === 'reason_reference' ? 2 : 4);
+        assert.equal(await picker.locator('[data-record-row]:visible').count(), field === 'reasonReference' ? 2 : 4);
         const search = picker.getByRole('searchbox');
         await search.fill(selectedRecord.uuid);
         await page.waitForFunction(uuid => window.referralTestState.referenceSearchCalls.at(-1)?.query === uuid, selectedRecord.uuid);
@@ -318,7 +317,7 @@ test('each record drawer has its own types and episode filter and adds to the co
         assert.deepEqual(await page.evaluate(() => window.referralTestState.referenceCalls.at(-1)), {
             field, type: selectedType, uuid: selectedRecord.uuid,
         });
-        if (field === 'supporting_info') {
+        if (field === 'supportingInfo') {
             await picker.locator('[data-record-type]').selectOption('episode');
             await picker.locator('[data-record-row="episode:' + episodeA + '"]').waitFor({ state: 'visible' });
             assert.match(await picker.locator('[data-record-row]:visible').textContent(), /Профілактика/);
@@ -333,10 +332,10 @@ test('record and catalog drawers fit mobile screens in both themes', async t => 
     for (const dark of [false, true]) {
         const { page, errors } = await mount(t, dark, 390);
         await page.locator('form.space-y-6 > fieldset').nth(2).locator('button.item-add').click();
-        const picker = page.locator('[data-selection-scope="reason_reference"]');
+        const picker = page.locator('[data-selection-scope="reasonReference"]');
         await picker.waitFor({ state: 'visible' });
         await page.waitForFunction(() => {
-            const field = document.querySelector('[data-selection-scope="reason_reference"] [data-record-episode]');
+            const field = document.querySelector('[data-selection-scope="reasonReference"] [data-record-episode]');
             const rect = field.getBoundingClientRect();
             return rect.x >= 0 && rect.right <= innerWidth;
         }, null, { timeout: 5000 });
@@ -460,7 +459,7 @@ test('selected references use dated tables with separate episodes and compact de
         const { page, errors } = await mount(t, dark, width, true);
         const tables = page.locator('[data-referral-reference-table]');
         assert.equal(await tables.count(), 2);
-        for (const [group, rows] of [['reason_reference:reason', 1], ['supporting_info:supporting', 3]]) {
+        for (const [group, rows] of [['reasonReference:reason', 1], ['supportingInfo:supporting', 3]]) {
             const table = page.locator('[data-referral-reference-table="' + group + '"]');
             assert.deepEqual(await table.locator('thead th').allTextContents().then(values => values.map(value => value.trim())), ['Дата', 'Назва', 'Дія']);
             assert.equal(await table.locator('tbody tr').count(), rows);
@@ -471,17 +470,17 @@ test('selected references use dated tables with separate episodes and compact de
             }
         }
         assert.match(await tables.first().textContent(), /08.05.2026/);
-        assert.match(await page.locator('[data-referral-reference-table="supporting_info:supporting"]').textContent(), /Епізод Профілактика/);
-        assert.match(await page.locator('[data-referral-reference-table="supporting_info:supporting"]').textContent(), /Діагностичний звіт Комп/);
+        assert.match(await page.locator('[data-referral-reference-table="supportingInfo:supporting"]').textContent(), /Епізод Профілактика/);
+        assert.match(await page.locator('[data-referral-reference-table="supportingInfo:supporting"]').textContent(), /Діагностичний звіт Комп/);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
         await page.screenshot({ path: 'storage/cli-testing/referral-selected-tables-' + name + '.png', fullPage: true });
         await page.locator('[data-reference-add="supporting"]').click();
-        const picker = page.locator('[data-selection-scope="supporting_info"]');
+        const picker = page.locator('[data-selection-scope="supportingInfo"]');
         await picker.waitFor({ state: 'visible' });
         await picker.locator('[data-record-type]').selectOption('episode');
         await picker.locator('[data-record-row="episode:' + fixture.records['episode:d'].uuid + '"]').waitFor({ state: 'visible' });
         await page.waitForFunction(() => {
-            const picker = document.querySelector('[data-selection-scope="supporting_info"]');
+            const picker = document.querySelector('[data-selection-scope="supportingInfo"]');
             return picker.querySelector('[data-record-type]').value === 'episode'
                 && [...picker.querySelectorAll('[data-record-row]')].filter(row => row.getClientRects().length > 0).length === 1;
         });
@@ -503,14 +502,15 @@ test('the client prototype previews and edits without sending a clinical request
     assert.equal(await form.getByRole('button', { name: 'Створити направлення', exact: true }).isDisabled(), false);
     await page.evaluate(() => {
         const state = window.referralTestState;
-        state.encounterReferralSelectedService = { id: 'service-one', code: 'T67002', name: 'Консультація Ендокринолога' };
-        state.encounterReferralForm.service_id = 'service-one';
-        state.set('encounterReferralForm.quantity', 2);
+        state.selectedService = { id: 'service-one', code: 'T67002', name: 'Консультація Ендокринолога' };
+        state.form.serviceId = 'service-one';
+        state.set('form.quantity', 2);
     });
     await page.locator('#encounterReferralQuantityUnit').selectOption('SESSION');
-    await page.evaluate(() => { window.referralTestState.encounterReferralForm.quantity_unit = 'RAW_UNIT_VALUE'; });
     const payload = await page.locator('#encounterReferralQuantityUnit').evaluate(unit => Alpine.$data(unit).prototypePayload());
-    assert.equal(payload.form.quantity_unit, 'RAW_UNIT_VALUE');
+    assert.equal(payload.form.quantityCode, 'SESSION');
+    assert.equal('informWith' in payload.form, false);
+    assert.equal('patientUuid' in payload.form, false);
     assert.equal(payload.quantityUnitLabel, 'сеанс');
     await form.getByRole('button', { name: 'Створити направлення', exact: true }).click();
     await review.waitFor({ state: 'visible' });
@@ -522,16 +522,16 @@ test('the client prototype previews and edits without sending a clinical request
     await review.getByRole('button', { name: 'Редагувати', exact: true }).click();
     await form.waitFor({ state: 'visible' });
     assert.equal(await page.locator('#encounterReferralQuantityUnit').inputValue(), 'SESSION');
-    assert.equal(await page.evaluate(() => window.referralTestState.encounterReferralForm.quantity_unit), 'RAW_UNIT_VALUE');
+    assert.equal(await page.evaluate(() => window.referralTestState.form.quantityCode), 'SESSION');
     await form.getByRole('button', { name: 'Створити направлення', exact: true }).click();
     await review.waitFor({ state: 'visible' });
     await review.getByRole('button', { name: 'Додати направлення', exact: true }).click();
     await form.waitFor({ state: 'visible' });
     await page.evaluate(() => {
         const state = window.referralTestState;
-        state.encounterReferralSelectedService = { id: 'service-two', code: 'T67003', name: 'Консультація Психіатра' };
-        state.encounterReferralForm.service_id = 'service-two';
-        state.set('encounterReferralForm.quantity', 3);
+        state.selectedService = { id: 'service-two', code: 'T67003', name: 'Консультація Психіатра' };
+        state.form.serviceId = 'service-two';
+        state.set('form.quantity', 3);
     });
     await form.getByRole('button', { name: 'Створити направлення', exact: true }).click();
     await review.waitFor({ state: 'visible' });
@@ -546,7 +546,7 @@ test('the client prototype previews and edits without sending a clinical request
     await review.getByRole('button', { name: 'Редагувати', exact: true }).click();
     await form.waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('#encounterReferralQuantity').value === '3');
-    await page.evaluate(() => window.referralTestState.set('encounterReferralForm.quantity', 4));
+    await page.evaluate(() => window.referralTestState.set('form.quantity', 4));
     await form.getByRole('button', { name: 'Створити направлення', exact: true }).click();
     await review.waitFor({ state: 'visible' });
     assert.equal(await review.locator('[data-preview-referral]').count(), 2);
@@ -564,9 +564,9 @@ test('the prototype error modal returns to creation and preserves entered values
     const form = page.locator('[data-referral-prototype-form]');
     await page.evaluate(() => {
         const state = window.referralTestState;
-        state.encounterReferralSelectedService = { id: 'service-one', code: 'T67002', name: 'Консультація Ендокринолога' };
-        state.encounterReferralForm.service_id = 'service-one';
-        state.set('encounterReferralForm.quantity', 0);
+        state.selectedService = { id: 'service-one', code: 'T67002', name: 'Консультація Ендокринолога' };
+        state.form.serviceId = 'service-one';
+        state.set('form.quantity', 0);
     });
     await form.getByRole('button', { name: 'Створити направлення', exact: true }).click();
     const modal = page.locator('#referralPreviewError');
@@ -618,8 +618,8 @@ test('an empty local form opens the mockup review with two marked example referr
     for (const [dark, width] of [[false, 1440], [true, 1440], [true, 390]]) {
         const { page, errors } = await mount(t, dark, width, 'prototype');
         await page.evaluate(() => {
-            window.referralTestState.encounterReferralForm.service_id = '';
-            window.referralTestState.encounterReferralSelectedService = null;
+            window.referralTestState.form.serviceId = '';
+            window.referralTestState.selectedService = null;
         });
         await page.getByRole('button', { name: 'Створити направлення', exact: true }).click();
         const review = page.locator('[data-referral-prototype-review]');
@@ -695,7 +695,7 @@ test('a selected program can be cleared from the menu', async t => {
     const { page, errors } = await mount(t);
     await chooseProgram(page, fixture.programs[0].id);
     await chooseProgram(page, '');
-    assert.equal(await page.evaluate(() => window.referralTestState.encounterReferralForm.program_id), '');
+    assert.equal(await page.evaluate(() => window.referralTestState.form.programId), '');
     assert.equal(await page.locator('#encounterReferralProgramInfo').isVisible(), false);
     assert.deepEqual(errors, []);
 });

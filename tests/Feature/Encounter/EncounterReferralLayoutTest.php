@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Encounter;
 
-use App\Livewire\EncounterPackage\EncounterReferralCreate;
+use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestCreate;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
@@ -18,6 +18,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Livewire\Attributes\Computed;
 use Livewire\Livewire;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
@@ -81,7 +82,7 @@ class EncounterReferralLayoutTest extends TestCase
         $this->assertCount(2, $xpath->query('//textarea'));
         $this->assertCount(0, $xpath->query('//form//details'));
         $component->assertSeeHtml('id="encounterReferralInformWith"');
-        foreach (['encounterReferralStartTime' => 'encounterReferralForm.start_time', 'encounterReferralEndTime' => 'encounterReferralForm.end_time'] as $id => $binding) {
+        foreach (['encounterReferralStartTime' => 'form.startTime', 'encounterReferralEndTime' => 'form.endTime'] as $id => $binding) {
             $this->assertSame('text', $xpath->query('//*[@id="' . $id . '"]')->item(0)->getAttribute('type'));
             $this->assertSame($binding, $xpath->query('//*[@id="' . $id . '"]')->item(0)->getAttribute('wire:model'));
         }
@@ -92,7 +93,7 @@ class EncounterReferralLayoutTest extends TestCase
         $this->assertCount(1, $xpath->query('//*[@id="encounterReferralQuantityUnit"]'));
         $this->assertCount(1, $xpath->query('//form/fieldset[3]//button[contains(@class, "item-add")]'));
         $this->assertCount(1, $xpath->query('//form/fieldset[4]//button[contains(@class, "item-add")]'));
-        foreach (['reason_reference' => ['', 'condition', 'observation'], 'supporting_info' => ['', 'condition', 'episode', 'observation', 'diagnostic_report']] as $scope => $types) {
+        foreach (['reasonReference' => ['', 'condition', 'observation'], 'supportingInfo' => ['', 'condition', 'episode', 'observation', 'diagnostic_report']] as $scope => $types) {
             $options = [];
             foreach ($xpath->query('//*[@data-selection-scope="' . $scope . '"]//select[@data-record-type]/option') as $option) {
                 $options[] = $option->getAttribute('value');
@@ -121,41 +122,39 @@ class EncounterReferralLayoutTest extends TestCase
             $prototype = $this->referralComponent(true)->call('seedRecordPickerForLayoutExport')->call('seedDemoProgramForLayoutExport');
             \Illuminate\Support\Facades\File::ensureDirectoryExists(storage_path('cli-testing'));
             file_put_contents(base_path('storage/cli-testing/referral-layout-fixture.json'), json_encode([
-                'html' => $component->html(), 'form' => $component->get('encounterReferralForm'),
-                'programs' => $component->get('encounterReferralPrograms'),
+                'html' => $component->html(), 'form' => $component->get('form')->all(),
+                'programs' => $component->get('fixturePrograms'),
                 'records' => $component->get('encounterReferralReferenceOptions'), 'catalogHtml' => $catalog->html(),
                 'headerHtml' => Livewire::test(\App\Livewire\Components\Header::class)->html(),
                 'prototype' => [
-                    'html' => $prototype->html(), 'form' => $prototype->get('encounterReferralForm'),
+                    'html' => $prototype->html(), 'form' => $prototype->get('form')->all(),
                     'snapshot' => $prototype->snapshot, 'effects' => $prototype->effects,
-                    'programs' => $prototype->get('encounterReferralPrograms'),
+                    'programs' => $prototype->get('fixturePrograms'),
                 ],
                 'selected' => [
-                    'html' => $selected->html(), 'form' => $selected->get('encounterReferralForm'),
-                    'programs' => $selected->get('encounterReferralPrograms'),
+                    'html' => $selected->html(), 'form' => $selected->get('form')->all(),
+                    'programs' => $selected->get('fixturePrograms'),
                 ],
                 'drawerHeaders' => [Livewire::test(\App\Livewire\Components\Header::class)->html(), Livewire::test(\App\Livewire\Components\Header::class)->html(), Livewire::test(\App\Livewire\Components\Header::class)->html()],
             ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         }
     }
-    public function test_auth_method_options_render_the_canonical_value(): void
+    public function test_auth_method_options_render_the_method_uuids(): void
     {
-        $first = (string) Str::uuid();
-        $second = (string) Str::uuid();
         $methods = [
-            ['uuid' => $first, 'type' => 'OTP', 'phone_number' => '+380000000001', 'label' => 'First method'],
-            ['uuid' => $second, 'raw' => $second . '|OTP|+380000000002', 'label' => 'Second method'],
+            ['uuid' => (string) Str::uuid(), 'label' => 'OTP · +380000000001'],
+            ['uuid' => (string) Str::uuid(), 'label' => 'OFFLINE'],
         ];
-        $component = $this->referralComponent()->set('encounterReferralAuthMethods', $methods);
+        $component = $this->referralComponent()->call('seedAuthMethods', $methods);
         $document = new \DOMDocument();
         @$document->loadHTML('<?xml encoding="UTF-8">' . $component->html());
         $select = (new \DOMXPath($document))->query('//*[@id="encounterReferralInformWith"]')->item(0);
-        $this->assertSame('encounterReferralForm.inform_with', $select->getAttribute('wire:model'));
+        $this->assertSame('form.informWith', $select->getAttribute('wire:model'));
         $options = [];
         foreach ($select->getElementsByTagName('option') as $option) {
             $options[] = $option->getAttribute('value');
         }
-        $this->assertSame(['', \App\Services\MedicalEvents\InformWith::formValue($methods[0]), \App\Services\MedicalEvents\InformWith::formValue($methods[1])], $options);
+        $this->assertSame(['', ...array_column($methods, 'uuid')], $options);
         $this->referralComponent(true)->assertDontSeeHtml('id="encounterReferralInformWith"');
     }
 
@@ -182,7 +181,7 @@ class EncounterReferralLayoutTest extends TestCase
         @$document->loadHTML('<?xml encoding="UTF-8">' . $component->html());
         $xpath = new \DOMXPath($document);
         $this->assertCount(2, $xpath->query('//table[@data-referral-reference-table]'));
-        foreach (['reason_reference:reason' => 1, 'supporting_info:supporting' => 3] as $group => $rows) {
+        foreach (['reasonReference:reason' => 1, 'supportingInfo:supporting' => 3] as $group => $rows) {
             $table = '//*[@data-referral-reference-table="' . $group . '"]';
             $this->assertCount($rows, $xpath->query($table . '/tbody/tr'));
             $headers = [];
@@ -191,7 +190,7 @@ class EncounterReferralLayoutTest extends TestCase
             }
             $this->assertSame([__('forms.date'), __('forms.name'), __('forms.action')], $headers);
         }
-        $this->assertSame('08.05.2026', trim($xpath->query('//*[@data-referral-reference-table="reason_reference:reason"]/tbody/tr/td[1]')->item(0)->textContent));
+        $this->assertSame('08.05.2026', trim($xpath->query('//*[@data-referral-reference-table="reasonReference:reason"]/tbody/tr/td[1]')->item(0)->textContent));
     }
     public function test_frontend_prototype_renders_preview_without_clinical_submit_bindings(): void
     {
@@ -205,7 +204,7 @@ class EncounterReferralLayoutTest extends TestCase
         $this->assertFalse($form->hasAttribute('wire:submit.prevent'));
         $quantityUnit = $xpath->query('//*[@id="encounterReferralQuantityUnit"]')->item(0);
         $this->assertFalse($quantityUnit->hasAttribute('wire:model.live'));
-        $this->assertSame('encounterReferralForm.quantity_code', $quantityUnit->getAttribute('wire:model'));
+        $this->assertSame('form.quantityCode', $quantityUnit->getAttribute('wire:model'));
         $this->assertSame('Помилка', trim($xpath->query('//*[@id="referralPreviewErrorTitle"]')->item(0)->textContent));
         $this->assertCount(2, $xpath->query('//form[@class="space-y-6"]//button[contains(@class, "item-add")]'));
         $this->assertSame(0, ServiceRequestRequest::wherePersonId($this->person->id)->count());
@@ -215,7 +214,7 @@ class EncounterReferralLayoutTest extends TestCase
     {
         $first = ['displayValue' => 'First saved reference'];
         $second = ['displayValue' => 'Second saved reference'];
-        $this->referralComponent()->set('encounterReferralForm.supporting_info', [$first, $second])
+        $this->referralComponent()->set('form.supportingInfo', [$first, $second])
             ->assertSee('First saved reference')->assertSee('Second saved reference');
     }
 
@@ -233,8 +232,9 @@ class EncounterReferralLayoutTest extends TestCase
     }
 }
 
-class ReferralLayoutFixture extends EncounterReferralCreate
+class ReferralLayoutFixture extends EncounterServiceRequestRequestCreate
 {
+    public array $fixturePrograms = [];
     public bool $referralPrototypeUi = false;
     public array $encounterReferralReferenceOptions = [];
     public array $encounterReferralEpisodes = [];
@@ -247,25 +247,36 @@ class ReferralLayoutFixture extends EncounterReferralCreate
         throw new \LogicException('The browser picker fixture must not send a server request.');
     }
 
-    public function mount(LegalEntity $legalEntity, ?Person $person = null, ?Preperson $preperson = null, ?Encounter $encounter = null, ?int $referral = null): void
+    public function mount(LegalEntity $legalEntity, ?Person $person = null, ?Preperson $preperson = null, ?Encounter $encounter = null): void
     {
         $this->uuid = Person::findOrFail($this->personId)->uuid;
         $this->encounterUuid = Encounter::findOrFail($this->encounterId)->uuid;
         $this->patientFullName = 'Тестовий пацієнт';
         $start = now()->addMinutes(30)->startOfMinute();
-        $this->encounterReferralPrograms = [['id' => (string) Str::uuid(), 'name' => 'Програма медичних гарантій', 'medical_program_settings' => ['care_plan_required' => false]]];
-        $this->encounterReferralForm = [
-            'service_id' => (string) Str::uuid(), 'category' => 'diagnostic_procedure', 'priority' => 'routine',
-            'quantity' => 1, 'quantity_code' => 'PIECE', 'quantity_unit' => 'шт.', 'quantity_system' => 'SERVICE_UNIT',
-            'started_at' => $start->format('d.m.Y'), 'ended_at' => $start->copy()->addMonths(3)->format('d.m.Y'),
-            'start_time' => $start->format('H:i'), 'end_time' => $start->format('H:i'),
-            'program_id' => $this->encounterReferralPrograms[0]['id'], 'note' => '', 'patient_instruction' => '', 'inform_with' => '',
-            'reason_reference' => [], 'supporting_info' => [], 'performer' => '', 'location_reference' => '', 'performer_type' => '',
-        ];
+        $this->fixturePrograms = [['id' => (string) Str::uuid(), 'name' => 'Програма медичних гарантій', 'medical_program_settings' => ['care_plan_required' => false]]];
+        $this->form->serviceId = (string) Str::uuid();
+        $this->form->category = 'diagnostic_procedure';
+        $this->form->startedAt = $start->format('d.m.Y');
+        $this->form->startTime = $start->format('H:i');
+        $this->form->endedAt = $start->copy()->addMonths(3)->format('d.m.Y');
+        $this->form->endTime = $start->format('H:i');
+        $this->form->programId = $this->fixturePrograms[0]['id'];
     }
+
+    #[Computed]
+    public function programs(): array
+    {
+        return $this->fixturePrograms;
+    }
+
+    public function seedAuthMethods(array $methods): void
+    {
+        $this->authMethods = $methods;
+    }
+
     public function seedDemoProgramForLayoutExport(): void
     {
-        $this->encounterReferralPrograms[] = [
+        $this->fixturePrograms[] = [
             'id' => 'preview-service-program', 'name' => __('encounters.referral_layout.test_program'),
             'is_demo' => true, 'medical_program_settings' => ['care_plan_required' => true],
         ];
@@ -274,8 +285,8 @@ class ReferralLayoutFixture extends EncounterReferralCreate
     {
         $this->seedRecordPickerForLayoutExport();
         $this->seedDemoProgramForLayoutExport();
-        $this->encounterReferralForm['reason_reference'] = [$this->encounterReferralReferenceOptions['condition:a']];
-        $this->encounterReferralForm['supporting_info'] = [
+        $this->form->reasonReference = [$this->encounterReferralReferenceOptions['condition:a']];
+        $this->form->supportingInfo = [
             $this->encounterReferralReferenceOptions['episode:d'],
             $this->encounterReferralReferenceOptions['diagnostic_report:c'],
             $this->encounterReferralReferenceOptions['observation:b'],

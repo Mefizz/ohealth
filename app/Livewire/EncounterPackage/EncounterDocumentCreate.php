@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Livewire\EncounterPackage;
 
-use App\Core\BaseForm;
 use App\Livewire\Person\Records\BasePatientComponent;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -18,8 +17,6 @@ use Livewire\WithFileUploads;
 abstract class EncounterDocumentCreate extends BasePatientComponent
 {
     use WithFileUploads;
-
-    public BaseForm $form;
 
     #[Locked]
     public int $legalEntityId;

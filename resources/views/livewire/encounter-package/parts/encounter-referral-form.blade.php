@@ -1,4 +1,4 @@
-@use('App\Enums\JobStatus')
+@use('App\Enums\ResourceType')
 
 @php
     $referralPrototypeEnabled = $referralPrototypeEnabled ?? false;
@@ -12,7 +12,7 @@
             // The local preview remains usable while dictionary data is unavailable.
         }
     }
-    $referralPrograms = $encounterReferralPrograms;
+    $referralPrograms = $this->programs;
     if ($referralPrototypeEnabled && !in_array('preview-service-program', array_column($referralPrograms, 'id'), true)) {
         $referralPrograms[] = ['id' => 'preview-service-program', 'name' => __('encounters.referral_layout.test_program'),
             'is_demo' => true, 'medical_program_settings' => ['care_plan_required' => true]];
@@ -25,75 +25,74 @@
         openServicePicker: false,
         previewServiceQuery: '',
         previewServices: @js(array_column($prototypeContext['demoReferrals'] ?? [], 'service')),
-        previewPrograms: @js($referralPrototypeEnabled ? $referralPrograms : []),
-        get programs() { return this.prototypeEnabled ? this.previewPrograms : $wire.encounterReferralPrograms; },
+        programs: @js($referralPrograms),
+        editableFields: @js(['serviceId', 'category', 'priority', 'quantity', 'quantityCode', 'startedAt', 'startTime', 'endedAt', 'endTime', 'programId', 'note', 'patientInstruction', 'reasonReference', 'supportingInfo', 'locationReference', 'performerType']),
         get previewServiceResults() {
             const terms = this.previewServiceQuery.trim().toLocaleLowerCase('uk').split(/\s+/).filter(Boolean);
             return this.previewServices.filter(service => terms.every(term => [service.code, service.name].join(' ').toLocaleLowerCase('uk').includes(term)));
         },
         selectPreviewService(service) {
-            $wire.set('encounterReferralSelectedService', service, false);
-            $wire.set('encounterReferralForm.service_id', service.id, false);
-            $wire.set('encounterReferralForm.category', service.category, false);
+            $wire.set('selectedService', service, false);
+            $wire.set('form.serviceId', service.id, false);
+            $wire.set('form.category', service.category, false);
             this.openServicePicker = false;
             this.previewServiceQuery = '';
         },
         showProgramInfo: false,
         programInfoId: '',
         referencePickerOpen: false,
-        referenceField: 'reason_reference',
+        referenceField: 'reasonReference',
         referencePresetType: '',
         init() {
             if (this.prototypeEnabled) {
-                const form = $wire.encounterReferralForm;
-                if (! ('supporting_info' in form)) $wire.set('encounterReferralForm.supporting_info', [], false);
-                if (! ('quantity_code' in form)) $wire.set('encounterReferralForm.quantity_code', 'PIECE', false);
-                this.$dispatch('referral-prototype-form-ready', { form: JSON.parse(JSON.stringify($wire.encounterReferralForm)) });
+                this.$dispatch('referral-prototype-form-ready', { form: this.formValues() });
             }
         },
+        formValues() {
+            return JSON.parse(JSON.stringify(Object.fromEntries(this.editableFields.map((field) => [field, $wire.form[field]]))));
+        },
         prototypePayload() {
-            const form = JSON.parse(JSON.stringify($wire.encounterReferralForm));
-            delete form.inform_with;
+            const form = this.formValues();
             const unit = this.$el.querySelector('#encounterReferralQuantityUnit');
-            const quantityUnitLabel = unit?.selectedOptions[0]?.textContent.trim() || form.quantity_unit;
+            const quantityUnitLabel = unit?.selectedOptions[0]?.textContent.trim() || form.quantityCode;
             return {
                 form,
                 quantityUnitLabel,
-                service: JSON.parse(JSON.stringify($wire.encounterReferralSelectedService || {})),
+                service: JSON.parse(JSON.stringify($wire.selectedService || {})),
                 categoryLabel: this.$el.querySelector('#encounterReferralCategory')?.selectedOptions[0]?.textContent.trim() || '',
             };
         },
         restorePrototype(item) {
             if (! this.prototypeEnabled) return;
             for (const [key, value] of Object.entries(item.form || {})) {
-                if (key in $wire.encounterReferralForm) $wire.set('encounterReferralForm.' + key, value, false);
+                if (this.editableFields.includes(key)) $wire.set('form.' + key, value, false);
             }
-            $wire.set('encounterReferralSelectedService', item.service?.id ? item.service : null, false);
+            $wire.set('selectedService', item.service?.id ? item.service : null, false);
         },
         previewReferenceKey(record) {
             return (record.type || '') + ':' + (record.uuid || JSON.stringify(record));
         },
         addPreviewReference(field, record) {
-            const references = [...($wire.encounterReferralForm[field] || [])];
+            const references = [...($wire.form[field] || [])];
             const key = this.previewReferenceKey(record);
             if (! references.some(reference => this.previewReferenceKey(reference) === key)) references.push(record);
-            $wire.set('encounterReferralForm.' + field, references, false);
+            $wire.set('form.' + field, references, false);
         },
         removePreviewReference(field, record) {
             const key = this.previewReferenceKey(record);
-            $wire.set('encounterReferralForm.' + field, ($wire.encounterReferralForm[field] || []).filter(reference => this.previewReferenceKey(reference) !== key), false);
+            $wire.set('form.' + field, ($wire.form[field] || []).filter(reference => this.previewReferenceKey(reference) !== key), false);
         },
         referenceName(reference, field) {
             const option = $wire.encounterReferralReferenceOptions?.[(reference.type || '') + ':' + (reference.uuid || '')] || {};
             const name = reference.label || option.label || reference.displayValue || reference.display_value || reference.text || reference.uuid || '—';
             const labels = @js(['episode' => __('episodes.label'), 'condition' => __('conditions.condition_or_diagnosis'), 'observation' => __('observations.label'), 'diagnostic_report' => __('diagnostic-reports.label')]);
-            return [field === 'supporting_info' ? labels[reference.type] : '', name].filter(Boolean).join(' ');
+            return [field === 'supportingInfo' ? labels[reference.type] : '', name].filter(Boolean).join(' ');
         },
         get selectedProgram() {
             return (
                 this.programs.find(
                     (program) =>
-                        program.id === $wire.encounterReferralForm.program_id,
+                        program.id === $wire.form.programId,
                 ) ?? null
             );
         },
@@ -105,7 +104,7 @@
             );
         },
         selectProgram(id) {
-            $wire.set('encounterReferralForm.program_id', id, ! this.prototypeEnabled);
+            $wire.set('form.programId', id, ! this.prototypeEnabled);
             this.showProgramInfo = false;
             this.programInfoId = '';
         },
@@ -115,12 +114,12 @@
             this.programInfoId = id;
         },
         isReasonReferenceAdded(uuid) {
-            return ($wire.encounterReferralForm.reason_reference ?? []).some(
+            return ($wire.form.reasonReference ?? []).some(
                 (record) => record.uuid === uuid,
             );
         },
         isSupportingReferenceAdded(uuid) {
-            return ($wire.encounterReferralForm.supporting_info ?? []).some(
+            return ($wire.form.supportingInfo ?? []).some(
                 (record) => record.uuid === uuid,
             );
         },
@@ -137,23 +136,23 @@
                     ? value.split('-').reverse().join('.')
                     : value;
             $wire.set(
-                'encounterReferralForm.started_at',
+                'form.startedAt',
                 displayDate(from),
                 false,
             );
-            $wire.set('encounterReferralForm.ended_at', displayDate(to), false);
+            $wire.set('form.endedAt', displayDate(to), false);
         },
     }"
     @referral-prototype-restore.window="restorePrototype($event.detail.item)"
     @encounter-referral-reason-record-selected.window="
         prototypeEnabled
-            ? addPreviewReference('reason_reference', $event.detail.record)
-            : $wire.addReferralReference('reason_reference', $event.detail.record.type, $event.detail.record.uuid)
+            ? addPreviewReference('reasonReference', $event.detail.record)
+            : $wire.addReferralReference('reasonReference', $event.detail.record.type, $event.detail.record.uuid)
     "
     @encounter-referral-supporting-record-selected.window="
         prototypeEnabled
-            ? addPreviewReference('supporting_info', $event.detail.record)
-            : $wire.addReferralReference('supporting_info', $event.detail.record.type, $event.detail.record.uuid)
+            ? addPreviewReference('supportingInfo', $event.detail.record)
+            : $wire.addReferralReference('supportingInfo', $event.detail.record.type, $event.detail.record.uuid)
     "
     @encounter-referral-service-catalog-close.window="
         openServiceCatalog = false;
@@ -161,8 +160,8 @@
     "
 >
     @php
-        $submissionPending = ($encounterReferralSubmission['status'] ?? null) === JobStatus::PENDING->value;
-        $preparingSignature = $prepareReferralForSigning ?? false;
+        $submissionPending = $isSubmissionPending ?? false;
+        $preparingSignature = $isSigningRequested ?? false;
         $formDisabled = $submissionPending || $preparingSignature || ($referralReadonly ?? false);
         $referenceLabels = ['condition' => __('encounters.referral_layout.conditions_and_diagnoses'), 'observation' => __('observations.label'), 'diagnostic_report' => __('diagnostic-reports.plural'), 'episode' => __('episodes.plural')];
     @endphp
@@ -172,7 +171,7 @@
             <button
                 type="button"
                 class="button-minor mt-3"
-                wire:click="checkEncounterReferralSubmission(true)"
+                wire:click="checkSubmission"
                 wire:loading.attr="disabled"
             >
                 {{ __('referrals.submission_check') }}
@@ -184,7 +183,7 @@
             novalidate
             @submit.prevent="$dispatch('referral-prototype-submit', prototypePayload())"
         @else
-            wire:submit.prevent="validateEncounterReferral"
+            wire:submit.prevent="prepareSignature"
         @endif
         class="space-y-6"
     >
@@ -208,7 +207,7 @@
                         :aria-expanded="openServicePicker"
                         aria-controls="encounterReferralServiceOptions"
                     >
-                        <span x-text="$wire.encounterReferralSelectedService?.name ? [$wire.encounterReferralSelectedService.code, $wire.encounterReferralSelectedService.name].filter(Boolean).join(' — ') : @js(__('encounters.select_service'))"></span>
+                        <span x-text="$wire.selectedService?.name ? [$wire.selectedService.code, $wire.selectedService.name].filter(Boolean).join(' — ') : @js(__('encounters.select_service'))"></span>
                         <span class="pointer-events-none absolute top-3 right-2 h-4 w-4" aria-hidden="true">
                             @icon('chevron-down', 'h-4 w-4 text-gray-500')
                         </span>
@@ -217,7 +216,7 @@
                         for="encounterReferralSelectedService"
                         class="label required border-0!"
                     >{{ __('encounters.service') }}</label>
-                    <x-input-error for="encounterReferralForm.service_id" />
+                    <x-input-error for="form.serviceId" />
                     <div
                         id="encounterReferralServiceOptions"
                         x-show="openServicePicker"
@@ -238,8 +237,8 @@
                                     x-model="previewServiceQuery"
                                     @keydown.enter.prevent
                                 @else
-                                    wire:model="encounterReferralServiceSearch"
-                                    wire:keydown.enter.prevent="searchEncounterReferralServices"
+                                    wire:model="serviceQuery"
+                                    wire:keydown.enter.prevent="searchServices"
                                 @endif
                                 aria-label="{{ __('encounters.referral_drawer.service_search_placeholder') }}"
                             />
@@ -249,7 +248,7 @@
                                 @if ($referralPrototypeEnabled)
                                     @click="$refs.serviceSearch.focus()"
                                 @else
-                                    wire:click="searchEncounterReferralServices"
+                                    wire:click="searchServices"
                                 @endif
                                 aria-label="{{ __('forms.search') }}"
                             >
@@ -279,13 +278,13 @@
                                     </p>
                                 </div>
                             @else
-                                @if ($encounterReferralServiceResults !== [])
+                                @if ($foundServices !== [])
                                     <div class="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-gray-200 p-3 md:col-span-2 dark:border-gray-600 dark:bg-gray-900/40">
-                                        @foreach ($encounterReferralServiceResults as $service)
+                                        @foreach ($foundServices as $service)
                                             <button
                                                 type="button"
                                                 @click="openServicePicker = false"
-                                                wire:click="selectEncounterReferralService('{{ $service['id'] }}')"
+                                                wire:click="selectService('{{ $service['id'] }}')"
                                                 class="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-left text-sm transition-colors hover:border-blue-300 hover:bg-blue-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:hover:border-blue-400 dark:hover:bg-gray-700"
                                             >
                                                 <div class="font-medium text-gray-900 dark:text-gray-100">
@@ -306,7 +305,7 @@
                                         @endforeach
                                     </div>
 
-                                @elseif ($encounterReferralHasSearched)
+                                @elseif ($isServiceSearched)
                                     <div class="rounded-lg border border-gray-200 bg-gray-50 p-4 text-center text-sm text-gray-500 md:col-span-2 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400">
                                         {{ __('encounters.referral_drawer.services_not_found') }}
                                     </div>
@@ -340,7 +339,7 @@
                                 min="0.01"
                                 step="any"
                                 class="peer input w-full"
-                                wire:model="encounterReferralForm.quantity"
+                                wire:model="form.quantity"
                             />
                             <label
                                 for="encounterReferralQuantity"
@@ -350,9 +349,9 @@
                         <select
                             id="encounterReferralQuantityUnit"
                             @if ($referralPrototypeEnabled)
-                                wire:model="encounterReferralForm.quantity_code"
+                                wire:model="form.quantityCode"
                             @elseif ($hasQuantityUnits)
-                                wire:model.live="encounterReferralForm.quantity_code"
+                                wire:model.live="form.quantityCode"
                             @else
                                 disabled
                             @endif
@@ -364,8 +363,8 @@
                             @endforeach
                         </select>
                     </div>
-                    <x-input-error for="encounterReferralForm.quantity" /><x-input-error
-                        for="encounterReferralForm.quantity_code"
+                    <x-input-error for="form.quantity" /><x-input-error
+                        for="form.quantityCode"
                     />
                 </div>
                 <div class="hidden md:block" aria-hidden="true"></div>
@@ -373,10 +372,10 @@
                     <select
                         id="encounterReferralCategory"
                         class="input-select peer w-full"
-                        wire:model="encounterReferralForm.category"
-                        @disabled($encounterReferralIsTransfer)
+                        wire:model="form.category"
+                        @disabled($form->performer !== '')
                     >
-                        @if ($encounterReferralServiceType === 'service_group')
+                        @if ($form->serviceType === ResourceType::SERVICE_GROUP->value)
                             <option value="">{{ __('forms.select') }}</option>
                         @endif
                         @foreach (__('encounters.referral_category') as $code => $label)
@@ -389,14 +388,15 @@
                         for="encounterReferralCategory"
                         class="label required border-0!"
                     >{{ __('forms.category') }}</label>
+                    <x-input-error for="form.category" />
                 </div>
                 <div class="form-group group">
                     <select
                         id="encounterReferralPriority"
                         class="input-select peer w-full"
-                        wire:model="encounterReferralForm.priority"
+                        wire:model="form.priority"
                     >
-                        @foreach ($this->encounterReferralPriorityOptions as $code => $description)
+                        @foreach ($form->priorityOptions() as $code => $description)
                             <option value="{{ $code }}">{{ $description }}</option>
                         @endforeach
                     </select>
@@ -404,7 +404,7 @@
                         for="encounterReferralPriority"
                         class="label required border-0!"
                     >{{ __('encounters.priority') }}</label>
-                    <x-input-error for="encounterReferralForm.priority" />
+                    <x-input-error for="form.priority" />
                 </div>
             </div>
         </fieldset>
@@ -428,7 +428,7 @@
                             id="encounterReferralPeriod"
                             data-referral-date-range
                             class="daterangepicker-uk with-leading-icon peer input w-full"
-                            :value="[$wire.encounterReferralForm.started_at, $wire.encounterReferralForm.ended_at]
+                            :value="[$wire.form.startedAt, $wire.form.endedAt]
                                 .filter(Boolean)
                                 .join(' — ')"
                             @date-range-change="setPeriod($event.detail.from, $event.detail.to)"
@@ -440,26 +440,26 @@
                             class="wrapped-label required border-0!"
                         >{{ __('referrals.period') }}</label>
                     </div>
-                    <x-input-error for="encounterReferralForm.started_at" /><x-input-error
-                        for="encounterReferralForm.ended_at"
+                    <x-input-error for="form.startedAt" /><x-input-error
+                        for="form.endedAt"
                     />
                 </div>
                 <div class="form-group group">
                     <x-forms.time
                         id="encounterReferralStartTime"
-                        wire:model="encounterReferralForm.start_time"
+                        wire:model="form.startTime"
                         placeholder=" "
                         :label="__('referrals.period_fields.start_time')"
-                        :error="'encounterReferralForm.start_time'"
+                        :error="'form.startTime'"
                     />
                 </div>
                 <div class="form-group group">
                     <x-forms.time
                         id="encounterReferralEndTime"
-                        wire:model="encounterReferralForm.end_time"
+                        wire:model="form.endTime"
                         placeholder=" "
                         :label="__('referrals.period_fields.end_time')"
-                        :error="'encounterReferralForm.end_time'"
+                        :error="'form.endTime'"
                     />
                 </div>
                 <div class="form-group group">
@@ -512,7 +512,7 @@
                                             type="button"
                                             role="menuitemradio"
                                             data-program-option=""
-                                            :aria-checked="! $wire.encounterReferralForm.program_id"
+                                            :aria-checked="! $wire.form.programId"
                                             @click="selectProgram('')"
                                             class="w-full cursor-pointer px-2 py-1 text-left text-sm text-gray-500 dark:text-gray-300"
                                         >
@@ -540,7 +540,7 @@
                                                 type="button"
                                                 role="menuitemradio"
                                                 data-program-option="{{ $program['id'] }}"
-                                                :aria-checked="$wire.encounterReferralForm.program_id === @js($program['id'])"
+                                                :aria-checked="$wire.form.programId === @js($program['id'])"
                                                 @click="selectProgram(@js($program['id']))"
                                                 class="min-w-0 flex-1 cursor-pointer py-1 pr-2 text-left text-sm text-gray-500 dark:text-gray-300"
                                             >
@@ -552,7 +552,7 @@
                             </div>
                         </div>
                     </div>
-                    <x-input-error for="encounterReferralForm.program_id" />
+                    <x-input-error for="form.programId" />
                 </div>
                 <div class="hidden md:block" aria-hidden="true"></div>
                 <fieldset
@@ -596,13 +596,13 @@
                         class="label border-0!"
                     >{{ __('encounters.referral_layout.provider') }}</label>
                 </div>
-                @if ($encounterReferralIsTransfer)
+                @if ($form->performer !== '')
                     <div class="form-group group md:col-span-2">
                         <input
                             type="text"
                             id="encounterReferralPerformer"
                             class="peer input w-full"
-                            value="{{ $encounterReferralPerformerName }}"
+                            value="{{ $performerName }}"
                             readonly
                         />
                         <label
@@ -617,12 +617,12 @@
                         <select
                             id="encounterReferralLocation"
                             class="input-select peer w-full"
-                            wire:model="encounterReferralForm.location_reference"
+                            wire:model="form.locationReference"
                         >
                             <option value="">{{ __('encounters.referral_select_division') }}</option>
 
-                            @foreach ($encounterReferralDivisions as $division)
-                                <option value="{{ $division['id'] }}">{{ $division['name'] }}</option>
+                            @foreach ($divisions as $division)
+                                <option value="{{ $division['uuid'] }}">{{ $division['name'] }}</option>
 
                             @endforeach
                         </select>
@@ -630,17 +630,18 @@
                             for="encounterReferralLocation"
                             class="label required border-0!"
                         >{{ __('encounters.referral_performer_division') }}</label>
+                        <x-input-error for="form.locationReference" />
                     </div>
                     <div class="form-group group">
                         <select
                             id="encounterReferralPerformerType"
                             class="input-select peer w-full"
-                            wire:model="encounterReferralForm.performer_type"
+                            wire:model="form.performerType"
                         >
                             <option value="">{{ __('encounters.referral_not_selected') }}</option>
 
-                            @foreach ($encounterReferralSpecialities as $code => $label)
-                                <option value="{{ match ($code) { 'transfer' => 'transfer_of_care', 'counseling' => 'counselling', default => $code } }}">
+                            @foreach ($this->specialities as $code => $label)
+                                <option value="{{ $code }}">
                                     {{ $label }}
                                 </option>
 
@@ -650,6 +651,7 @@
                             for="encounterReferralPerformerType"
                             class="label border-0!"
                         >{{ __('encounters.referral_performer_speciality') }}</label>
+                        <x-input-error for="form.performerType" />
                         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                             {{ __('encounters.referral_recipient_speciality_help') }}
                         </p>
@@ -662,19 +664,17 @@
                         <select
                             id="encounterReferralInformWith"
                             class="input-select peer w-full"
-                            wire:model="encounterReferralForm.inform_with"
+                            wire:model="form.informWith"
                         >
                             <option value="">{{ __('encounters.referral_layout.without_notification') }}</option>
-                            @foreach ($encounterReferralAuthMethods as $method)
-                                <option value="{{ \App\Services\MedicalEvents\InformWith::formValue($method) }}">
-                                    {{ $method['label'] ?? $method['type'] ?? $method['uuid'] ?? '' }}
-                                </option>
+                            @foreach ($authMethods as $method)
+                                <option value="{{ $method['uuid'] }}">{{ $method['label'] }}</option>
                             @endforeach
                         </select>
                         <label for="encounterReferralInformWith" class="label border-0!">
                             {{ __('referrals.inform_patient') }}
                         </label>
-                        <x-input-error for="encounterReferralForm.inform_with" />
+                        <x-input-error for="form.informWith" />
                     </div>
                 @endunless
 
@@ -686,7 +686,7 @@
                     <textarea
                         id="encounterReferralNote"
                         class="textarea min-h-32 bg-gray-50! dark:bg-gray-900/40!"
-                        wire:model="encounterReferralForm.note"
+                        wire:model="form.note"
                         placeholder="{{ __('encounters.referral_layout.comment_placeholder') }}"
                     ></textarea>
                 </div>
@@ -698,23 +698,23 @@
                     <textarea
                         id="encounterReferralPatientInstruction"
                         class="textarea min-h-32 bg-gray-50! dark:bg-gray-900/40!"
-                        wire:model="encounterReferralForm.patient_instruction"
+                        wire:model="form.patientInstruction"
                         placeholder="{{ __('encounters.referral_layout.comment_placeholder') }}"
                     ></textarea>
                 </div>
             </div>
         </fieldset>
 
-        @foreach (['reason_reference' => 'reason_records', 'supporting_info' => 'supporting_records'] as $field => $title)
+        @foreach (['reasonReference' => 'reason_records', 'supportingInfo' => 'supporting_records'] as $field => $title)
             @php
-                $selectedReferences = collect($encounterReferralForm[$field] ?? []);
+                $selectedReferences = collect($form->{$field});
                 if (!$referralPrototypeEnabled && !$hasReferenceSearch && $selectedReferences->isEmpty()) {
                     continue;
                 }
                 $referenceGroups = [
-                    ($field === 'reason_reference' ? 'reason' : 'supporting') => [
+                    ($field === 'reasonReference' ? 'reason' : 'supporting') => [
                         'records' => $selectedReferences,
-                        'label' => $field === 'reason_reference' ? 'add_reason_records' : 'add_supporting_records',
+                        'label' => $field === 'reasonReference' ? 'add_reason_records' : 'add_supporting_records',
                         'preset' => '',
                     ],
                 ];
@@ -738,15 +738,10 @@
                             @endif
                         </div>
                     @endforeach
-                    <x-input-error for="encounterReferralForm.{{ $field }}" />
+                    <x-input-error for="form.{{ $field }}" />
                 </div>
             </fieldset>
         @endforeach
-        @if ($encounterReferralWarningMessage !== '')
-            <div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert">
-                {{ $encounterReferralWarningMessage }}
-            </div>
-        @endif
         <div class="flex flex-wrap items-center justify-start gap-3">
             @if ($referralPrototypeEnabled)
                 <button
@@ -768,13 +763,13 @@
                     @if ($referralPrototypeEnabled)
                         @click="$dispatch('referral-prototype-save', prototypePayload())"
                     @else
-                        wire:click="saveEncounterReferralDraft"
+                        wire:click="save"
                     @endif
                     wire:loading.attr="disabled"
                     @unless ($referralPrototypeEnabled)
                         :disabled="selectedProgram?.is_demo === true"
                     @endunless
-                    wire:target="saveEncounterReferralDraft,validateEncounterReferral,signEncounterReferral,sign"
+                    wire:target="save,prepareSignature,sign"
                 >
                     <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z" />
@@ -789,7 +784,7 @@
                     @unless ($referralPrototypeEnabled)
                         :disabled="selectedProgram?.is_demo === true"
                     @endunless
-                    wire:target="saveEncounterReferralDraft,validateEncounterReferral,signEncounterReferral,sign"
+                    wire:target="save,prepareSignature,sign"
                 >
                     {{ __('encounters.referral_layout.create') }}
                 </button>
@@ -822,7 +817,7 @@
                 wire:loading.class="opacity-50"
                 wire:target="loadReferralReferenceOptions,searchReferralReferenceOptions,loadMoreReferralReferenceOptions,loadMoreReferralEpisodeOptions,addReferralReference"
             >
-                <div x-show="referenceField === 'reason_reference'">
+                <div x-show="referenceField === 'reasonReference'">
                     <x-encounter.medical-record-picker
                         :records="array_filter($encounterReferralReferenceOptions ?? [], static fn(array $record): bool => in_array($record['type'], ['condition', 'observation'], true))"
                         :recordTypes="array_intersect_key($referenceLabels, array_flip(['condition', 'observation']))"
@@ -839,7 +834,7 @@
                         selectionIcon="plus-circle"
                         selection-event="encounter-referral-reason-record-selected"
                         is-added-check="isReasonReferenceAdded"
-                        data-selection-scope="reason_reference"
+                        data-selection-scope="reasonReference"
                         x-effect="
                             if (referencePickerOpen && prototypeEnabled) {
                                 recordType = referencePresetType;
@@ -848,7 +843,7 @@
                         "
                     />
                 </div>
-                <div x-show="referenceField === 'supporting_info'">
+                <div x-show="referenceField === 'supportingInfo'">
                     <x-encounter.medical-record-picker
                         :records="array_values($encounterReferralReferenceOptions ?? [])"
                         :recordTypes="['condition' => $referenceLabels['condition'], 'episode' => $referenceLabels['episode'], 'observation' => $referenceLabels['observation'], 'diagnostic_report' => $referenceLabels['diagnostic_report']]"
@@ -865,7 +860,7 @@
                         selectionIcon="plus-circle"
                         selection-event="encounter-referral-supporting-record-selected"
                         is-added-check="isSupportingReferenceAdded"
-                        data-selection-scope="supporting_info"
+                        data-selection-scope="supportingInfo"
                         x-effect="
                             if (referencePickerOpen && prototypeEnabled) {
                                 recordType = referencePresetType;

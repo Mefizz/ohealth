@@ -6,6 +6,7 @@ namespace App\Models\MedicalEvents\Sql;
 
 use App\Casts\EHealthTimestampCast;
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanTermsOfService;
 use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Models\EhealthLink;
@@ -25,6 +26,11 @@ use Illuminate\Database\Eloquent\Relations\MorphOne;
 
 class Encounter extends Model implements SubmittedToEHealth
 {
+    /**
+     * Discharge disposition of a patient transferred to another legal entity.
+     */
+    protected const string TRANSFER_DISPOSITION = 'transfer_general';
+
     protected $fillable = [
         'uuid',
         'person_id',
@@ -170,6 +176,20 @@ class Encounter extends Model implements SubmittedToEHealth
     public function hospitalization(): HasOne
     {
         return $this->hasOne(EncounterHospitalization::class);
+    }
+
+    /**
+     * UUID of the legal entity the patient is transferred to by the inpatient discharge,
+     * null when the encounter is not such a discharge.
+     *
+     * @return string|null
+     */
+    public function transferDestinationUuid(): ?string
+    {
+        $isTransfer = $this->class?->code === CarePlanTermsOfService::INPATIENT->value
+            && $this->hospitalization?->dischargeDisposition?->code === self::TRANSFER_DISPOSITION;
+
+        return $isTransfer ? $this->hospitalization->destination?->value : null;
     }
 
     public function person(): BelongsTo

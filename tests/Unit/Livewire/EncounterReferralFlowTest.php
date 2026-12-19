@@ -6,7 +6,7 @@ namespace Tests\Unit\Livewire;
 
 use App\Enums\Person\EncounterStatus;
 use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use App\Livewire\Referral\ReferralIndex;
+use App\Livewire\ServiceRequest\ServiceRequestIndex;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Support\Facades\Auth;
@@ -209,7 +209,7 @@ class EncounterReferralFlowTest extends TestCase
 
     public function testReferralRegistryStartsEmptyUntilSearch(): void
     {
-        $component = new ReferralIndex();
+        $component = new ServiceRequestIndex();
 
         $this->assertFalse($component->hasSearched);
         $this->assertSame([], $component->searchResults);

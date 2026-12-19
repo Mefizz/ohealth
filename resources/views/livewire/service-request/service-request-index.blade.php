@@ -141,7 +141,7 @@
     <div class="shift-content mt-8 min-w-0 px-3.5">
         <div class="max-w-screen-xl">
             @if (!empty($searchResults))
-                @include('livewire.referral.parts.referrals-table', ['referrals' => $searchResults])
+                @include('livewire.service-request.parts.referrals-table', ['referrals' => $searchResults])
                 <div x-show="visibleCount === 0">
                     <x-nothing-found :description="__('referrals.no_filtered_results')" />
                 </div>
@@ -156,7 +156,7 @@
         </div>
     </div>
 
-    @include('livewire.referral.parts.referral-status-modals')
+    @include('livewire.service-request.parts.referral-status-modals')
 
     <!-- Cancel Usage Modal -->
     @if ($showCancelModal)
@@ -185,12 +185,12 @@
                         </label>
                         <textarea
                             id="cancelLetter"
-                            wire:model.live.debounce.300ms="cancelExplanatoryLetter"
+                            wire:model.live.debounce.300ms="releaseForm.explanatoryLetter"
                             rows="4"
                             class="block w-full rounded-lg border border-gray-300 bg-gray-50 p-2.5 text-sm text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
                             placeholder="{{ __('referrals.modals.cancel_usage.letter_placeholder') }}"
                         ></textarea>
-                        @error('cancelExplanatoryLetter')
+                        @error('releaseForm.explanatoryLetter')
                             <p class="text-error">{{ $message }}</p>
                         @enderror
                     </div>
@@ -199,7 +199,7 @@
                             wire:click="confirmCancelUsage"
                             type="button"
                             class="rounded-lg bg-red-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-red-700 focus:ring-4 focus:ring-red-300 focus:outline-none"
-                            {{ empty(trim($cancelExplanatoryLetter ?? '')) ? 'disabled' : '' }}
+                            @disabled(trim($releaseForm->explanatoryLetter) === '')
                         >
                             {{ __('referrals.modals.cancel_usage.confirm') }}
                         </button>
@@ -240,41 +240,47 @@
                         </label>
                         <select
                             id="emzType"
-                            wire:model.live="selectedEmzType"
+                            wire:model.live="completionForm.resourceType"
                             class="block w-full rounded-lg border border-gray-300 bg-gray-50 p-2.5 text-sm text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
                         >
-                            <option value="encounter">{{ __('care-plan.emz_type.encounter') }}</option>
-                            <option value="procedure">{{ __('care-plan.emz_type.procedure') }}</option>
-                            <option value="diagnostic_report">{{ __('care-plan.emz_type.diagnostic_report') }}</option>
+                            @foreach ($this->completionTypes as $type)
+                                <option value="{{ $type }}">{{ __('care-plan.emz_type.' . $type) }}</option>
+                            @endforeach
                         </select>
+                        @error('completionForm.resourceType')
+                            <p class="text-error">{{ $message }}</p>
+                        @enderror
                     </div>
                     <div class="mb-5 text-left">
                         <label for="emzUuid" class="mb-2 block text-sm font-medium text-gray-900 dark:text-white">
                             {{ __('care-plan.referral_complete_emz_select') }} *
                         </label>
-                        @if (empty($availableEmzResources))
+                        @if ($this->completionResources === [])
                             <p class="text-sm text-amber-700 dark:text-amber-300">
                                 {{ __('care-plan.referral_complete_emz_empty') }}
                             </p>
                         @else
                             <select
                                 id="emzUuid"
-                                wire:model.live.change="selectedEmzUuid"
+                                wire:model.live.change="completionForm.resourceUuid"
                                 class="block w-full rounded-lg border border-gray-300 bg-gray-50 p-2.5 text-sm text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
                             >
                                 <option value="">Оберіть запис…</option>
-                                @foreach ($availableEmzResources as $resource)
+                                @foreach ($this->completionResources as $resource)
                                     <option value="{{ $resource['uuid'] }}">{{ $resource['label'] }}</option>
                                 @endforeach
                             </select>
                         @endif
+                        @error('completionForm.resourceUuid')
+                            <p class="text-error">{{ $message }}</p>
+                        @enderror
                     </div>
                     <div class="flex justify-center gap-3">
                         <button
                             wire:click="confirmComplete"
                             type="button"
                             class="inline-flex items-center rounded-lg bg-blue-600 px-5 py-2.5 text-center text-sm font-medium text-white hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 focus:outline-none disabled:opacity-50 dark:focus:ring-blue-800"
-                            @disabled(empty($selectedEmzUuid))
+                            @disabled($completionForm->resourceUuid === '')
                         >
                             Підтвердити погашення
                         </button>

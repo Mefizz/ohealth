@@ -6,7 +6,7 @@ namespace Tests\Feature;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
-use App\Livewire\Referral\ReferralIndex;
+use App\Livewire\ServiceRequest\ServiceRequestIndex;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\User;
@@ -28,7 +28,7 @@ use RuntimeException;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\GrantsMedicalEventAbilities;
 use Tests\TestCase;
-use Tests\Support\ReferralIndexFixture;
+use Tests\Support\ServiceRequestIndexFixture;
 use App\Policies\EncounterPolicy;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use Illuminate\Support\Facades\Cache;
@@ -155,7 +155,7 @@ class ReferralTest extends TestCase
     {
         $this->actingAs($this->user);
 
-        Livewire::test(\App\Livewire\Referral\ReferralIndex::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndex::class)
             ->assertStatus(200)
             ->assertSee(__('referrals.title'))
             ->assertSee(__('referrals.search'));
@@ -173,7 +173,7 @@ class ReferralTest extends TestCase
             ->with(Mockery::on(static fn (array $query): bool => $query['requisition'] === 'ABCD-1234-EFGH-5678' && $query['page'] === 1 && in_array($query['status'], ['active', 'completed', 'entered_in_error', 'recalled'], true)))->andReturn($response);
         $this->instance(ServiceRequestApi::class, $api);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->assertSet('hasSearched', false)
             ->assertSet('searchResults', [])
             ->call('search')
@@ -193,7 +193,7 @@ class ReferralTest extends TestCase
         $api->shouldReceive('searchForServiceRequestsByParams')->once()->andThrow(new RuntimeException('Search failed'));
         $this->instance(ServiceRequestApi::class, $api);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [['id' => (string) Str::uuid(), 'status' => 'active']])
             ->set('requisition', 'ABCD-1234-EFGH-5678')
             ->call('search')
@@ -205,16 +205,14 @@ class ReferralTest extends TestCase
     {
         $this->actingAs($this->user);
         [$referral, $person] = $this->createInProgressReferral();
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('cancelUsage');
-        $this->instance(ReferralRequestLifecycleService::class, $lifecycle);
+        $this->mock(ServiceRequestApi::class)->shouldNotReceive('cancelUsage');
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [$this->searchRow($referral, $person)])
             ->call('openCancelModal', $referral->uuid)
-            ->set('cancelExplanatoryLetter', '   ')
+            ->set('releaseForm.explanatoryLetter', '   ')
             ->call('confirmCancelUsage')
-            ->assertHasErrors(['cancelExplanatoryLetter' => 'required'])
+            ->assertHasErrors(['releaseForm.explanatoryLetter' => 'required'])
             ->assertSet('showCancelModal', true)
             ->assertSet('searchResults.0.status', 'in_progress')
             ->assertNotDispatched('notify');
@@ -231,11 +229,11 @@ class ReferralTest extends TestCase
         $api->shouldReceive('cancelUsage')->once()->with($referral->uuid)
             ->andReturn($this->submittedJobResponse('release-job'));
         $this->instance(ServiceRequestApi::class, $api);
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->set('hasSearched', true)
             ->call('seedResults', [$this->searchRow($referral, $person)])
             ->call('openCancelModal', $referral->uuid)
-            ->set('cancelExplanatoryLetter', 'Synthetic release explanation')
+            ->set('releaseForm.explanatoryLetter', 'Synthetic release explanation')
             ->call('confirmCancelUsage')
             ->assertSet('showCancelModal', false)
             ->assertSet('searchResults.0.status', 'in_progress')
@@ -254,10 +252,10 @@ class ReferralTest extends TestCase
         $api->shouldReceive('cancelUsage')->once()->andThrow(new RuntimeException('API rejected cancellation'));
         $this->instance(ServiceRequestApi::class, $api);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [$this->searchRow($referral, $person)])
             ->call('openCancelModal', $referral->uuid)
-            ->set('cancelExplanatoryLetter', 'Причина відміни використання')
+            ->set('releaseForm.explanatoryLetter', 'Причина відміни використання')
             ->call('confirmCancelUsage')
             ->assertSet('showCancelModal', true)
             ->assertSet('searchResults.0.status', 'in_progress')
@@ -277,7 +275,7 @@ class ReferralTest extends TestCase
         }
         $this->actingAs($this->user);
 
-        $component = Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        $component = Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [[
                 'id' => (string) Str::uuid(),
                 'status' => $status,
@@ -323,15 +321,11 @@ class ReferralTest extends TestCase
     public function testDraftAndTerminalReferralsCannotRunUsageActions(): void
     {
         $this->actingAs($this->user);
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('takeIntoWork');
-        $lifecycle->shouldNotReceive('cancelUsage');
-        $lifecycle->shouldNotReceive('completeReferral');
-        $this->instance(ReferralRequestLifecycleService::class, $lifecycle);
+        $this->mock(ServiceRequestApi::class)->shouldNotReceive('process', 'cancelUsage', 'complete');
 
         foreach (['draft', 'completed', 'entered-in-error', 'revoked'] as $status) {
             $referralUuid = (string) Str::uuid();
-            $component = Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+            $component = Livewire::test(ServiceRequestIndexFixture::class)
                 ->set('hasSearched', true)
                 ->call('seedResults', [[
                     'id' => $referralUuid,
@@ -356,7 +350,7 @@ class ReferralTest extends TestCase
             }
 
             $component
-                ->call('process', $referralUuid, (string) Str::uuid())
+                ->call('process', $referralUuid)
                 ->call('openCancelModal', $referralUuid)
                 ->assertSet('showCancelModal', false)
                 ->call('openCompleteModal', $referralUuid)
@@ -388,16 +382,16 @@ class ReferralTest extends TestCase
         $api->shouldReceive('complete')->once()->andThrow(new RuntimeException('API rejected completion'));
         $this->instance(ServiceRequestApi::class, $api);
 
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [$this->searchRow($referral, $person)])
             ->call('openCompleteModal', $referral->uuid)
-            ->assertSet('availableEmzResources.0.uuid', $encounter->uuid)
+            ->assertSet('completionResources.0.uuid', $encounter->uuid)
             ->call('confirmComplete')
             ->assertSee(__('care-plan.referral_complete_emz_required'))
-            ->set('selectedEmzUuid', (string) Str::uuid())
+            ->set('completionForm.resourceUuid', (string) Str::uuid())
             ->call('confirmComplete')
             ->assertSee(__('care-plan.referral_complete_emz_not_linked'))
-            ->set('selectedEmzUuid', $encounter->uuid)
+            ->set('completionForm.resourceUuid', $encounter->uuid)
             ->call('confirmComplete')
             ->assertSet('showCompleteModal', true)
             ->assertSet('searchResults.0.status', 'in_progress')
@@ -415,9 +409,9 @@ class ReferralTest extends TestCase
             'password' => 'unused',
         ]);
         $this->actingAs($unauthorizedUser);
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('openCancelModal', (string) Str::uuid())->assertForbidden();
-        Livewire::test(ReferralIndexFixture::class, ['legalEntity' => $this->legalEntity])
+        Livewire::test(ServiceRequestIndexFixture::class)
             ->call('openCompleteModal', (string) Str::uuid())->assertSee(__('referrals.messages.complete_forbidden'));
     }
 

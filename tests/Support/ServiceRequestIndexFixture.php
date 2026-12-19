@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
-use App\Livewire\Referral\ReferralIndex;
+use App\Livewire\ServiceRequest\ServiceRequestIndex;
 
-class ReferralIndexFixture extends ReferralIndex
+class ServiceRequestIndexFixture extends ServiceRequestIndex
 {
     public function seedResults(array $rows): void
     {

@@ -139,7 +139,7 @@
             </td>
             <td class="index-table-td-actions">
                 @if ($hasActions)
-                    @include('livewire.referral.parts.actions-dropdown')
+                    @include('livewire.service-request.parts.actions-dropdown')
                 @else
                     <button
                         type="button"

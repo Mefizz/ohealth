@@ -30,6 +30,12 @@
         :person-id="$carePlan->personId"
         :key="'service-request-request-submission-' . $carePlan->id"
     />
+    @can('manageActivities', $carePlan)
+        <livewire:service-request-request.care-plan-service-request-request
+            :care-plan-id="$carePlan->id"
+            :key="'care-plan-service-request-request-' . $carePlan->id"
+        />
+    @endcan
 
     <x-slot name="headerActions"></x-slot>
 
@@ -47,7 +53,6 @@
             showMedicalDeviceDrawer: @entangle('showMedicalDeviceDrawer'),
             showMedicalDeviceSearchDrawer: @entangle('showMedicalDeviceSearchDrawer'),
             showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer'),
-            showReferralDrawer: @entangle('showReferralDrawer').live,
             showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live
          }"
         @close-drawers.window="
@@ -59,7 +64,6 @@
             showMedicalDeviceDrawer = false;
             showMedicalDeviceSearchDrawer = false;
             showMedicalDeviceFormDrawer = false;
-            showReferralDrawer = false;
             showEPrescriptionDrawer = false;
         "
         wire:key="care-plan-show-container"
@@ -744,7 +748,7 @@
                                                             close();
                                                             activeTab = 'activities';
                                                         "
-                                                        wire:click="initReferralForm({{ $activity->id }})"
+                                                        wire:click="openDeviceRequestForm({{ $activity->id }})"
                                                         class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                     >
                                                         @icon('check', 'w-5 h-5 text-gray-500')
@@ -757,7 +761,7 @@
                                                             close();
                                                             activeTab = 'activities';
                                                         "
-                                                        wire:click="initReferralForm({{ $activity->id }})"
+                                                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
                                                         class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                     >
                                                         @icon('check', 'w-5 h-5 text-gray-500')
@@ -862,7 +866,6 @@
         @include('livewire.care-plan.parts.modals.medical-devices-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-search-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-form-drawer')
-        @include('livewire.care-plan.parts.modals.referral-form-drawer')
         @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
 
         <x-confirmation-modal wire:model.live="confirmingActivityDeletion">

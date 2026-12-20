@@ -19,6 +19,7 @@ use App\Http\Middleware\EnsureSingleSession;
 use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestCreate;
 use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestEdit;
 use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm;
+use App\Livewire\ServiceRequestRequest\ServiceRequestRequestSubmission;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
@@ -142,12 +143,16 @@ class EncounterServiceRequestRequestTest extends TestCase
             ->assertSet('showSignatureModal', false)
             ->assertRedirect($this->editUrl($this->draft()));
 
-        $this->editPage($this->draft())
+        $draft = $this->draft();
+        $this->editPage($draft)
             ->assertSet('isSigningRequested', true)
             ->assertSeeHtml('wire:init="prepareSignature"')
+            ->assertSeeLivewire(ServiceRequestRequestSubmission::class)
             ->call('prepareSignature')
             ->assertSet('isSigningRequested', false)
-            ->assertSet('showSignatureModal', true);
+            ->assertDispatched('sign-service-request-request', uuid: $draft->uuid);
+
+        $this->submission()->call('openSigning', $draft->uuid)->assertSet('showSignatureModal', true);
 
         $this->assertNothingSubmitted();
     }
@@ -167,13 +172,11 @@ class EncounterServiceRequestRequestTest extends TestCase
             }
         );
 
-        $this->editPage($draft)
-            ->call('prepareSignature')
+        $this->submission()->call('openSigning', $draft->uuid)
             ->assertSet('showSignatureModal', false)
-            ->assertSee('Послуга не входить до програми')
-            ->set('form.startTime', '15:45')
-            ->call('prepareSignature')
-            ->assertSet('showSignatureModal', true);
+            ->assertSee('Послуга не входить до програми');
+        $this->editPage($draft)->set('form.startTime', '15:45')->call('save')->assertHasNoErrors();
+        $this->submission()->call('openSigning', $draft->uuid)->assertSet('showSignatureModal', true);
 
         $this->assertSame($draft->programId, data_get($payloads[0], 'programs.0.identifier.value'));
         $this->assertArrayNotHasKey('id', $payloads[0]['service_request']);
@@ -188,8 +191,7 @@ class EncounterServiceRequestRequestTest extends TestCase
         $refusal = new EHealthValidationException(['error' => ['message' => 'Rejected by medical program']]);
         $this->mock(ServiceRequestApi::class)->shouldReceive('prequalify')->once()->andThrow($refusal);
 
-        $this->editPage($draft)
-            ->call('prepareSignature')
+        $this->submission()->call('openSigning', $draft->uuid)
             ->assertSet('showSignatureModal', false)
             ->assertSee($refusal->getFormattedMessage());
     }
@@ -210,11 +212,17 @@ class EncounterServiceRequestRequestTest extends TestCase
             ->set('form.startTime', '10:00')
             ->set('form.endedAt', $date)
             ->set('form.endTime', '11:00')
+            ->call('save')
+            ->assertHasNoErrors();
+        $this->submission()
+            ->call('openSigning', $draft->uuid)
             ->set('form.knedp', 'ca-1')
             ->call('sign', base64_encode('key-container'), 'synthetic-password')
             ->assertHasNoErrors()
             ->assertSet('showSignatureModal', false)
-            ->assertSet('isSubmissionPending', true);
+            ->assertDispatched('service-request-updated')
+            ->assertSee(__('referrals.submission_pending'));
+        $this->editPage($draft)->assertSet('isSubmissionPending', true);
 
         app(SignatureProvider::class)->shouldHaveReceived('signData')
             ->withArgs(static fn (array $payload): bool => $payload['id'] === $draft->uuid
@@ -235,8 +243,8 @@ class EncounterServiceRequestRequestTest extends TestCase
     #[DataProvider('missingSignatureFields')]
     public function test_missing_signature_field_keeps_the_modal_open(string $field): void
     {
-        $this->editPage($this->storedDraft())
-            ->set('showSignatureModal', true)
+        $this->submission()
+            ->call('openSigning', $this->storedDraft()->uuid)
             ->set('form.knedp', $field === 'knedp' ? '' : 'ca-1')
             ->call(
                 'sign',
@@ -257,13 +265,14 @@ class EncounterServiceRequestRequestTest extends TestCase
 
     public function test_draft_whose_start_passed_while_waiting_for_the_key_is_not_signed(): void
     {
-        $component = $this->editPage($this->storedDraft())
-            ->set('showSignatureModal', true)
+        $component = $this->submission()
+            ->call('openSigning', $this->storedDraft()->uuid)
+            ->assertSet('showSignatureModal', true)
             ->set('form.knedp', 'ca-1');
         $this->travel(31)->minutes();
 
         $component->call('sign', base64_encode('key-container'), 'synthetic-password')
-            ->assertHasErrors('form.startTime')
+            ->assertSee(__('errors.ehealth.messages.occurrence_start_in_past'))
             ->assertSet('showSignatureModal', false);
 
         app(SignatureProvider::class)->shouldNotHaveReceived('signData');
@@ -285,6 +294,25 @@ class EncounterServiceRequestRequestTest extends TestCase
         $component->set('form.note', 'Змінена')->call('save')->assertSee(__('referrals.draft_not_editable'));
 
         $this->assertSame('Початкова', $this->draft()->note);
+    }
+
+    #[DataProvider('uneditableStates')]
+    public function test_service_request_that_is_no_longer_a_draft_is_not_signed(string $state): void
+    {
+        $draft = $this->storedDraft();
+
+        if ($state === 'submission') {
+            Repository::serviceRequest()->beginSubmission($draft, ['status' => ServiceRequestStatus::ACTIVE->value]);
+        } else {
+            $draft->update(['status' => $state]);
+        }
+
+        $this->submission()
+            ->call('openSigning', $draft->uuid)
+            ->assertSet('showSignatureModal', false)
+            ->assertSee(__('referrals.draft_not_editable'));
+
+        app(SignatureProvider::class)->shouldNotHaveReceived('signData');
     }
 
     public static function uneditableStates(): array
@@ -317,11 +345,13 @@ class EncounterServiceRequestRequestTest extends TestCase
             ->with($this->person->uuid, $draft->uuid)
             ->andThrow(new EHealthValidationException(['error' => ['message' => 'Unavailable']]));
 
+        $this->submission()
+            ->call('sync', $draft->uuid)
+            ->assertSee(__('referrals.submission_refresh_failed'))
+            ->assertDispatched('service-request-updated');
         $this->editPage($draft)
             ->assertSet('isSubmissionPending', true)
             ->call('checkSubmission')
-            ->assertSee(__('referrals.submission_refresh_failed'))
-            ->assertSet('isSubmissionPending', true)
             ->assertNoRedirect();
     }
 
@@ -462,6 +492,11 @@ class EncounterServiceRequestRequestTest extends TestCase
     protected function createPage(): Testable
     {
         return Livewire::test(EncounterServiceRequestRequestCreate::class, $this->pageParameters());
+    }
+
+    protected function submission(): Testable
+    {
+        return Livewire::test(ServiceRequestRequestSubmission::class, ['personId' => $this->person->id]);
     }
 
     protected function editPage(ServiceRequestRequest $draft): Testable

@@ -127,8 +127,11 @@
                     </section>
                 </x-modal>
             </template>
-        @else
-            <x-signature-modal method="sign" />
+        @elseif (isset($serviceRequestId))
+            <livewire:service-request-request.service-request-request-submission
+                :person-id="$personId"
+                :key="'service-request-request-submission-' . $serviceRequestId"
+            />
         @endif
     </x-layouts.patient>
 </div>

@@ -34,6 +34,14 @@ class ServiceRequestDraftForm extends BaseForm
     public string $patientUuid = '';
 
     /**
+     * References to the care plan and its activity the service request is issued under, empty for an encounter.
+     *
+     * @var list<array{uuid: string, type: string}>
+     */
+    #[Locked]
+    public array $basedOn = [];
+
+    /**
      * UUID of the encounter the service request is issued in.
      *
      * @var string
@@ -169,6 +177,9 @@ class ServiceRequestDraftForm extends BaseForm
         return [
             'uuid' => ['required', 'uuid'],
             'patientUuid' => ['required', 'uuid'],
+            'basedOn' => ['array'],
+            'basedOn.*.uuid' => ['required', 'uuid'],
+            'basedOn.*.type' => ['required', Rule::in([ResourceType::CARE_PLAN->value, ResourceType::ACTIVITY->value])],
             'encounterUuid' => ['required', 'uuid'],
             'requesterEmployeeUuid' => ['required', 'uuid'],
             'requesterLegalEntityUuid' => ['required', 'uuid'],
@@ -201,6 +212,16 @@ class ServiceRequestDraftForm extends BaseForm
             'locationReference' => $isTransfer ? ['required', Rule::in($divisionUuids)] : ['exclude'],
             'performerType' => $isTransfer ? ['nullable', Rule::in($specialities)] : ['exclude'],
         ];
+    }
+
+    /**
+     * Rules a stored draft has to meet before it is signed. Its division and speciality were checked when it was stored.
+     *
+     * @return array
+     */
+    public function rulesForSubmission(): array
+    {
+        return $this->rulesForStoring(array_filter([$this->locationReference]), array_filter([$this->performerType]));
     }
 
     /**

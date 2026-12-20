@@ -73,20 +73,6 @@ class ActivityFeedbackTest extends TestCase
             ->call('poll')->assertDontSee('Відмова ЕСОЗ');
     }
 
-    public function test_newly_persisted_referral_is_reported_as_created_with_its_number(): void
-    {
-        Livewire::test(ActivityFeedbackHarness::class)->call('finishReferral')
-            ->assertSee(__('care-plan.referral_submission_confirmed'))->assertSee('ABCD-1234')
-            ->assertDontSee('вже існував')->assertSet('showSignatureModal', false)
-            ->call('$refresh')->assertDontSee('ABCD-1234');
-    }
-
-    public function test_duplicate_referral_keeps_its_distinct_synchronization_message(): void
-    {
-        Livewire::test(ActivityFeedbackHarness::class)->call('finishReferral', true)
-            ->assertSee('вже існував')->assertDontSee(__('care-plan.referral_submission_confirmed'));
-    }
-
     public function test_completion_before_redirect_replaces_waiting_message(): void
     {
         $repository = Mockery::mock(CarePlanActivityRepository::class);
@@ -135,12 +121,6 @@ class ActivityFeedbackHarness extends CarePlanActivityShow
     public function labels(): array
     {
         return $this->resolveActivityReasonReferenceLabels();
-    }
-
-    public function finishReferral(bool $alreadyExists = false): void
-    {
-        $this->activity->status = 'in-progress';
-        $this->finalizeSignedReferral(['status' => 'active', 'request_number' => 'ABCD-1234'], 'service_request', $this->activity, alreadyPersisted: true, alreadyExists: $alreadyExists);
     }
 
     protected function refreshCarePlan(): void

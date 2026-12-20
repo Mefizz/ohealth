@@ -86,24 +86,25 @@
                                 type="button"
                                 class="flex items-center gap-1 text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
                                 title="{{ __('care-plan.referral_sync_from_ehealth') }}"
-                                wire:click="syncReferralFromEHealth('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
+                                @if ($referralKind === 'service_request')
+                                    wire:click="$dispatch('sync-service-request-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                @else
+                                    wire:click="syncReferralFromEHealth('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
+                                @endif
                             >
                                 @icon('refresh', 'w-4 h-4')
                                 <span class="text-xs">{{ __('care-plan.referral_sync_from_ehealth') }}</span>
                             </button>
 
-                            @if (($submissionStates[$referral['uuid']]['status'] ?? null) !== \App\Enums\JobStatus::PENDING->value && in_array($status, [\App\Enums\Person\ServiceRequestStatus::DRAFT, \App\Enums\Person\ServiceRequestStatus::NEW], true))
-                                @php
-                                    $signAction = $referralKind === 'service_request' ? 'sign_servicerequest' : 'sign_devicerequest';
-                                @endphp
+                            @if (($submissionStates[$referral['uuid']]['status'] ?? null) !== \App\Enums\JobStatus::PENDING->value && in_array($status, [\App\Enums\Person\ServiceRequestStatus::DRAFT, \App\Enums\Person\ServiceRequestStatus::NEW], true) && ($referralKind === 'device_request' || $status === \App\Enums\Person\ServiceRequestStatus::DRAFT))
                                 <button
                                     type="button"
                                     class="flex items-center gap-1 text-green-500 transition-colors hover:text-green-600 dark:text-green-400 dark:hover:text-green-300"
                                     title="Підписати КЕП"
-                                    @if ($referralKind === 'service_request' && $status === \App\Enums\Person\ServiceRequestStatus::DRAFT)
+                                    @if ($referralKind === 'service_request')
                                         wire:click="initReferralForm({{ $activity->id }})"
                                     @else
-                                        wire:click="openSignatureModal('{{ $signAction }}', null, '{{ $referral['uuid'] }}')"
+                                        wire:click="openSignatureModal('sign_devicerequest', null, '{{ $referral['uuid'] }}')"
                                     @endif
                                 >
                                     @icon('key', 'w-4 h-4')

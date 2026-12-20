@@ -31,6 +31,10 @@
             :person-id="$carePlan->personId"
             :key="'service-request-memo-' . $activity->id"
         />
+        <livewire:service-request-request.service-request-request-submission
+            :person-id="$carePlan->personId"
+            :key="'service-request-request-submission-' . $activity->id"
+        />
     @endif
 
     <div

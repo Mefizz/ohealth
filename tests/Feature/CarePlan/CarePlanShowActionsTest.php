@@ -317,27 +317,6 @@ class CarePlanShowActionsTest extends TestCase
         $this->assertSame($this->person->id, $records[0]->fresh()->personId);
     }
 
-    public function test_referral_without_based_on_shows_a_local_error_and_preserves_draft(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $draft = ServiceRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id, 'status' => 'new', 'service_id' => '37003-00',
-        ]);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openSignatureModal', 'sign_servicerequest', null, $draft->uuid)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.document_context_unavailable'))
-            ->assertNotDispatched('flashMessage');
-        $this->assertSame('new', $draft->fresh()->status);
-        $this->assertNull($draft->fresh()->basedOnId);
-        $this->assertFalse(session()->has('success'));
-    }
-
     public function test_referral_sync_checks_ownership_for_the_requested_resource_kind(): void
     {
         $this->actingAs($this->user);
@@ -1051,12 +1030,11 @@ class CarePlanShowActionsTest extends TestCase
         $this->assertSame('Local edit', $record->note);
         $this->assertSame(1, ServiceRequestRequest::wherePersonId($this->person->id)->count());
 
-        $lifecycle->shouldReceive('trySyncDraftFromEHealth')->twice()->andReturnFalse();
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
-        $api->shouldReceive('prequalify')->once()->andReturn($response);
-        $component->call('validateReferral')->assertHasNoErrors()->assertSet('showSignatureModal', true)
-            ->assertSet('referralRequestIdToSign', $uuid);
+        $component->call('validateReferral')->assertHasNoErrors()->assertSet('showSignatureModal', false)
+            ->assertSet('referralRequestIdToSign', $uuid)
+            ->assertDispatched('sign-service-request-request', uuid: $uuid);
+        $api->shouldNotHaveReceived('prequalify');
+        $lifecycle->shouldNotHaveReceived('trySyncDraftFromEHealth');
 
         MedicalEventsRepository::serviceRequest()->beginSubmission($record, ['status' => 'active']);
         $component->set('showSignatureModal', false)->set('referralForm.note', 'Must not overwrite pending');

@@ -4,38 +4,27 @@ declare(strict_types=1);
 
 namespace App\Livewire\ServiceRequestRequest;
 
-use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationDetails;
-use App\Classes\eHealth\EHealth;
 use App\Dto\ServiceRequest\DraftForm as DraftFormData;
-use App\Dto\ServiceRequest\Ehealth as EhealthData;
 use App\Dto\ServiceRequest\Model as ServiceRequestData;
 use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestStatus;
-use App\Enums\ProgramQualificationStatus;
-use App\Exceptions\EHealth\EHealthConnectionException;
-use App\Exceptions\EHealth\EHealthException;
-use App\Exceptions\Signature\SignatureException;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\Preperson;
 use App\Repositories\MedicalEvents\Repository;
-use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
-use Throwable;
+use Livewire\Attributes\On;
 
 /**
- * Edits a draft of a service request issued in an encounter, signs it and follows its creation in eHealth.
+ * Edits a draft of a service request issued in an encounter and hands it over to the signing, then gets back to the
+ * encounter once eHealth has created the service request.
  * A service request that is no longer a draft is shown read only.
  */
 class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestComponent
 {
-    use SubmitsClinicalOperations;
-
     /**
      * Prefix of the session key set for a draft which has to be signed as soon as its page is opened.
      */
@@ -110,11 +99,10 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
      */
     protected function initializeComponent(): void
     {
-        parent::initializeComponent();
-
         $serviceRequest = $this->serviceRequest();
 
         $this->form->fill(objectMapper()->map($serviceRequest, DraftFormData::class));
+        parent::initializeComponent();
         $this->selectedService = $this->requestedService();
 
         $status = ServiceRequestStatus::resolve($serviceRequest->status);
@@ -143,7 +131,7 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
     }
 
     /**
-     * Store the draft, check it with the medical program and open the signature modal.
+     * Store the draft and hand it over to the signing.
      *
      * @return void
      */
@@ -151,69 +139,21 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
     {
         $this->isSigningRequested = false;
 
-        if ($this->storeDraft() !== null && $this->isQualified()) {
-            Session::flash('info', __('referrals.draft_found_for_signing'));
-            $this->showSignatureModal = true;
+        if ($this->storeDraft() !== null) {
+            $this->dispatch('sign-service-request-request', uuid: $this->form->uuid);
         }
     }
 
     /**
-     * Validate and sign the form, store the draft and submit it to eHealth.
-     * The content is signed before the draft is stored, so a wrong key or password changes nothing.
-     *
-     * @param  string  $keyContainer  Key container in base64
-     * @param  string  $password
-     * @return void
-     */
-    public function sign(string $keyContainer = '', string $password = ''): void
-    {
-        $this->form->useSigningSecrets($keyContainer, $password);
-
-        $validated = $this->validateForm([...$this->rulesForStoring(), ...$this->form->signingRules()]);
-
-        if ($validated === null) {
-            $this->showSignatureModal = $this->getErrorBag()->hasAny(['form.knedp', 'form.keyContainer', 'form.password']);
-
-            return;
-        }
-
-        try {
-            $signedContent = signatureService()->signData(
-                objectMapper()->map($this->form, EhealthData::class)->toArray(),
-                $validated['knedp'],
-                $validated['keyContainer'],
-                $validated['password'],
-                Auth::user()->party->taxId,
-            );
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing service request');
-
-            return;
-        }
-
-        $this->showSignatureModal = false;
-
-        $serviceRequest = $this->storeDraft();
-
-        if ($serviceRequest !== null) {
-            $this->submitToEHealth($serviceRequest, $signedContent);
-        }
-    }
-
-    /**
-     * Find out whether eHealth has created the submitted service request.
+     * Load the result of the submission and get back to the encounter once eHealth has created the service request.
      *
      * @return void
      */
+    #[On('service-request-updated')]
     public function checkSubmission(): void
     {
         $serviceRequest = $this->serviceRequest();
         $this->loadSubmission($serviceRequest);
-
-        if ($this->isSubmissionPending) {
-            $serviceRequest = $this->syncFromEHealth() ?? $serviceRequest;
-            $this->isSubmissionPending = Repository::serviceRequest()->hasPendingSubmission($serviceRequest);
-        }
 
         if ($serviceRequest->status === ServiceRequestStatus::ACTIVE->value) {
             $this->finishSigning($serviceRequest);
@@ -255,120 +195,18 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
     }
 
     /**
-     * Check with eHealth that the medical program covers the service request.
-     * A transfer is checked even without a program, since eHealth checks the division along with it.
-     *
-     * @return bool
-     */
-    protected function isQualified(): bool
-    {
-        if ($this->form->programId === '' && !$this->form->isTransferOfCare()) {
-            return true;
-        }
-
-        $payload = objectMapper()->map($this->form, EhealthData::class)->toArray();
-
-        try {
-            $programs = EHealth::serviceRequest()->prequalify($this->uuid, [
-                'service_request' => Arr::except($payload, ['id', 'program']),
-                'programs' => isset($payload['program']) ? [$payload['program']] : [],
-            ])->validate();
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while prequalifying a service request');
-
-            return false;
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Service request is not prequalified');
-
-            return false;
-        }
-
-        $rejectedProgram = $programs->first(
-            static fn(ProgramQualificationDetails $details): bool
-                => $details->get('status') === ProgramQualificationStatus::INVALID->value,
-        );
-
-        if ($rejectedProgram !== null) {
-            Session::flash('error', $rejectedProgram->get('rejection_reason') ?? __('care-plan.referral_prequalify_failed'));
-        }
-
-        return $rejectedProgram === null;
-    }
-
-    /**
-     * Submit the stored draft to eHealth with its signed content. eHealth either creates the service request at once
-     * or processes it with a job, which is followed until it is finished.
-     *
-     * @param  ServiceRequestRequest  $serviceRequest
-     * @param  string  $signedContent
-     * @return void
-     */
-    protected function submitToEHealth(ServiceRequestRequest $serviceRequest, string $signedContent): void
-    {
-        $isCreated = false;
-
-        try {
-            $isCreated = $this->submitClinicalOperation(
-                $serviceRequest,
-                ['status' => ServiceRequestStatus::ACTIVE->value],
-                fn() => EHealth::serviceRequest()->createSigned($this->uuid, [
-                    'signed_data' => $signedContent,
-                    'signed_data_encoding' => 'base64',
-                ]),
-            ) !== null;
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while creating a service request');
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Service request is not created');
-        }
-
-        if ($isCreated) {
-            $this->finishSigning($serviceRequest->refresh());
-        } else {
-            $this->isSubmissionPending = Repository::serviceRequest()->hasPendingSubmission($serviceRequest);
-        }
-    }
-
-    /**
      * Show the number of the created service request and get back to the encounter.
-     * The number is requested when the result of the submission does not have it.
      *
      * @param  ServiceRequestRequest  $serviceRequest
      * @return void
      */
     protected function finishSigning(ServiceRequestRequest $serviceRequest): void
     {
-        $number = $serviceRequest->requestNumber ?? $this->syncFromEHealth()?->requestNumber;
-
-        Session::flash('success', $number === null
+        Session::flash('success', $serviceRequest->requestNumber === null
             ? __('referrals.submission_created_without_number')
-            : __('referrals.submission_created', ['number' => $number]));
+            : __('referrals.submission_created', ['number' => $serviceRequest->requestNumber]));
 
         $this->returnToEncounter();
-    }
-
-    /**
-     * Store the service request as eHealth keeps it, null when eHealth does not return it.
-     *
-     * @return ServiceRequestRequest|null
-     */
-    protected function syncFromEHealth(): ?ServiceRequestRequest
-    {
-        try {
-            $details = EHealth::serviceRequest()->getById($this->uuid, $this->form->uuid)->validate();
-
-            return Repository::serviceRequest()->sync($details, $this->patient());
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while getting a submitted service request', __('referrals.submission_refresh_failed'));
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors(
-                $exception,
-                'Submitted service request is not synced',
-                __('referrals.submission_refresh_failed'),
-            );
-        }
-
-        return null;
     }
 
     /**

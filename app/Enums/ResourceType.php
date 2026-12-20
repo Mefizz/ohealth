@@ -22,4 +22,6 @@ enum ResourceType: string
     case OBSERVATION = 'observation';
     case SERVICE = 'service';
     case SERVICE_GROUP = 'service_group';
+    case CARE_PLAN = 'care_plan';
+    case ACTIVITY = 'activity';
 }

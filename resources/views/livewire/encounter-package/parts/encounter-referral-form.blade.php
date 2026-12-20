@@ -171,8 +171,7 @@
             <button
                 type="button"
                 class="button-minor mt-3"
-                wire:click="checkSubmission"
-                wire:loading.attr="disabled"
+                wire:click="$dispatch('sync-service-request-request', { uuid: @js($form->uuid) })"
             >
                 {{ __('referrals.submission_check') }}
             </button>

@@ -32,6 +32,10 @@ class Ehealth
 
     public string $priority;
 
+    /** @var list<ReferenceEhealth> */
+    #[Map(source: 'basedOn', transform: [ReferenceEhealth::class, 'resources'])]
+    public array $basedOn = [];
+
     #[Map(source: 'category', transform: [self::class, 'category'])]
     public ?CodeableConceptEhealth $category = null;
 

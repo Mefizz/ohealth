@@ -9,6 +9,7 @@ use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 use Symfony\Component\ObjectMapper\Condition\IsNotNull;
 
@@ -24,6 +25,22 @@ class DraftForm
     #[Map(source: '[uuid]')]
     public string $uuid;
 
+    #[Map(source: '[subjectReference?][value]', if: new IsNotNull())]
+    public string $patientUuid = '';
+
+    #[Map(source: '[context?][value]', if: new IsNotNull())]
+    public string $encounterUuid = '';
+
+    #[Map(source: '[requesterEmployee?][value]', if: new IsNotNull())]
+    public string $requesterEmployeeUuid = '';
+
+    #[Map(source: '[requesterLegalEntity?][value]', if: new IsNotNull())]
+    public string $requesterLegalEntityUuid = '';
+
+    /** @var list<array{uuid: string, type: string}> */
+    #[Map(source: '[basedOnReferences]', transform: [self::class, 'resources'])]
+    public array $basedOn = [];
+
     #[Map(source: '[serviceId]')]
     public string $serviceId;
 
@@ -38,6 +55,9 @@ class DraftForm
 
     #[Map(source: '[quantityQuantity?][value]', if: new IsNotNull())]
     public float $quantity = 1;
+
+    #[Map(source: '[quantityQuantity?][system]', if: new IsNotNull())]
+    public string $quantitySystem = 'SERVICE_UNIT';
 
     #[Map(source: '[quantityQuantity?][code]', if: new IsNotNull())]
     public string $quantityCode = 'PIECE';
@@ -74,6 +94,9 @@ class DraftForm
     #[Map(source: '[supportingInfo]', if: new IsNotNull())]
     public array $supportingInfo = [];
 
+    #[Map(source: '[performer?][value]', if: new IsNotNull())]
+    public string $performer = '';
+
     #[Map(source: '[locationReference?][value]', if: new IsNotNull())]
     public string $locationReference = '';
 
@@ -89,6 +112,19 @@ class DraftForm
     public static function resourceType(Identifier $identifier): string
     {
         return self::code($identifier->type->first());
+    }
+
+    /**
+     * UUIDs and resource types of the stored references.
+     *
+     * @param  Collection<int, Identifier>  $identifiers
+     * @return list<array{uuid: string, type: string}>
+     */
+    public static function resources(Collection $identifiers): array
+    {
+        return $identifiers
+            ->map(static fn(Identifier $identifier): array => ['uuid' => $identifier->value, 'type' => self::resourceType($identifier)])
+            ->all();
     }
 
     /**

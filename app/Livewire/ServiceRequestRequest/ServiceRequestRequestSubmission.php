@@ -1,0 +1,375 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Livewire\ServiceRequestRequest;
+
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationDetails;
+use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
+use App\Dto\ServiceRequest\DraftForm as DraftFormData;
+use App\Dto\ServiceRequest\Ehealth as EhealthData;
+use App\Enums\Person\ServiceRequestStatus;
+use App\Enums\ProgramQualificationStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthException;
+use App\Exceptions\EHealth\EHealthValidationException;
+use App\Exceptions\Signature\SignatureException;
+use App\Jobs\RemoteEHealthLinksProcessing;
+use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Repositories\MedicalEvents\Repository;
+use App\Traits\LogsExceptions;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Session;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
+use Livewire\Component;
+use Throwable;
+
+/**
+ * Signs the stored drafts of service requests of a patient issued by the current legal entity, submits them to eHealth
+ * and stores the service requests as eHealth keeps them. The pages with the drafts open it by events and reload
+ * the drafts once a service request is changed.
+ */
+class ServiceRequestRequestSubmission extends Component
+{
+    use LogsExceptions;
+
+    public ServiceRequestDraftForm $form;
+
+    /**
+     * Local ID of the patient.
+     *
+     * @var int
+     */
+    #[Locked]
+    public int $personId;
+
+    public bool $showSignatureModal = false;
+
+    /**
+     * Events of the pages with the service requests.
+     *
+     * @var array<string, string>
+     */
+    protected $listeners = [
+        'sign-service-request-request' => 'openSigning',
+        'sync-service-request-request' => 'sync',
+    ];
+
+    /**
+     * Set the patient whose service requests are signed.
+     *
+     * @param  int  $personId
+     * @return void
+     */
+    public function mount(int $personId): void
+    {
+        $this->personId = $personId;
+    }
+
+    /**
+     * Check the draft with its medical program and open the signature modal.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function openSigning(string $uuid): void
+    {
+        $this->showSignatureModal = false;
+        $serviceRequest = $this->findDraft($uuid);
+
+        if ($serviceRequest === null) {
+            Session::flash('error', __('referrals.draft_not_editable'));
+
+            return;
+        }
+
+        $this->fillForm($serviceRequest);
+
+        if ($this->isSubmittable() && $this->isQualified()) {
+            $this->resetValidation();
+            $this->showSignatureModal = true;
+        }
+    }
+
+    /**
+     * Sign the draft as it is stored and submit it to eHealth.
+     *
+     * @param  string  $keyContainer  Key container in base64
+     * @param  string  $password
+     * @return void
+     * @throws ValidationException
+     */
+    public function sign(string $keyContainer = '', string $password = ''): void
+    {
+        $this->form->useSigningSecrets($keyContainer, $password);
+
+        $signingData = $this->form->validate($this->form->signingRules());
+        $serviceRequest = $this->findDraft($this->form->uuid);
+
+        if ($serviceRequest === null) {
+            $this->showSignatureModal = false;
+            Session::flash('error', __('referrals.draft_not_editable'));
+
+            return;
+        }
+
+        $this->fillForm($serviceRequest);
+
+        if (!$this->isSubmittable()) {
+            $this->showSignatureModal = false;
+
+            return;
+        }
+
+        try {
+            $signedContent = signatureService()->signData(
+                objectMapper()->map($this->form, EhealthData::class)->toArray(),
+                $signingData['knedp'],
+                $signingData['keyContainer'],
+                $signingData['password'],
+                Auth::user()->party->taxId,
+            );
+        } catch (SignatureException $exception) {
+            $exception->handle('Error when signing service request');
+
+            return;
+        }
+
+        $this->showSignatureModal = false;
+        $this->submit($serviceRequest, $signedContent);
+    }
+
+    /**
+     * Store the service request as eHealth keeps it, which also finishes the submission eHealth has processed.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function sync(string $uuid): void
+    {
+        $serviceRequest = $this->issuedServiceRequests()->whereUuid($uuid)->with('person')->first();
+
+        if ($serviceRequest === null) {
+            Session::flash('error', __('referrals.messages.action_unavailable'));
+
+            return;
+        }
+
+        $synced = $this->syncFromEHealth($serviceRequest);
+
+        if ($synced !== null) {
+            Session::flash('success', __('referrals.synced', ['status' => ServiceRequestStatus::labelFor($synced->status)]));
+        }
+
+        $this->dispatch('service-request-updated');
+    }
+
+    /**
+     * Render the signature modal.
+     *
+     * @return View
+     */
+    public function render(): View
+    {
+        return view('livewire.service-request-request.service-request-request-submission');
+    }
+
+    /**
+     * Service requests of the patient issued by the current legal entity.
+     *
+     * @return Builder<ServiceRequestRequest>
+     */
+    protected function issuedServiceRequests(): Builder
+    {
+        return ServiceRequestRequest::forPerson($this->personId)->issuedByLegalEntity(legalEntity());
+    }
+
+    /**
+     * Draft of the patient that can still be signed, null when there is no such draft.
+     *
+     * @param  string  $uuid
+     * @return ServiceRequestRequest|null
+     */
+    protected function findDraft(string $uuid): ?ServiceRequestRequest
+    {
+        $serviceRequest = $this->issuedServiceRequests()->whereUuid($uuid)->with('person')->first();
+
+        return $serviceRequest?->isEditableRequest() ? $serviceRequest : null;
+    }
+
+    /**
+     * Fill the form with the stored draft, keeping the selected signature provider.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @return void
+     */
+    protected function fillForm(ServiceRequestRequest $serviceRequest): void
+    {
+        $this->form->fill(objectMapper()->map($serviceRequest, DraftFormData::class));
+    }
+
+    /**
+     * Validate the stored draft, flashing the first error; the user corrects it on the page of the draft.
+     *
+     * @return bool
+     */
+    protected function isSubmittable(): bool
+    {
+        try {
+            $this->form->validateWithPeriod($this->form->rulesForSubmission());
+        } catch (ValidationException $exception) {
+            Session::flash('error', $exception->validator->errors()->first());
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Check with eHealth that the medical program covers the service request.
+     * A transfer is checked even without a program, since eHealth checks the division along with it.
+     *
+     * @return bool
+     */
+    protected function isQualified(): bool
+    {
+        if ($this->form->programId === '' && !$this->form->isTransferOfCare()) {
+            return true;
+        }
+
+        $payload = objectMapper()->map($this->form, EhealthData::class)->toArray();
+
+        try {
+            $programs = EHealth::serviceRequest()->prequalify($this->form->patientUuid, [
+                'service_request' => Arr::except($payload, ['id', 'program']),
+                'programs' => isset($payload['program']) ? [$payload['program']] : [],
+            ])->validate();
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while prequalifying a service request');
+
+            return false;
+        } catch (ValidationException $exception) {
+            $this->handleDatabaseErrors(
+                $exception,
+                'Prequalification of a service request is not valid',
+                __('referrals.messages.operation_failed'),
+            );
+
+            return false;
+        }
+
+        $rejectedProgram = $programs->first(
+            static fn(ProgramQualificationDetails $details): bool
+                => $details->get('status') === ProgramQualificationStatus::INVALID->value,
+        );
+
+        if ($rejectedProgram !== null) {
+            Session::flash('error', $rejectedProgram->get('rejection_reason') ?? __('care-plan.referral_prequalify_failed'));
+        }
+
+        return $rejectedProgram === null;
+    }
+
+    /**
+     * Submit the signed draft and tell the user the result. eHealth either creates the service request at once
+     * or processes it with a job, which is followed until it is finished. A service request eHealth already has
+     * is stored as eHealth keeps it. The care plan activity the created service request is based on gets in progress.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @param  string  $signedContent
+     * @return void
+     */
+    protected function submit(ServiceRequestRequest $serviceRequest, string $signedContent): void
+    {
+        try {
+            $response = RemoteEHealthLinksProcessing::submitOperation(
+                $serviceRequest,
+                ['status' => ServiceRequestStatus::ACTIVE->value],
+                fn(): EHealthResponse => EHealth::serviceRequest()->createSigned($this->form->patientUuid, [
+                    'signed_data' => $signedContent,
+                    'signed_data_encoding' => 'base64',
+                ]),
+            );
+        } catch (EHealthValidationException $exception) {
+            if ($exception->isDuplicateReferralError()) {
+                $this->sync($serviceRequest->uuid);
+                $this->startRelatedActivity($serviceRequest);
+            } else {
+                $exception->handle('Error while creating a service request');
+            }
+
+            return;
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while creating a service request');
+
+            return;
+        } catch (ValidationException $exception) {
+            Session::flash('warning', $exception->validator->errors()->first());
+
+            return;
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors($exception, 'Submitted service request is not stored', __('referrals.messages.operation_failed'));
+
+            return;
+        }
+
+        $this->dispatch('service-request-updated');
+
+        if ($response === null) {
+            Session::flash('info', __('referrals.submission_pending'));
+
+            return;
+        }
+
+        $this->startRelatedActivity($serviceRequest);
+
+        $number = $serviceRequest->refresh()->requestNumber ?? $this->syncFromEHealth($serviceRequest)?->requestNumber;
+
+        Session::flash('success', $number === null
+            ? __('referrals.submission_created_without_number')
+            : __('referrals.submission_created', ['number' => $number]));
+    }
+
+    /**
+     * Mark the care plan activity the service request is based on as in progress.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @return void
+     */
+    protected function startRelatedActivity(ServiceRequestRequest $serviceRequest): void
+    {
+        Repository::serviceRequest()->relatedCarePlanActivity($serviceRequest, legalEntity()->id)?->markInProgress();
+    }
+
+    /**
+     * Store the service request as eHealth keeps it, null when eHealth does not return it.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @return ServiceRequestRequest|null
+     */
+    protected function syncFromEHealth(ServiceRequestRequest $serviceRequest): ?ServiceRequestRequest
+    {
+        try {
+            $details = EHealth::serviceRequest()->getById($serviceRequest->person->uuid, $serviceRequest->uuid)->validate();
+
+            return Repository::serviceRequest()->sync($details, $serviceRequest->person);
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while getting a service request', __('referrals.submission_refresh_failed'));
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors(
+                $exception,
+                'Service request returned by eHealth is not stored',
+                __('referrals.submission_refresh_failed'),
+            );
+        }
+
+        return null;
+    }
+}

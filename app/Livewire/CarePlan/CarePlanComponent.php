@@ -552,7 +552,6 @@ abstract class CarePlanComponent extends Component
             'sign_activity',
             'sign_plan',
             'sign_eprescription',
-            'sign_servicerequest',
             'sign_devicerequest',
         ], true);
 
@@ -672,7 +671,7 @@ abstract class CarePlanComponent extends Component
         if ($requestUuid !== null && $requestUuid !== '') {
             if (in_array($actionType, ['cancel_prescription', 'sign_eprescription', 'reject_prescription'], true)) {
                 $this->ePrescriptionRequestIdToSign = $requestUuid;
-            } elseif (in_array($actionType, ['sign_servicerequest', 'sign_devicerequest'], true)) {
+            } elseif ($actionType === 'sign_devicerequest') {
                 $this->referralRequestIdToSign = $requestUuid;
             }
         }

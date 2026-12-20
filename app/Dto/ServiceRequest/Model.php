@@ -170,6 +170,7 @@ class Model
 
     /** @var list<ReferenceModel> */
     #[Map(source: '[based_on]', if: new SourceClass(ServiceRequestDetails::class), transform: [ReferenceModel::class, 'mapMany'])]
+    #[Map(source: 'basedOn', if: new SourceClass(ServiceRequestDraftForm::class), transform: [ReferenceModel::class, 'resources'])]
     public array $basedOnReferences = [];
 
     /** @var list<ReferenceModel> */

@@ -26,6 +26,10 @@
         <x-ehealth-marker scope="mixed" />
     </x-slot>
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
+    <livewire:service-request-request.service-request-request-submission
+        :person-id="$carePlan->personId"
+        :key="'service-request-request-submission-' . $carePlan->id"
+    />
 
     <x-slot name="headerActions"></x-slot>
 

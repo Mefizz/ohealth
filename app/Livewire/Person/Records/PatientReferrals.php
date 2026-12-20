@@ -5,26 +5,17 @@ declare(strict_types=1);
 namespace App\Livewire\Person\Records;
 
 use App\Classes\eHealth\EHealth as SubmissionApi;
-use App\Core\BaseForm as Form;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Exceptions\Signature\SignatureException;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Jobs\ServiceRequestSync;
 use App\Models\Declaration;
 use App\Models\User;
 use App\Notifications\RemoteEHealthLinksNotification;
 use App\Models\MedicalEvents\Sql\Approval;
-use App\Models\CarePlan;
-use App\Models\CarePlanActivity;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
-use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Bus\Batch;
 use Illuminate\Support\Facades\Auth;
@@ -42,11 +33,8 @@ use Throwable;
 
 class PatientReferrals extends BasePatientComponent
 {
-    use SubmitsClinicalOperations;
     use BatchLegalEntityQueries;
     use WithFileUploads;
-
-    public Form $form;
 
     #[Locked]
     public ?string $syncBatchId = null;
@@ -58,10 +46,6 @@ class PatientReferrals extends BasePatientComponent
      */
     #[Locked]
     public array $pendingCompletions = [];
-
-    public bool $showSignatureModal = false;
-
-    public ?string $actionType = null;
 
     /** @var list<array<string, mixed>> */
     public array $referrals = [];
@@ -77,10 +61,6 @@ class PatientReferrals extends BasePatientComponent
     public string $filterEndedAtTo = '';
 
     public ?string $expandedUuid = null;
-
-    public ?string $requestIdToSign = null;
-
-    public string $requestKindToSign = 'service_request';
 
     protected function initializeComponent(): void
     {
@@ -299,133 +279,19 @@ class PatientReferrals extends BasePatientComponent
         $this->expandedUuid = $this->expandedUuid === $uuid ? null : $uuid;
     }
 
-    public function openSign(string $uuid, string $kind): void
+    /**
+     * Open the page that signs the electronic prescription of a medical device.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function openDeviceRequestSigning(string $uuid): void
     {
-        $record = $this->ownedReferral($uuid);
-        if ($record instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $uuid]);
+        abort_unless($this->personId !== null, 404);
 
-            return;
-        }
-        $this->requestIdToSign = $uuid;
-        $this->requestKindToSign = 'service_request';
-        $this->actionType = 'sign_referral';
-        $this->showSignatureModal = true;
-    }
+        $record = app(MedicalRequestOwnership::class)->deviceForPerson($uuid, $this->personId);
 
-    public function sign(string $keyContainer = '', string $password = ''): void
-    {
-        $this->form->useSigningSecrets($keyContainer, $password);
-
-        if ($this->actionType === 'sign_referral') {
-            $this->signDraft();
-        }
-    }
-
-    public function signDraft(): void
-    {
-        if (empty($this->requestIdToSign)) {
-            Session::flash('error', 'Не вибрано направлення для підписання');
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $requestRecord = $this->ownedReferral((string) $this->requestIdToSign);
-        if ($requestRecord instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $requestRecord->uuid]);
-
-            return;
-        }
-
-        try {
-            $validated = $this->form->validate($this->form->signingRules());
-            $lifecycle = app(ReferralRequestLifecycleService::class);
-
-            $activity = $requestRecord->basedOn?->value
-                ? CarePlanActivity::query()->where('uuid', $requestRecord->basedOn->value)->first()
-                : null;
-            $carePlan = $activity !== null
-                ? CarePlan::query()->with(['encounter.episode', 'person'])->find($activity->carePlanId)
-                : null;
-            $encounter = $requestRecord->context?->value
-                ? Encounter::query()->with('episode')->where('uuid', $requestRecord->context->value)->first()
-                : $carePlan?->encounter;
-
-            if ($carePlan === null && $encounter === null) {
-                throw new \RuntimeException('Не знайдено взаємодію або план лікування для направлення');
-            }
-
-            $context = $carePlan ?? $encounter;
-            $actingEmployeeId = $requestRecord->employeeId ?? Auth::user()?->activeDoctorEmployee()?->id;
-            $employeeContext = $context instanceof Encounter
-                ? $lifecycle->resolveEncounterEmployeeContext($context, $actingEmployeeId)
-                : $lifecycle->resolveEmployeeContext($carePlan, $activity, $actingEmployeeId);
-
-            $dbData = $lifecycle->buildSignDbData($requestRecord, $activity, $context, $employeeContext);
-
-            $uuids = [
-                'person_uuid' => $this->uuid,
-                'encounter_uuid' => $encounter?->uuid,
-                'episode_uuid' => $encounter?->episode?->value ?? null,
-                'employee_uuid' => $employeeContext['employee_uuid'],
-                'legal_entity_uuid' => $employeeContext['legal_entity_uuid'],
-            ];
-
-            $mapper = new ServiceRequestMapper();
-            $signPayload = $mapper->toCreateSignedContent(
-                $dbData,
-                $uuids,
-                $carePlan !== null ? (string) $carePlan->uuid : null,
-                $activity !== null ? (string) $activity->uuid : null
-            );
-
-            $signedContent = signatureService()->signData(
-                $signPayload,
-                $validated['knedp'],
-                $validated['keyContainer'],
-                $validated['password'],
-                Auth::user()->party->taxId
-            );
-
-            $resource = $mapper->toFhir($dbData, $uuids + ['carePlanUuid' => $carePlan?->uuid]);
-            $requestRecord = \App\Repositories\MedicalEvents\Repository::serviceRequest()->storeResource($resource, (int) $this->personId, $requestRecord->employeeId, $requestRecord->divisionId);
-            $finalResponse = $this->submitClinicalOperation($requestRecord, ['status' => 'active'], fn () => SubmissionApi::serviceRequest()->createSigned($this->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']));
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $dbData = $lifecycle->persistAfterSignedCreate(
-                $dbData,
-                $finalResponse,
-                'service_request',
-                (int) $this->personId
-            );
-
-            if ($activity !== null && $activity->status === 'scheduled') {
-                $activity->update(['status' => 'in-progress']);
-            }
-
-            $this->showSignatureModal = false;
-            $this->actionType = null;
-            $this->requestIdToSign = null;
-            $this->loadReferrals();
-            Session::flash(
-                'success',
-                'Електронне направлення успішно підписано (№ '.($dbData['request_number'] ?? $dbData['uuid']).').'
-            );
-        } catch (EHealthValidationException $exception) {
-            $exception->report();
-            Session::flash('error', $exception->getFormattedMessage());
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing referral');
-            $this->showSignatureModal = false;
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to sign referral: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося підписати направлення: '.$exception->getMessage());
-            $this->showSignatureModal = false;
-        }
+        $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $record->uuid]);
     }
 
     /**
@@ -454,13 +320,5 @@ class PatientReferrals extends BasePatientComponent
     public function render(): View
     {
         return view('livewire.person.records.referrals');
-    }
-
-    private function ownedReferral(string $uuid): ServiceRequestRequest|DeviceRequestRequest
-    {
-        abort_unless($this->personId !== null, 404);
-
-        return app(MedicalRequestOwnership::class)
-            ->referralForPerson($uuid, $this->personId);
     }
 }

@@ -4,14 +4,10 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Concerns;
 
-use App\Classes\eHealth\EHealth as SubmissionApi;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\CarePlanStatus;
-use App\Exceptions\Signature\SignatureException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
-use App\Livewire\Referral\Forms\ServiceRequestForm;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
@@ -19,8 +15,6 @@ use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
 use App\Services\MedicalEvents\CarePlanActivityEHealthGuard;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\Fhir;
-use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
 use Carbon\Carbon;
@@ -40,8 +34,6 @@ use Throwable;
 
 trait ManagesCarePlanReferrals
 {
-    use SubmitsClinicalOperations;
-
     #[Computed]
     public function referralPriorityOptions(): array
     {
@@ -380,7 +372,7 @@ trait ManagesCarePlanReferrals
 
             return;
         }
-        if ($sign && $activity) {
+        if ($sign && $activity && $this->referralForm['kind'] === 'device_request') {
             $existingDraft = app(ReferralRequestLifecycleService::class)->findDraftByActivity($activity);
             if ($existingDraft && app(ReferralRequestLifecycleService::class)->trySyncDraftFromEHealth(
                 $this->carePlan,
@@ -411,7 +403,7 @@ trait ManagesCarePlanReferrals
                 array_replace($this->referralForm, $period),
                 $qty,
                 $employeeContext,
-                prequalify: $sign
+                prequalify: $sign && $this->referralForm['kind'] === 'device_request'
             );
             if (!$sign) {
                 $this->showReferralDrawer = true;
@@ -421,11 +413,13 @@ trait ManagesCarePlanReferrals
 
                 return;
             }
+            if ($this->referralForm['kind'] === 'service_request') {
+                $this->dispatch('sign-service-request-request', uuid: $this->referralRequestIdToSign);
+
+                return;
+            }
             $this->assertReferralOccurrencePeriod($period);
-            $signAction = $this->referralForm['kind'] === 'service_request'
-                ? 'sign_servicerequest'
-                : 'sign_devicerequest';
-            $this->openSignatureModal($signAction);
+            $this->openSignatureModal('sign_devicerequest');
             Session::flash('success', __('care-plan.referral_request_created'));
         } catch (ValidationException $exception) {
             $this->showReferralDrawer = true;
@@ -478,7 +472,6 @@ trait ManagesCarePlanReferrals
         try {
             $ownership = app(MedicalRequestOwnership::class);
             $requestRecord = match ($kind) {
-                'service_request' => $ownership->serviceForPerson($requestUuid, (int) $this->carePlan->personId),
                 'device_request' => $ownership->deviceForPerson($requestUuid, (int) $this->carePlan->personId),
                 default => throw new ModelNotFoundException(),
             };
@@ -560,20 +553,17 @@ trait ManagesCarePlanReferrals
         }
     }
 
+    /**
+     * Open the page that signs the electronic prescription of a medical device.
+     *
+     * @param  array  $signingData
+     * @return void
+     */
     protected function signReferral(array $signingData): void
     {
-        if (empty($this->referralRequestIdToSign)) {
-            $this->flashUserError(__('Не вибрано документ для підписання'));
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $this->carePlan = Repository::carePlan()->findById($this->carePlan->id);
-
         try {
             $requestRecord = app(MedicalRequestOwnership::class)
-                ->referralForPerson((string) $this->referralRequestIdToSign, (int) $this->carePlan->personId);
+                ->deviceForPerson((string) $this->referralRequestIdToSign, (int) $this->carePlan->personId);
         } catch (ModelNotFoundException) {
             Session::flash('error', __('care-plan.document_context_unavailable'));
             $this->showSignatureModal = false;
@@ -582,110 +572,7 @@ trait ManagesCarePlanReferrals
             return;
         }
 
-        $kind = $requestRecord instanceof ServiceRequestRequest
-            ? 'service_request'
-            : 'device_request';
-
-        if ($kind === 'device_request') {
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->carePlan->person, 'draft' => $requestRecord->uuid]);
-
-            return;
-        }
-
-        try {
-            $activity = $this->ownedActivityByBasedOnUuid($requestRecord->basedOn?->value);
-
-            $employeeContext = $this->resolveReferralEmployeeContext($requestRecord, $activity);
-
-            $uuids = [
-                'person_uuid' => $this->carePlan->person->uuid,
-                'encounter_uuid' => $this->carePlan->encounter?->uuid ?? null,
-                'episode_uuid' => $this->carePlan->episodeUuid(),
-                'employee_uuid' => $employeeContext['employee_uuid'],
-                'legal_entity_uuid' => $employeeContext['legal_entity_uuid'],
-            ];
-
-            $dbData = $this->buildReferralSignDbData($requestRecord, $activity);
-            $this->assertReferralOccurrencePeriod($dbData);
-
-            if ($kind === 'service_request') {
-                $resource = Fhir::serviceRequest()->toFhir($dbData, $uuids + ['carePlanUuid' => $this->carePlan->uuid, 'resource' => MedicalEventsRepository::serviceRequest()->getResource($requestRecord)]);
-                $signPayload = ServiceRequestForm::buildCreateContent($resource);
-            } else {
-                $signPayload = (new DeviceRequestMapper())->toCreateSignedContent($dbData, $uuids, (string) $this->carePlan->uuid, (string) $activity->uuid);
-            }
-
-            $signedContent = signatureService()->signData(
-                $signPayload,
-                $signingData['knedp'],
-                $signingData['keyContainer'],
-                $signingData['password'],
-                Auth::user()->party->taxId
-            );
-
-            $this->assertReferralOccurrencePeriod($dbData);
-            $requestRecord = MedicalEventsRepository::serviceRequest()->storeResource($resource, $this->carePlan->personId, $requestRecord->employeeId, $requestRecord->divisionId);
-            $finalResponse = $this->submitClinicalOperation($requestRecord, ['status' => 'active'], fn () => SubmissionApi::serviceRequest()->createSigned($this->carePlan->person->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']));
-            if ($finalResponse === null) {
-                $this->redirectRoute('care-plans.activities.show', [legalEntity(), $this->carePlan->id, $activity->id], navigate: true);
-
-                return;
-            }
-
-            $dbData = app(ReferralRequestLifecycleService::class)->persistAfterSignedCreate(
-                $dbData,
-                $finalResponse,
-                $kind,
-                (int) $this->carePlan->personId
-            );
-
-            $this->finalizeSignedReferral($dbData, $kind, $activity, alreadyPersisted: true);
-
-        } catch (ModelNotFoundException) {
-            Session::flash('error', __('care-plan.document_context_unavailable'));
-            $this->showSignatureModal = false;
-            $this->actionType = '';
-
-        } catch (ValidationException $exception) {
-            $this->showSignatureModal = false;
-            $this->initReferralForm($activity->id);
-            $this->setErrorBag($exception->validator->errors());
-            $this->flashUserError($exception->validator->errors()->first());
-        } catch (EHealthValidationException $e) {
-            if ($e->isDuplicateReferralError()) {
-                try {
-                    $activity = $this->ownedActivityByBasedOnUuid($requestRecord->basedOn?->value);
-
-                    $dbData = $this->buildReferralSignDbData($requestRecord, $activity);
-                    $dbData = app(ReferralRequestLifecycleService::class)->syncReferralFromRemote(
-                        $this->carePlan,
-                        $activity,
-                        $requestRecord,
-                        $kind,
-                        $dbData
-                    );
-                    $this->finalizeSignedReferral($dbData, $kind, $activity, alreadyPersisted: true, alreadyExists: true);
-                } catch (Exception $syncException) {
-                    Log::error('CarePlanShow: failed to sync referral after duplicate eHealth id: ' . $syncException->getMessage());
-                    $this->flashUserError(__('Документ вже існує в ЕСОЗ, але не вдалося синхронізувати локальні дані: ') . $syncException->getMessage());
-                    $this->showSignatureModal = false;
-                }
-
-                return;
-            }
-
-            $translatedMsg = $e->getTranslatedMessage();
-            Log::error('CarePlanShow: failed to sign referral validation: ' . $translatedMsg);
-            $this->flashUserError($translatedMsg);
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing care plan referral');
-            $this->showSignatureModal = false;
-        } catch (Exception $e) {
-            Log::error('CarePlanShow: failed to sign referral: ' . $e->getMessage());
-            $this->flashUserError(__('Не вдалося підписати документ: ') . $e->getMessage());
-            $this->showSignatureModal = false;
-        }
+        $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->carePlan->person, 'draft' => $requestRecord->uuid]);
     }
 
     protected function resolveReferralServiceLabel(CarePlanActivity $activity): string
@@ -915,11 +802,6 @@ trait ManagesCarePlanReferrals
         Session::flash('error', $message);
     }
 
-    protected function flashUserSuccess(string $message): void
-    {
-        Session::flash('success', $message);
-    }
-
     /**
      * @return array{
      *     employee_id: int|null,
@@ -961,43 +843,6 @@ trait ManagesCarePlanReferrals
             $this->carePlan,
             $employeeContext
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $dbData
-     */
-    protected function finalizeSignedReferral(array $dbData, string $kind, CarePlanActivity $activity, bool $alreadyPersisted = false, bool $alreadyExists = false): void
-    {
-        if (!$alreadyPersisted) {
-            if ($kind === 'service_request') {
-                app(ReferralRequestLifecycleService::class)->saveServiceRequest($dbData, $this->carePlan->personId);
-            } else {
-                MedicalEventsRepository::deviceRequest()->store($dbData, $this->carePlan->person_id);
-            }
-        }
-
-        if ($activity->status === 'scheduled') {
-            Repository::carePlanActivity()->updateById($activity->id, ['status' => 'in-progress']);
-        }
-
-        $this->showSignatureModal = false;
-        $documentLabel = $kind === 'device_request'
-            ? __('Електронний рецепт на медичні вироби')
-            : __('Електронне направлення');
-        $finalStatusCode = strtolower((string) ($dbData['status'] ?? ''));
-        if (in_array($finalStatusCode, ['pending', 'processing'], true)) {
-
-            Session::flash('warning', $documentLabel.__(' прийнято в обробку ЕСОЗ. Фінальний статус з’явиться після завершення асинхронної задачі.'));
-        } elseif ($alreadyExists) {
-            $this->flashUserSuccess($documentLabel.__(' вже існував у ЕСОЗ. Локальні дані синхронізовано.'));
-        } else {
-            $message = __('care-plan.referral_submission_confirmed');
-            if (filled($dbData['request_number'] ?? null)) {
-                $message .= ' '.__('care-plan.document_number', ['number' => $dbData['request_number']]);
-            }
-            $this->flashUserSuccess($message);
-        }
-        $this->refreshCarePlan();
     }
 
     protected function resolveReferralCategoryLabel(string $category): string

@@ -154,7 +154,7 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'sign_servicerequest' || $this->actionType === 'sign_devicerequest') {
+        if ($this->actionType === 'sign_devicerequest') {
             if (!method_exists($this, 'signReferral')) {
                 Session::flash('error', __('care-plan.unexpected_error'));
                 $this->showSignatureModal = false;

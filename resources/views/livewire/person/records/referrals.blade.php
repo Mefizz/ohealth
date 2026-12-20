@@ -25,6 +25,10 @@
             :person-id="$personId"
             :key="'service-request-memo-' . $personId"
         />
+        <livewire:service-request-request.service-request-request-submission
+            :person-id="$personId"
+            :key="'service-request-request-submission-' . $personId"
+        />
     @endif
     @if ($syncBatchId !== null)
         <div wire:poll.5s="checkSyncStatus" role="status">{{ __('referrals.messages.sync_running') }}</div>
@@ -231,7 +235,11 @@
                                                     type="button"
                                                     class="dropdown-item"
                                                     @click="close($refs.button)"
-                                                    wire:click="openSign('{{ $referral['uuid'] }}', '{{ $referral['kind'] }}')"
+                                                    @if ($referral['kind'] === 'service_request')
+                                                        wire:click="$dispatch('sign-service-request-request', { uuid: '{{ $referral['uuid'] }}' })"
+                                                    @else
+                                                        wire:click="openDeviceRequestSigning('{{ $referral['uuid'] }}')"
+                                                    @endif
                                                 >
                                                     @icon('Edit3', 'w-5 h-5 text-gray-500')
                                                     {{ __('forms.sign') }}
@@ -485,6 +493,4 @@
             </div>
         </div>
     </div>
-
-    <x-signature-modal method="sign" :only-actions="['sign_referral']" />
 </x-layouts.patient>

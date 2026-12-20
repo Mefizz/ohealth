@@ -136,44 +136,11 @@ abstract class CarePlanComponent extends Component
     #[Locked]
     public array $activePrescriptions = [];
 
-    // Outgoing Referral State Variables
-    public bool $showReferralDrawer = false;
-    public array $referralForm = [];
-
-    #[Locked]
-    public ?array $referralSelectedActivity = null;
-
-    #[Locked]
-    public float $referralRemainingQty = 0.0;
-
-    #[Locked]
-    public bool $referralShowRemainingQtyWarning = false;
-
-    #[Locked]
-    public string $referralWarningMessage = '';
-
     #[Locked]
     public ?string $referralRequestIdToSign = null;
 
     #[Locked]
     public array $activeReferrals = [];
-
-    #[Locked]
-    public string $referralServiceCategory = '';
-
-    #[Locked]
-    public string $referralServiceType = 'service';
-
-    #[Locked]
-    public array $referralCategoryOptions = [];
-
-    /** Package step for device eRx (packaging_count); 0 when unknown / service referral. */
-    #[Locked]
-    public int $referralDevicePackageQty = 0;
-
-    /** @var list<array{uuid: string, label: string, raw: string}> */
-    #[Locked]
-    public array $referralAuthMethods = [];
 
     // Search and selection parameters
     public string $searchQuery = '';

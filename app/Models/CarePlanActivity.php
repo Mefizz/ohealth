@@ -239,6 +239,17 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Whether the activity is signed in eHealth and still carried out, so that requests can be based on it.
+     * Activities received from eHealth keep its spelling of the status in progress.
+     *
+     * @return bool
+     */
+    public function isOpenForRequests(): bool
+    {
+        return in_array(str_replace('_', '-', (string) $this->status), [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS], true);
+    }
+
+    /**
      * Mark the scheduled activity as in progress once a request based on it is created in eHealth.
      *
      * @return void

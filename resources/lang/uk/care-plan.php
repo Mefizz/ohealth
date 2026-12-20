@@ -158,6 +158,8 @@ return [
     'document_type_service_referral' => 'Електронне направлення на послугу',
     'document_type_device_eprescription' => 'Електронний рецепт на медичні вироби',
     'referral_already_in_ehealth_synced' => ':document уже створено в ЕСОЗ. Локальні дані синхронізовано.',
+    'referral_activity_unavailable' => 'Направлення можна виписати лише за підписаним призначенням, яке ще не завершено й не скасовано.',
+    'referral_remaining_quantity' => 'Залишок за призначенням: :quantity од.',
     'referral_unsigned_draft_found' => 'Знайдено непідписаний документ «:document». Перевірте дані, дату й час перед підписанням.',
     'create_referral' => 'Створити направлення',
     'device_remaining_below_packaging' => 'У призначенні залишок :remaining шт., а мінімальна упаковка — :count шт. Збільште кількість у призначенні плану лікування в ЕСОЗ.',

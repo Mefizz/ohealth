@@ -35,16 +35,20 @@
             :person-id="$carePlan->personId"
             :key="'service-request-request-submission-' . $activity->id"
         />
+        @can('manageActivities', $carePlan)
+            <livewire:service-request-request.care-plan-service-request-request
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-request-request-' . $activity->id"
+            />
+        @endcan
     @endif
 
     <div
         x-data="{
         showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live,
-        showReferralDrawer: @entangle('showReferralDrawer').live,
     }"
         @close-drawers.window="
             showEPrescriptionDrawer = false;
-            showReferralDrawer = false;
         "
         class="form shift-content space-y-6 px-4"
     >
@@ -96,11 +100,15 @@
                     </button>
                 @endif
                 @if ($resolvedKind === 'device_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
+                    <button type="button" class="button-primary" wire:click="openDeviceRequestForm({{ $activity->id }})">
                         {{ __('care-plan.issue_device_eprescription') }}
                     </button>
                 @elseif ($resolvedKind === 'service_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
+                    <button
+                        type="button"
+                        class="button-primary"
+                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
+                    >
                         {{ __('care-plan.create_referral') }}
                     </button>
                 @endif
@@ -162,6 +170,5 @@
         @endif
 
         @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
-        @include('livewire.care-plan.parts.modals.referral-form-drawer')
     </div>
 </section>

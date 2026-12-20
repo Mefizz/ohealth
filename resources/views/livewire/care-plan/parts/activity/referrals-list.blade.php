@@ -102,7 +102,7 @@
                                     class="flex items-center gap-1 text-green-500 transition-colors hover:text-green-600 dark:text-green-400 dark:hover:text-green-300"
                                     title="Підписати КЕП"
                                     @if ($referralKind === 'service_request')
-                                        wire:click="initReferralForm({{ $activity->id }})"
+                                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
                                     @else
                                         wire:click="openSignatureModal('sign_devicerequest', null, '{{ $referral['uuid'] }}')"
                                     @endif

@@ -4,10 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Concerns;
 
-use App\Classes\eHealth\EHealth;
-use App\Core\Arr;
 use App\Enums\CarePlanStatus;
-use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
@@ -17,34 +14,22 @@ use App\Services\MedicalEvents\CarePlanActivityEHealthGuard;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use Carbon\Carbon;
-use Carbon\CarbonImmutable;
 use Exception;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
-use Livewire\Attributes\Computed;
 use RuntimeException;
 use Throwable;
 
 trait ManagesCarePlanReferrals
 {
-    #[Computed]
-    public function referralPriorityOptions(): array
-    {
-        $name = ($this->referralForm['kind'] ?? '') === 'device_request'
-            ? 'device_request_priority'
-            : 'SERVICE_REQUEST_PRIORITY';
-
-        return dictionary()->basics()->byName($name)->asCodeDescription()->all();
-    }
-
-    public function initReferralForm(int $activityId): void
+    /**
+     * Open the page issuing the electronic prescription of a medical device for the activity.
+     *
+     * @param  int  $activityId
+     * @return void
+     */
+    public function openDeviceRequestForm(int $activityId): void
     {
         $this->authorizeCarePlanActivityWrite();
 
@@ -78,8 +63,7 @@ trait ManagesCarePlanReferrals
             return;
         }
 
-        $resolvedKind = $activity->resolvedKind();
-        if (!in_array($resolvedKind, ['service_request', 'device_request'], true)) {
+        if ($activity->resolvedKind() !== 'device_request') {
             Session::flash('error', __('care-plan.referral_wrong_activity_kind'));
 
             return;
@@ -93,353 +77,12 @@ trait ManagesCarePlanReferrals
             return;
         }
 
-        if ($resolvedKind === 'device_request') {
-            $this->redirectRoute('persons.device-requests.create', [
-                'legalEntity' => legalEntity(),
-                'person' => $this->carePlan->person,
-                'carePlan' => $this->carePlan->id,
-                'activity' => $activity->id,
-            ]);
-
-            return;
-        }
-
-        $existingDraft = app(ReferralRequestLifecycleService::class)->findDraftByActivity($activity);
-        if ($existingDraft) {
-            if (app(ReferralRequestLifecycleService::class)->trySyncDraftFromEHealth($this->carePlan, $activity, $existingDraft, $resolvedKind)) {
-                if ($activity->status === 'scheduled') {
-                    Repository::carePlanActivity()->updateById($activity->id, ['status' => 'in-progress']);
-                }
-                $this->refreshCarePlan();
-                $documentLabel = $resolvedKind === 'device_request'
-                    ? __('care-plan.document_type_device_eprescription')
-                    : __('care-plan.document_type_service_referral');
-                Session::flash('success', __('care-plan.referral_already_in_ehealth_synced', ['document' => $documentLabel]));
-
-                return;
-            }
-
-            $this->referralRequestIdToSign = $existingDraft->uuid;
-            $documentLabel = $resolvedKind === 'device_request'
-                ? __('care-plan.document_type_device_eprescription')
-                : __('care-plan.document_type_service_referral');
-            Session::flash('info', __('care-plan.referral_unsigned_draft_found', ['document' => $documentLabel]));
-        }
-
-        $this->showSignatureModal = false;
-        $this->resetValidation();
-        $this->referralWarningMessage = '';
-        $this->referralDevicePackageQty = 0;
-
-        // Calculate remaining quantity
-        $activityQty = (float) ($activity->quantity ?? 0);
-        $issuedQty = app(ReferralRequestLifecycleService::class)->sumIssuedQuantity($activity);
-        $this->referralRemainingQty = $activity->quantity === null
-            ? 1.0
-            : max(0.0, $activityQty - $issuedQty);
-
-        $defaultQuantity = min($this->referralRemainingQty, 1.0);
-        if ($resolvedKind === 'device_request') {
-            $this->referralDevicePackageQty = $this->resolveDevicePackageQuantity($activity);
-            if ($this->referralDevicePackageQty <= 0) {
-                Session::flash('error', __('care-plan.device_package_qty_unknown'));
-
-                return;
-            }
-
-            if ($this->referralRemainingQty < $this->referralDevicePackageQty) {
-                Session::flash('error', __('care-plan.device_remaining_below_packaging', [ 'remaining' => $this->referralRemainingQty, 'count' => $this->referralDevicePackageQty, ]));
-
-                return;
-            }
-
-            // Default to one package; never fall back to 1 piece when package > 1.
-            $defaultQuantity = (float) $this->referralDevicePackageQty;
-        }
-
-        $code = $activity->productCodeableConcept ?? $activity->productReference ?? 'од.';
-
-        $activityResource = Repository::carePlanActivity()->getResource($activity);
-        $this->referralServiceType = data_get($activityResource, 'detail.productReference.identifier.type.coding.0.code', 'service');
-        $this->referralCategoryOptions = [];
-        if ($this->referralServiceType === 'service_group') {
-            try {
-                $group = dictionary()->services()->flattened()->firstWhere('id', $activity->productReference);
-                if (($group['type'] ?? '') !== 'service_group' || empty($group['request_allowed'])) {
-                    Session::flash('error', __('care-plan.service_group_referral_not_allowed'));
-
-                    return;
-                }
-                $this->referralCategoryOptions = dictionary()->basics()
-                    ->byName('eHealth/SNOMED/service_request_categories')->asCodeDescription()
-                    ->except('transfer_of_care')->all(); // Transfers use the encounter discharge flow.
-                if ($this->referralCategoryOptions === []) {
-                    Session::flash('error', __('care-plan.referral_categories_unavailable'));
-
-                    return;
-                }
-            } catch (Throwable $exception) {
-                report($exception);
-                Session::flash('error', __('care-plan.referral_categories_unavailable'));
-
-                return;
-            }
-        }
-        $category = $resolvedKind === 'service_request' && $this->referralServiceType !== 'service_group'
-            ? $this->resolveServiceCategory((string) $activity->productReference)
-            : null;
-
-        $this->referralServiceCategory = $category ?? ($this->referralServiceType === 'service_group' ? '' : 'procedure');
-
-        $schedule = $activityResource['detail']['scheduledPeriod'] ?? [];
-        $draftData = $existingDraft ? MedicalEventsRepository::serviceRequest()->formData($existingDraft) : [];
-        if ($this->referralServiceType === 'service_group') {
-            $this->referralServiceCategory = $draftData['category'] ?? '';
-        }
-        $occurrenceDates = $this->resolveReferralOccurrenceDates(
-            isset($schedule['start']) ? Carbon::parse($schedule['start'], 'UTC')->setTimezone(config('app.timezone')) : null,
-            isset($schedule['end']) ? Carbon::parse($schedule['end'], 'UTC')->setTimezone(config('app.timezone')) : null
-        );
-        if ($existingDraft) {
-            foreach (['started_at' => 'start', 'ended_at' => 'end'] as $field => $boundary) {
-                if (!empty($draftData[$field])) {
-                    $instant = CarbonImmutable::parse($draftData[$field], 'UTC')->setTimezone(config('app.timezone'));
-                    $occurrenceDates[$field] = $instant->format('d.m.Y');
-                    $occurrenceDates[$boundary.'_time'] = $instant->format('H:i');
-                }
-            }
-        }
-
-        $reasonReference = [];
-        $grounds = collect($this->availableConditions)->concat($this->availableReports)->concat($this->availableObservations)->keyBy('uuid');
-        $activity->reasonReferences()->with('type.coding')->get()->each(function ($identifier) use (&$reasonReference, $grounds) {
-            $typeCode = $identifier->type->first()?->coding?->first()?->code ?? 'condition';
-            $reasonReference[] = [
-                'type' => $typeCode,
-                'uuid' => $identifier->value,
-                'name' => $grounds->get($identifier->value)['name'] ?? $identifier->displayValue ?? __('care-plan.ground_name_unavailable'),
-            ];
-        });
-
-        $informWith = '';
-        $this->referralAuthMethods = [];
-        try {
-            $authMethods = EHealth::person()->getAuthMethods($this->carePlan->person->uuid)->getData();
-            if (is_array($authMethods)) {
-                $this->referralAuthMethods = collect($authMethods)->map(static function (array $method): array {
-                    $uuid = (string) ($method['id'] ?? $method['uuid'] ?? '');
-                    $type = (string) ($method['type'] ?? '');
-                    $value = (string) ($method['phone_number'] ?? $method['value'] ?? '');
-
-                    return [
-                        'uuid' => $uuid,
-                        'label' => trim($type.($value !== '' ? ' · '.$value : '')),
-                        'raw' => $uuid !== '' ? "{$uuid}|{$type}|{$value}" : '',
-                    ];
-                })->filter(static fn (array $m): bool => $m['uuid'] !== '')->values()->all();
-
-                if ($this->referralAuthMethods !== []) {
-                    $informWith = $this->referralAuthMethods[0]['raw'];
-                }
-            }
-        } catch (Throwable $e) {
-            Log::warning('CarePlanShow: failed to load auth methods for referral: '.$e->getMessage());
-        }
-
-        $this->referralForm = [
-            'activity_id' => $activity->id,
-            'kind' => $resolvedKind,
-            'code' => $code,
-            'code_label' => $this->resolveReferralServiceLabel($activity),
-            'quantity' => $defaultQuantity,
-            'started_at' => $occurrenceDates['started_at'],
-            'ended_at' => $occurrenceDates['ended_at'],
-            'start_time' => $occurrenceDates['start_time'],
-            'end_time' => $occurrenceDates['end_time'],
-            'priority' => 'routine',
-            'intent' => 'order',
-            'category' => $this->referralServiceCategory,
-            'category_label' => $this->resolveReferralCategoryLabel($this->referralServiceCategory),
-            'note' => '',
-            'patient_instruction' => '',
-            'reason_reference' => $reasonReference,
-            'inform_with' => $informWith,
-            'program_id' => $activity->program ?? '',
-            'supporting_info' => []
-        ];
-
-        if ($existingDraft) {
-            $this->referralForm = array_replace($this->referralForm, Arr::only($draftData, [
-                'quantity', 'priority', 'intent', 'note', 'patient_instruction', 'inform_with', 'supporting_info',
-            ]));
-        }
-
-        $this->referralShowRemainingQtyWarning = false;
-        $this->referralSelectedActivity = $activity->toArray();
-        $this->showReferralDrawer = true;
-    }
-
-    public function saveReferralDraft(): void
-    {
-        $this->validateReferral(false);
-    }
-
-    public function validateReferral(bool $sign = true): void
-    {
-        $plan = Repository::carePlan()->findById($this->carePlan->id);
-        if (Auth::user()->cannot('manageActivities', $plan)) {
-            Session::flash('error', __('care-plan.policy.manage_activities_denied'));
-
-            return;
-        }
-        if (!$sign && ($this->referralForm['kind'] ?? null) !== 'service_request') {
-            Session::flash('error', __('care-plan.referral_wrong_activity_kind'));
-
-            return;
-        }
-
-        $this->referralWarningMessage = '';
-        $this->referralShowRemainingQtyWarning = false;
-
-        if ($this->referralForm['kind'] === 'service_request' && $this->referralServiceType !== 'service_group') {
-            $this->referralForm['category'] = $this->referralServiceCategory ?: ($this->referralForm['category'] ?? 'procedure');
-        }
-
-        $rules = [
-            'referralForm.started_at' => 'required|date_format:d.m.Y',
-            'referralForm.ended_at' => 'required|date_format:d.m.Y',
-            'referralForm.start_time' => 'required|date_format:H:i',
-            'referralForm.end_time' => 'required|date_format:H:i',
-            'referralForm.quantity' => 'required|numeric|min:0.01',
-            'referralForm.priority' => ['required', Rule::in(array_keys($this->referralPriorityOptions()))],
-        ];
-
-        if ($this->referralForm['kind'] === 'service_request') {
-            $rules['referralForm.category'] = $this->referralServiceType === 'service_group'
-                ? ['required', 'string', Rule::in(array_keys($this->referralCategoryOptions))]
-                : 'required|string';
-        }
-
-        $this->validate($rules);
-        $period = $this->referralOccurrencePeriod();
-
-        if ($this->referralForm['kind'] === 'service_request') {
-            $activityProgram = $this->referralSelectedActivity['program'] ?? null;
-            $this->referralForm['program_id'] = !empty($activityProgram) ? $activityProgram : null;
-        }
-
-        $qty = (float) $this->referralForm['quantity'];
-        if ($qty > $this->referralRemainingQty) {
-            $this->referralShowRemainingQtyWarning = true;
-            $this->referralWarningMessage = __('Кількість перевищує залишок за призначенням (') . $this->referralRemainingQty . ')';
-            $this->flashUserError(__('Кількість перевищує залишок за призначенням.'));
-
-            return;
-        }
-
-        if (
-            ($this->referralForm['kind'] ?? '') === 'device_request'
-            && $this->referralDevicePackageQty <= 0
-        ) {
-            $message = __('care-plan.device_package_qty_unknown');
-            $this->referralWarningMessage = $message;
-            $this->flashUserError($message);
-
-            return;
-        }
-
-        if (
-            ($this->referralForm['kind'] ?? '') === 'device_request'
-            && $this->referralDevicePackageQty > 0
-            && ((int) $qty % $this->referralDevicePackageQty) !== 0
-        ) {
-            $message = __('care-plan.device_quantity_packaging', ['count' => $this->referralDevicePackageQty]);
-            $this->referralWarningMessage = $message;
-            $this->flashUserError($message);
-
-            return;
-        }
-
-        // Propose to sign
-        $this->showReferralDrawer = false;
-
-        try {
-            $activity = $this->ownedActivity((int) $this->referralForm['activity_id']);
-        } catch (ModelNotFoundException) {
-            Session::flash('error', __('care-plan.document_context_unavailable'));
-            $this->showSignatureModal = false;
-            $this->actionType = '';
-
-            return;
-        }
-        if ($sign && $activity && $this->referralForm['kind'] === 'device_request') {
-            $existingDraft = app(ReferralRequestLifecycleService::class)->findDraftByActivity($activity);
-            if ($existingDraft && app(ReferralRequestLifecycleService::class)->trySyncDraftFromEHealth(
-                $this->carePlan,
-                $activity,
-                $existingDraft,
-                $this->referralForm['kind']
-            )) {
-                $this->refreshCarePlan();
-                Session::flash('success', __('care-plan.referral_already_in_ehealth_synced', [
-                    'document' => __('care-plan.document_type_service_referral'),
-                ]));
-
-                return;
-            }
-        }
-
-        try {
-            $this->carePlan = Repository::carePlan()->findById($this->carePlan->id);
-
-            $employeeContext = app(ReferralRequestLifecycleService::class)->resolveEmployeeContext(
-                $this->carePlan,
-                $activity,
-                Auth::user()?->activeDoctorEmployee()?->id
-            );
-
-            $this->referralRequestIdToSign = app(ReferralRequestLifecycleService::class)->createCarePlanDraft(
-                $this->carePlan,
-                array_replace($this->referralForm, $period),
-                $qty,
-                $employeeContext,
-                prequalify: $sign && $this->referralForm['kind'] === 'device_request'
-            );
-            if (!$sign) {
-                $this->showReferralDrawer = true;
-                $this->showSignatureModal = false;
-                $this->actionType = '';
-                Session::flash('success', __('referrals.draft_saved'));
-
-                return;
-            }
-            if ($this->referralForm['kind'] === 'service_request') {
-                $this->dispatch('sign-service-request-request', uuid: $this->referralRequestIdToSign);
-
-                return;
-            }
-            $this->assertReferralOccurrencePeriod($period);
-            $this->openSignatureModal('sign_devicerequest');
-            Session::flash('success', __('care-plan.referral_request_created'));
-        } catch (ValidationException $exception) {
-            $this->showReferralDrawer = true;
-            $this->showSignatureModal = false;
-            $this->actionType = '';
-            $this->flashUserError($exception->validator->errors()->first());
-
-            throw $exception;
-        } catch (EHealthValidationException $exception) {
-            $exception->report();
-            $this->showReferralDrawer = true;
-            $this->flashUserError($exception->getTranslatedMessage());
-        } catch (Exception $exception) {
-            $this->showReferralDrawer = true;
-            Log::error('CarePlanShow: failed to create referral request: ' . $exception->getMessage());
-            $kindLabel = ($this->referralForm['kind'] ?? '') === 'device_request'
-                ? __('електронний рецепт на медичні вироби')
-                : __('заявку на направлення');
-            $this->flashUserError(__('Не вдалося створити ').$kindLabel.': '.$exception->getMessage());
-        }
+        $this->redirectRoute('persons.device-requests.create', [
+            'legalEntity' => legalEntity(),
+            'person' => $this->carePlan->person,
+            'carePlan' => $this->carePlan->id,
+            'activity' => $activity->id,
+        ]);
     }
 
     /**
@@ -593,33 +236,6 @@ trait ManagesCarePlanReferrals
         return __('care-plan.service_name_unavailable');
     }
 
-    protected function resolveServiceCategory(string $serviceId): ?string
-    {
-        try {
-            $catalog = dictionary()->services()->all();
-
-            if (!is_array($catalog)) {
-                return null;
-            }
-
-            $category = $this->findServiceCategoryInCatalog($catalog, $serviceId);
-
-            return $category !== null ? (string) $category : null;
-        } catch (Exception $exception) {
-            Log::warning('CarePlanShow: failed to resolve service category: ' . $exception->getMessage());
-        }
-
-        return null;
-    }
-
-    /**
-     * @param  array<mixed>  $nodes
-     */
-    protected function findServiceCategoryInCatalog(array $nodes, string $serviceId): ?string
-    {
-        return $this->findServiceInCatalog($nodes, $serviceId)['category'] ?? null;
-    }
-
     protected function findServiceInCatalog(array $nodes, string $serviceId): ?array
     {
         foreach ($nodes as $node) {
@@ -642,164 +258,6 @@ trait ManagesCarePlanReferrals
         }
 
         return null;
-    }
-
-    /**
-     * @return array{started_at: string, ended_at: string}
-     */
-    protected function resolveReferralOccurrenceDates(?Carbon $scheduledStart, ?Carbon $scheduledEnd): array
-    {
-        $minStart = now()->addMinutes(30)->startOfMinute();
-        $start = $scheduledStart && $scheduledStart->greaterThan($minStart)
-            ? $scheduledStart->copy()
-            : $minStart->copy();
-        $end = $scheduledEnd?->copy() ?? $start->copy()->addMonths(3);
-
-        return [
-            'started_at' => $start->format('d.m.Y'),
-            'ended_at' => $end->format('d.m.Y'),
-            'start_time' => $start->format('H:i'),
-            'end_time' => $end->format('H:i'),
-        ];
-    }
-
-    protected function referralOccurrencePeriod(): array
-    {
-        $start = CarbonImmutable::createFromFormat(
-            '!d.m.Y H:i',
-            $this->referralForm['started_at'].' '.$this->referralForm['start_time'],
-            config('app.timezone')
-        );
-        $end = CarbonImmutable::createFromFormat(
-            '!d.m.Y H:i',
-            $this->referralForm['ended_at'].' '.$this->referralForm['end_time'],
-            config('app.timezone')
-        );
-        foreach (['start_time' => $start, 'end_time' => $end] as $field => $date) {
-            if ($date->format('H:i') !== $this->referralForm[$field]) {
-                throw ValidationException::withMessages([
-                    'referralForm.'.$field => __('referrals.period_fields.nonexistent_time'),
-                ]);
-            }
-        }
-        $period = ['started_at' => $start->toIso8601String(), 'ended_at' => $end->toIso8601String()];
-        $this->assertReferralOccurrencePeriod($period);
-
-        return $period;
-    }
-
-    protected function assertReferralOccurrencePeriod(array $period): void
-    {
-        $serverNow = CarbonImmutable::now();
-        $rules = [
-            'referralForm.start_time' => ['required', 'date', 'after_or_equal:'.$serverNow->toIso8601String()],
-            'referralForm.ended_at' => ['required', 'date', 'after_or_equal:referralForm.start_time'],
-        ];
-        if (array_key_exists('priority', $period)) {
-            $rules['referralForm.priority'] = ['required', Rule::in(array_keys($this->referralPriorityOptions()))];
-        }
-        $validator = Validator::make(['referralForm' => [
-            'start_time' => $period['started_at'] ?? null,
-            'ended_at' => $period['ended_at'] ?? null,
-            'priority' => $period['priority'] ?? null,
-        ]], $rules, [
-            'referralForm.start_time.after_or_equal' => __('errors.ehealth.messages.occurrence_start_in_past').' '.__('referrals.period_fields.comparison_context', [
-                'start' => $period['started_at'] ?? '',
-                'now' => $serverNow->toIso8601String(),
-            ]),
-            'referralForm.ended_at.after_or_equal' => __('errors.ehealth.messages.period_end_before_start'),
-        ]);
-        if ($validator->fails() && isset($validator->failed()['referralForm.start_time']['AfterOrEqual'])) {
-            Log::notice('Care plan referral start is in the past', [
-                'draft_uuid' => $this->referralRequestIdToSign,
-                'start' => $period['started_at'] ?? null,
-                'end' => $period['ended_at'] ?? null,
-                'server_now' => $serverNow->toIso8601String(),
-                'timezone' => config('app.timezone'),
-            ]);
-        }
-        $validator->validate();
-    }
-
-    /**
-     * Resolve device packaging_count from eHealth device definition (package step for eRx).
-     */
-    protected function resolveDevicePackageQuantity(CarePlanActivity $activity): int
-    {
-        $reference = (string) ($activity->productReference ?? '');
-        if ($reference === '') {
-            return 0;
-        }
-
-        try {
-            $device = $this->findDeviceDefinitionByReference($reference, $activity->program);
-
-            if (!is_array($device)) {
-                return 0;
-            }
-
-            $packaging = $device['packaging'] ?? null;
-            $count = is_array($packaging)
-                ? (int) ($packaging['packaging_count'] ?? $packaging['packagingCount'] ?? 0)
-                : 0;
-
-            return max(0, $count);
-        } catch (Throwable $exception) {
-            Log::warning('CarePlanShow: failed to resolve device package quantity: '.$exception->getMessage());
-
-            return 0;
-        }
-    }
-
-    /**
-     * @return array<string, mixed>|null
-     */
-    private function findDeviceDefinitionByReference(string $reference, ?string $programId): ?array
-    {
-        try {
-            $data = EHealth::deviceDefinition()->getById($reference)->getData();
-            if (is_array($data) && (isset($data['id']) || isset($data['uuid']))) {
-                return $data;
-            }
-            if (isset($data[0]) && is_array($data[0])) {
-                return $data[0];
-            }
-        } catch (Throwable $exception) {
-            Log::debug('CarePlanShow: device definition getById failed: '.$exception->getMessage(), [
-                'uuid' => $reference,
-            ]);
-        }
-
-        $filters = ['page_size' => 100];
-        if (!empty($programId)) {
-            $filters['medical_program_id'] = $programId;
-        }
-
-        $page = 1;
-        $maxPages = 10;
-
-        do {
-            $filters['page'] = $page;
-            $response = EHealth::deviceDefinition()->getMany($filters);
-            $device = collect($response->getData())->first(
-                static fn (array $item): bool => (string) ($item['id'] ?? $item['uuid'] ?? '') === $reference
-            );
-
-            if (is_array($device)) {
-                return $device;
-            }
-
-            $paging = $response->getPaging();
-            $totalPages = (int) ($paging['total_pages'] ?? 1);
-            $page++;
-        } while ($page <= $totalPages && $page <= $maxPages);
-
-        return null;
-    }
-
-    protected function flashUserError(string $message): void
-    {
-        Session::flash('error', $message);
     }
 
     /**
@@ -845,10 +303,4 @@ trait ManagesCarePlanReferrals
         );
     }
 
-    protected function resolveReferralCategoryLabel(string $category): string
-    {
-        $key = 'care-plan.referral_category.' . $category;
-
-        return Lang::has($key) ? __($key) : $category;
-    }
 }

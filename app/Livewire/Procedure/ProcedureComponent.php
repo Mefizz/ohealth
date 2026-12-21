@@ -107,6 +107,13 @@ class ProcedureComponent extends Component
      */
     public array $procedureEmployees = [];
 
+    /**
+     * Employees of the authorized user the procedure can be recorded by, ordered by role priority.
+     *
+     * @var array<int, array{uuid: string, name: string, position: string|null}>
+     */
+    public array $writerEmployees = [];
+
     public array $availableReferrals = [];
 
     public bool $showSignatureModal = false;
@@ -221,6 +228,14 @@ class ProcedureComponent extends Component
             ])
             ->values()
             ->toArray();
+
+        $this->writerEmployees = Auth::user()->getProcedureWriterEmployees()
+            ->map(static fn (Employee $employee): array => [
+                'uuid' => $employee->uuid,
+                'name' => $employee->fullName,
+                'position' => $employee->position,
+            ])
+            ->toArray();
     }
 
     public function openSignatureModal(array $procedureData): void
@@ -234,7 +249,9 @@ class ProcedureComponent extends Component
         ?string $procedureUuid = null,
     ): array {
         $uuids = [
-            'employee' => Auth::user()->getProcedureWriterEmployee()->uuid,
+            'employee' => Auth::user()
+                ->getProcedureWriterEmployee($validatedData['procedure']['writerEmployeeUuid'] ?? null)
+                ->uuid,
             'procedure' => $procedureUuid ?? Str::uuid()->toString(),
         ];
 

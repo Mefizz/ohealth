@@ -67,7 +67,10 @@ class DiagnosticReportCreate extends DiagnosticReportComponent
             $uuid = data_get($this->form->diagnosticReport, 'basedOnIdentifier');
 
             if (data_get($this->form->diagnosticReport, 'referralType') === 'electronic' && filled($uuid)) {
-                $this->storeElectronicReferralIfMissing($uuid, Auth::user()->getDiagnosticReportWriterEmployee());
+                $this->storeElectronicReferralIfMissing(
+                    $uuid,
+                    Auth::user()->getDiagnosticReportWriterEmployee(data_get($this->form->diagnosticReport, 'writerEmployeeUuid'))
+                );
             }
 
             $diagnosticReportId = Repository::diagnosticReport()

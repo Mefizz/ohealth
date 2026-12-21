@@ -61,6 +61,11 @@ class DiagnosticReportForm extends BaseForm
         $effectiveType = data_get($this->diagnosticReport, 'effectiveType');
 
         return [
+            'diagnosticReport.writerEmployeeUuid' => [
+                'nullable',
+                'uuid',
+                Rule::in(Auth::user()->getDiagnosticReportWriterEmployees()->pluck('uuid')->all())
+            ],
             'diagnosticReport.isReferralAvailable' => ['nullable', 'boolean'],
             'diagnosticReport.referralType' => [
                 Rule::requiredIf($isReferralAvailable),
@@ -83,7 +88,9 @@ class DiagnosticReportForm extends BaseForm
                 'string',
                 new InDictionary('eHealth/diagnostic_report_categories'),
                 function (string $attribute, mixed $value, Closure $fail): void {
-                    $employeeType = Auth::user()->getDiagnosticReportWriterEmployee()?->employeeType;
+                    $employeeType = Auth::user()
+                        ->getDiagnosticReportWriterEmployee(data_get($this->diagnosticReport, 'writerEmployeeUuid'))
+                        ?->employeeType;
 
                     if (
                         $employeeType === Role::LABORANT->value

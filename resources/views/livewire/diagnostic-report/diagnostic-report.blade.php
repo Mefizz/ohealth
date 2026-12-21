@@ -27,7 +27,7 @@
         class="form shift-content"
         x-data="{
             modalDiagnosticReport: new DiagnosticReport(@js($this->form->diagnosticReport), @js(auth()->user()->getDiagnosticReportWriterEmployee()?->uuid)),
-            defaultDiagnosticReportPerformerEmployeeId: @js(auth()->user()->getDiagnosticReportWriterEmployee()?->uuid),
+            defaultDiagnosticReportPerformerEmployeeId: @js(($this->form->diagnosticReport['writerEmployeeUuid'] ?? null) ?: auth()->user()->getDiagnosticReportWriterEmployee()?->uuid),
             equipmentOptions: @js($equipmentOptions),
             diagnosticReportEmployees: @js($employees),
             diagnosticReportCategoriesDictionary: $wire.dictionaries['eHealth/diagnostic_report_categories'],
@@ -264,6 +264,7 @@
             this.reportOriginText = '';
 
             this.divisionId = '';
+            this.writerEmployeeUuid = defaultPerformerEmployeeId ?? '';
             this.performerEmployeeIds = defaultPerformerEmployeeId ? [defaultPerformerEmployeeId] : [];
             this.resultsInterpreterEmployeeId = '';
             this.usedReferences = [];

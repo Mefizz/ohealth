@@ -75,6 +75,7 @@ return [
     'contacts' => 'Контакти',
     'le_contacts' => 'Контактні дані СГуСОЗ',
     'select' => 'Обрати',
+    'acting_position' => 'Від імені посади',
     'service' => 'Послуга',
     'active_to' => 'Активний до',
     'email_confirmation' => 'Підтвердження електронної пошти',

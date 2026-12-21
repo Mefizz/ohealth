@@ -443,23 +443,49 @@ class User extends Authenticatable implements MustVerifyEmail, OAuthenticatable
     }
 
     /**
-     * Get employee by priority with diagnostic_report:write permission.
+     * Get employee with diagnostic_report:write permission: the chosen one or the first by priority.
      *
+     * @param  string|null  $employeeUuid  Chosen employee; null takes the first by priority
      * @return Employee|null
      */
-    public function getDiagnosticReportWriterEmployee(): ?Employee
+    public function getDiagnosticReportWriterEmployee(?string $employeeUuid = null): ?Employee
     {
-        return $this->getWriterEmployeeByRolePriority(Role::DOCTOR, Role::SPECIALIST, Role::ASSISTANT, Role::LABORANT);
+        $employees = $this->getDiagnosticReportWriterEmployees();
+
+        return filled($employeeUuid) ? $employees->firstWhere('uuid', $employeeUuid) : $employees->first();
     }
 
     /**
-     * Get employee by priority with procedure:write permission.
+     * Get all employees with diagnostic_report:write permission, ordered by role priority.
      *
+     * @return Collection<int, Employee>
+     */
+    public function getDiagnosticReportWriterEmployees(): Collection
+    {
+        return $this->getWriterEmployeeCandidates(Role::DOCTOR, Role::SPECIALIST, Role::ASSISTANT, Role::LABORANT);
+    }
+
+    /**
+     * Get employee with procedure:write permission: the chosen one or the first by priority.
+     *
+     * @param  string|null  $employeeUuid  Chosen employee; null takes the first by priority
      * @return Employee|null
      */
-    public function getProcedureWriterEmployee(): ?Employee
+    public function getProcedureWriterEmployee(?string $employeeUuid = null): ?Employee
     {
-        return $this->getWriterEmployeeByRolePriority(Role::DOCTOR, Role::SPECIALIST, Role::ASSISTANT);
+        $employees = $this->getProcedureWriterEmployees();
+
+        return filled($employeeUuid) ? $employees->firstWhere('uuid', $employeeUuid) : $employees->first();
+    }
+
+    /**
+     * Get all employees with procedure:write permission, ordered by role priority.
+     *
+     * @return Collection<int, Employee>
+     */
+    public function getProcedureWriterEmployees(): Collection
+    {
+        return $this->getWriterEmployeeCandidates(Role::DOCTOR, Role::SPECIALIST, Role::ASSISTANT);
     }
 
     /**

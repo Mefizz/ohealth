@@ -5,6 +5,34 @@
 <fieldset class="fieldset">
     <legend class="legend">{{ __('forms.additional_info') }}</legend>
 
+    {{-- Acting position --}}
+    @if ($context === 'procedure' && count($writerEmployees) > 1)
+        <div class="form-row-2">
+            <div class="form-group group">
+                <label for="procedureWriterEmployee" class="mb-2 block text-sm font-medium text-gray-500 dark:text-gray-400">
+                    {{ __('forms.acting_position') }} *
+                </label>
+
+                <select
+                    x-model="modalProcedure.writerEmployeeUuid"
+                    id="procedureWriterEmployee"
+                    class="input-select peer"
+                    required
+                >
+                    @foreach ($writerEmployees as $employee)
+                        <option value="{{ $employee['uuid'] }}">
+                            {{ $employee['name'] }} — {{ $this->dictionaries['POSITION'][$employee['position']] ?? $employee['position'] }}
+                        </option>
+                    @endforeach
+                </select>
+
+                @error($procedureErrorPath . '.writerEmployeeUuid')
+                    <p class="text-error">{{ $message }}</p>
+                @enderror
+            </div>
+        </div>
+    @endif
+
     {{-- Procedure information source --}}
     <div class="mb-4 flex gap-20 md:mb-5">
         <h2 class="default-p font-bold">{{ __('medical-events.information_source') }}</h2>

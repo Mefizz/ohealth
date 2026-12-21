@@ -115,6 +115,12 @@ class DiagnosticReportEdit extends DiagnosticReportComponent
                 : $conclusionCode;
         }
 
+        $recordedByUuid = $diagnosticReport->recordedBy?->value;
+
+        if (collect($this->writerEmployees)->contains('uuid', $recordedByUuid)) {
+            $diagnosticReportData['writerEmployeeUuid'] = $recordedByUuid;
+        }
+
         $this->form->diagnosticReport = $diagnosticReportData;
 
         $this->form->observations = collect(Repository::observation()->getByDiagnosticReportId($this->diagnosticReportId))
@@ -220,7 +226,10 @@ class DiagnosticReportEdit extends DiagnosticReportComponent
             $uuid = data_get($this->form->diagnosticReport, 'basedOnIdentifier');
 
             if (data_get($this->form->diagnosticReport, 'referralType') === 'electronic' && filled($uuid)) {
-                $this->storeElectronicReferralIfMissing($uuid, Auth::user()->getDiagnosticReportWriterEmployee());
+                $this->storeElectronicReferralIfMissing(
+                    $uuid,
+                    Auth::user()->getDiagnosticReportWriterEmployee(data_get($this->form->diagnosticReport, 'writerEmployeeUuid'))
+                );
             }
 
             Repository::diagnosticReport()->sync(

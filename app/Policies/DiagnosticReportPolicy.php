@@ -117,9 +117,9 @@ class DiagnosticReportPolicy
             return Response::allow();
         }
 
-        $currentEmployeeUuid = $user->getDiagnosticReportWriterEmployee()?->uuid;
+        $writerEmployeeUuids = $user->getDiagnosticReportWriterEmployees()->pluck('uuid');
 
-        if (!$currentEmployeeUuid || $diagnosticReport->recordedBy?->value !== $currentEmployeeUuid) {
+        if (!$writerEmployeeUuids->contains($diagnosticReport->recordedBy?->value)) {
             return Response::denyWithStatus(404);
         }
 

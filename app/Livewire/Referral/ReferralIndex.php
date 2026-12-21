@@ -175,7 +175,7 @@ class ReferralIndex extends Component
 
         $this->takeIntoWorkForm->validate();
 
-        $employee = Auth::user()->getDiagnosticReportWriterEmployee();
+        $employee = Auth::user()->getDiagnosticReportWriterEmployee($this->takeIntoWorkForm->employeeUuid);
         if ($employee === null) {
             Session::flash('error', __('referrals.messages.executor_missing'));
 

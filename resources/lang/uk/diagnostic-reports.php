@@ -103,6 +103,7 @@ return [
 
     // Field names for :attribute in validation messages
     'attributes' => [
+        'writerEmployeeUuid' => 'посада, від імені якої створюється звіт',
         'categoryCode' => 'категорія діагностичного звіту',
         'codeValue' => 'послуга діагностичного звіту',
         'primarySource' => 'первинне джерело діагностичного звіту',

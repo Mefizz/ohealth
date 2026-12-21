@@ -33,6 +33,27 @@
                     <p class="text-error">{{ $message }}</p>
                 @enderror
             </div>
+            @php($employeeOptions = $takeIntoWorkForm->employeeOptions())
+            @if (count($employeeOptions) > 1)
+                <div class="form-group group mt-6">
+                    <select
+                        id="takeIntoWorkEmployee"
+                        wire:model="takeIntoWorkForm.employeeUuid"
+                        class="input-select peer w-full"
+                        required
+                    >
+                        @foreach ($employeeOptions as $employeeUuid => $name)
+                            <option value="{{ $employeeUuid }}">{{ $name }}</option>
+                        @endforeach
+                    </select>
+                    <label for="takeIntoWorkEmployee" class="label">
+                        {{ __('forms.acting_position') }}
+                    </label>
+                    @error('takeIntoWorkForm.employeeUuid')
+                        <p class="text-error">{{ $message }}</p>
+                    @enderror
+                </div>
+            @endif
             <div class="mt-8 flex flex-wrap items-center justify-start gap-4">
                 <button type="button" @click="show = false" class="button-minor">{{ __('forms.cancel') }}</button>
                 <button type="submit" wire:loading.attr="disabled" wire:target="process" class="button-primary">

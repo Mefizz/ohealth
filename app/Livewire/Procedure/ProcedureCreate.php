@@ -76,7 +76,10 @@ class ProcedureCreate extends ProcedureComponent
             $uuid = data_get($this->form->procedure, 'basedOnIdentifier');
 
             if (data_get($this->form->procedure, 'referralType') === 'electronic' && filled($uuid)) {
-                $this->storeElectronicReferralIfMissing($uuid, Auth::user()->getProcedureWriterEmployee());
+                $this->storeElectronicReferralIfMissing(
+                    $uuid,
+                    Auth::user()->getProcedureWriterEmployee(data_get($this->form->procedure, 'writerEmployeeUuid'))
+                );
             }
             $this->processReasonReferences($formattedData);
 

@@ -14,6 +14,7 @@ use App\Rules\InDictionary;
 use App\Rules\PrimarySourceRequiredForAssistant;
 use App\Rules\PastDateTime;
 use Closure;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use App\Models\Equipment;
 use App\Core\BaseForm;
@@ -48,6 +49,11 @@ class ProcedureForm extends BaseForm
         $isPrimarySourceTrue = data_get($this->procedure, 'primarySource') === true;
 
         return [
+            'procedure.writerEmployeeUuid' => [
+                'nullable',
+                'uuid',
+                Rule::in(Auth::user()->getProcedureWriterEmployees()->pluck('uuid')->all())
+            ],
             'procedure.uuid' => ['nullable', 'uuid'],
             'procedure.status' => ['required', Rule::in([
                 ProcedureStatus::COMPLETED->value,

@@ -274,6 +274,43 @@
         </div>
     @endif
 
+    {{-- Acting position --}}
+    @if ($context === 'diagnostic-report' && !$isEncounterContext && count($writerEmployees) > 1)
+        <div class="form-row-2">
+            <div class="form-group group">
+                <label for="diagnosticReportWriterEmployee" class="mb-2 block text-sm font-medium text-gray-500 dark:text-gray-400">
+                    {{ __('forms.acting_position') }} *
+                </label>
+
+                <select
+                    x-model="modalDiagnosticReport.writerEmployeeUuid"
+                    @change="
+                        modalDiagnosticReport.performerEmployeeIds = modalDiagnosticReport.performerEmployeeIds.map(
+                            (employeeId) =>
+                                String(employeeId) === String(defaultDiagnosticReportPerformerEmployeeId)
+                                    ? $event.target.value
+                                    : employeeId,
+                        );
+                        defaultDiagnosticReportPerformerEmployeeId = $event.target.value;
+                    "
+                    id="diagnosticReportWriterEmployee"
+                    class="input-select peer"
+                    required
+                >
+                    @foreach ($writerEmployees as $employee)
+                        <option value="{{ $employee['uuid'] }}">
+                            {{ $employee['name'] }} — {{ $this->dictionaries['POSITION'][$employee['position']] ?? $employee['position'] }}
+                        </option>
+                    @endforeach
+                </select>
+
+                @error($diagnosticReportErrorPath . '.writerEmployeeUuid')
+                    <p class="text-error">{{ $message }}</p>
+                @enderror
+            </div>
+        </div>
+    @endif
+
     {{-- Performer --}}
     <div class="form-row-2" x-show="modalDiagnosticReport.primarySource === true" x-cloak>
         <div class="form-group group">

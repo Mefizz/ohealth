@@ -486,9 +486,9 @@ class DiagnosticReportIndex extends BasePatientComponent
             return __('diagnostic-reports.messages.only_final_can_be_cancelled');
         }
 
-        $currentEmployeeUuid = Auth::user()?->getDiagnosticReportWriterEmployee()?->uuid;
+        $writerEmployeeUuids = Auth::user()?->getDiagnosticReportWriterEmployees()->pluck('uuid') ?? collect();
 
-        if (!$currentEmployeeUuid || $diagnosticReport->recordedBy?->value !== $currentEmployeeUuid) {
+        if (!$writerEmployeeUuids->contains($diagnosticReport->recordedBy?->value)) {
             return __('diagnostic-reports.messages.created_by_another_employee_cannot_be_cancelled');
         }
 

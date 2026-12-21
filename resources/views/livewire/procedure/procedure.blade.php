@@ -25,7 +25,7 @@
     <form
         class="form"
         x-data="{
-                modalProcedure: new Procedure(@js($this->form->procedure)),
+                modalProcedure: new Procedure(@js($this->form->procedure), @js(auth()->user()->getProcedureWriterEmployee()?->uuid)),
                 procedureEmployees: @js($procedureEmployees),
                 openServiceCatalog: false,
                 selectedServiceFromCatalog: null,
@@ -227,7 +227,7 @@
      * Representation of the user's personal procedure
      */
     class Procedure {
-        constructor(obj = null) {
+        constructor(obj = null, defaultWriterEmployeeId = '') {
             const now = new Date();
             const startTime = new Date(now.getTime() - 15 * 60 * 1000);
             const toFormattedDate = (date) => {
@@ -273,6 +273,7 @@
                 hour12: false,
             });
             this.performerEmployeeId = '';
+            this.writerEmployeeUuid = defaultWriterEmployeeId ?? '';
             this.performedType = 'period';
             this.performedDate = '';
             this.performedTime = '';

@@ -109,6 +109,13 @@ abstract class DiagnosticReportComponent extends Component
     public array $employees;
 
     /**
+     * Employees of the authorized user the report can be recorded by, ordered by role priority.
+     *
+     * @var array<int, array{uuid: string, name: string, position: string|null}>
+     */
+    public array $writerEmployees = [];
+
+    /**
      * List of authorized user's divisions.
      *
      * @var array
@@ -265,6 +272,14 @@ abstract class DiagnosticReportComponent extends Component
             ->values()
             ->toArray();
 
+        $this->writerEmployees = $authUser->getDiagnosticReportWriterEmployees()
+            ->map(static fn (Employee $employee): array => [
+                'uuid' => $employee->uuid,
+                'name' => $employee->fullName,
+                'position' => $employee->position,
+            ])
+            ->toArray();
+
         $this->setPatientData();
 
         $this->divisions = $legalEntity->divisions()->select(['uuid', 'name'])->get()->toArray();
@@ -389,7 +404,9 @@ abstract class DiagnosticReportComponent extends Component
         ?string $diagnosticReportUuid = null,
     ): array {
         $uuids = [
-            'employee' => Auth::user()->getDiagnosticReportWriterEmployee()->uuid,
+            'employee' => Auth::user()
+                ->getDiagnosticReportWriterEmployee($validatedData['diagnosticReport']['writerEmployeeUuid'] ?? null)
+                ->uuid,
             'diagnosticReport' => $diagnosticReportUuid ?? Str::uuid()->toString(),
         ];
 

@@ -84,6 +84,12 @@ class ProcedureEdit extends ProcedureComponent
 
         $this->form->procedure = Fhir::procedure()->fromFhir($procedureData, $detailsMap);
 
+        $recordedByUuid = $procedure->recordedBy?->value;
+
+        if (collect($this->writerEmployees)->contains('uuid', $recordedByUuid)) {
+            $this->form->procedure['writerEmployeeUuid'] = $recordedByUuid;
+        }
+
         // A draft keeps no outcome status of its own, so it is picked again before signing
         if ($procedure->status === ProcedureStatus::DRAFT->value) {
             $this->form->procedure['status'] = '';
@@ -205,7 +211,10 @@ class ProcedureEdit extends ProcedureComponent
             $uuid = data_get($this->form->procedure, 'basedOnIdentifier');
 
             if (data_get($this->form->procedure, 'referralType') === 'electronic' && filled($uuid)) {
-                $this->storeElectronicReferralIfMissing($uuid, Auth::user()->getProcedureWriterEmployee());
+                $this->storeElectronicReferralIfMissing(
+                    $uuid,
+                    Auth::user()->getProcedureWriterEmployee(data_get($this->form->procedure, 'writerEmployeeUuid'))
+                );
             }
 
             Repository::procedure()->sync($this->patient(), [$this->fhirToSync($formattedData)]);

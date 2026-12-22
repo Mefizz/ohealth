@@ -115,6 +115,7 @@ abstract class EHealthRequest extends PendingRequest
 
     /**
      * Remove sensitive and too-large values from HTTP client logs.
+     * The user password, the client secret and the refresh token of the auth requests are left out.
      */
     protected function sanitizeOptionsForLog(array $options): array
     {
@@ -132,13 +133,7 @@ abstract class EHealthRequest extends PendingRequest
                 $json['data'] = '[base64_signed_content_redacted length=' . strlen($json['data']) . ']';
             }
 
-            foreach (['token.password', 'token.client_secret'] as $credentialKey) {
-                if (Arr::has($json, $credentialKey)) {
-                    Arr::set($json, $credentialKey, '[redacted]');
-                }
-            }
-
-            $options['json'] = $json;
+            $options['json'] = Arr::except($json, ['token.password', 'token.client_secret', 'token.refresh_token']);
         }
 
         if (isset($options['body']) && is_string($options['body']) && strlen($options['body']) > 512) {

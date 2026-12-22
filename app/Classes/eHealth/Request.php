@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Classes\eHealth;
 
 use App\Auth\EHealth\Services\TokenStorage;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use App\Classes\eHealth\Errors\ErrorHandler;
@@ -45,6 +46,8 @@ class Request
     }
 
     /**
+     * Sends the request and logs a failed one without the client secret and the authorization code.
+     *
      * @throws ApiException
      */
     public function sendRequest()
@@ -104,7 +107,7 @@ class Request
             Log::channel('api_errors')->error('API request failed', [
                 'url' => $this->makeApiUrl(),
                 'status' => $response->status(),
-                'request' => $this->params,
+                'request' => Arr::except($this->params, ['token.client_secret', 'token.code']),
                 'errors' => $errors
             ]);
 

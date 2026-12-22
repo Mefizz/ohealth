@@ -41,6 +41,11 @@ class PrepersonMerge extends Component
 
     private const int OTP_RESEND_LIMIT = 1;
 
+    /**
+     * How long the resend is remembered for a merge request, which has to be signed within an hour of its creation.
+     */
+    private const int OTP_RESEND_DECAY_SECONDS = 3_600;
+
     public Form $form;
 
     public array $dictionaryNames = ['DOCUMENT_TYPE', 'LANGUAGE'];
@@ -52,20 +57,31 @@ class PrepersonMerge extends Component
      *
      * @var int
      */
+    #[Locked]
     public int $prepersonId;
 
     /**
-     * eHealth MPI identifier of the preperson whose records will be merged; shown in the drawer title.
+     * eHealth MPI identifier of the preperson whose records will be merged; sent as the merged person.
      *
      * @var string
      */
+    #[Locked]
     public string $prepersonUuid;
+
+    /**
+     * The preperson's identifier in the legal entity, shown in the drawer titles as on the preperson's card.
+     *
+     * @var string|null
+     */
+    #[Locked]
+    public ?string $prepersonExternalId = null;
 
     /**
      * Identified patients found in eHealth for the merge drawer, shaped for the Alpine results template.
      *
      * @var array
      */
+    #[Locked]
     public array $mergeSearchPatients = [];
 
     /**
@@ -73,6 +89,7 @@ class PrepersonMerge extends Component
      *
      * @var string|null
      */
+    #[Locked]
     public ?string $selectedPersonId = null;
 
     /**
@@ -80,6 +97,7 @@ class PrepersonMerge extends Component
      *
      * @var array
      */
+    #[Locked]
     public array $authMethods = [];
 
     /**
@@ -87,6 +105,7 @@ class PrepersonMerge extends Component
      *
      * @var array
      */
+    #[Locked]
     public array $mergeRequest = [];
 
     /**
@@ -94,6 +113,7 @@ class PrepersonMerge extends Component
      *
      * @var string|null
      */
+    #[Locked]
     public ?string $selectedAuthMethodId = null;
 
     /**
@@ -116,15 +136,8 @@ class PrepersonMerge extends Component
      *
      * @var array
      */
+    #[Locked]
     public array $dataToBeSigned = [];
-
-    /**
-     * Whether the doctor confirmed that the patient signed the printed consent form; sent to eHealth as
-     * patient_signed when signing the merge request.
-     *
-     * @var bool
-     */
-    public bool $patientSigned = false;
 
     /**
      * Initialize the merge search drawer for the given preperson.
@@ -136,6 +149,7 @@ class PrepersonMerge extends Component
     {
         $this->prepersonId = $preperson->id;
         $this->prepersonUuid = $preperson->uuid;
+        $this->prepersonExternalId = $preperson->externalId;
 
         $this->loadActiveMergeRequest();
 
@@ -214,6 +228,12 @@ class PrepersonMerge extends Component
             return;
         }
 
+        if (!collect($this->mergeSearchPatients)->contains('id', $personId)) {
+            Session::flash('error', __('preperson.messages.merge_patient_not_found'));
+
+            return;
+        }
+
         $this->selectedPersonId = $personId;
 
         try {
@@ -261,9 +281,9 @@ class PrepersonMerge extends Component
 
         $this->selectedAuthMethodId = $authMethodId;
 
-        // eHealth rejects the merge when the preperson has no episodes, so guard it before the request.
+        // Only records created earlier can be merged: require an active or closed episode, a local draft doesn't count.
         $hasEpisodes = Episode::wherePrepersonId($this->prepersonId)
-            ->where('status', '!=', EpisodeStatus::ENTERED_IN_ERROR->value)
+            ->whereIn('status', [EpisodeStatus::ACTIVE->value, EpisodeStatus::CLOSED->value])
             ->exists();
 
         if (!$hasEpisodes) {
@@ -334,6 +354,10 @@ class PrepersonMerge extends Component
             return false;
         }
 
+        if (!$this->hasMergeRequest()) {
+            return false;
+        }
+
         try {
             Validator::make(
                 ['verificationCode' => $verificationCode],
@@ -348,6 +372,11 @@ class PrepersonMerge extends Component
         return $this->sendApprove(['verification_code' => $verificationCode]);
     }
 
+    public function updatedMergeDocuments(): void
+    {
+        $this->resetValidation('mergeDocuments.*');
+    }
+
     /**
      * Upload the documents eHealth requires for an offline merge and then approve the request.
      *
@@ -358,6 +387,10 @@ class PrepersonMerge extends Component
         if (Auth::user()->cannot('create', MergeRequest::class)) {
             Session::flash('error', __('preperson.policy.approve'));
 
+            return false;
+        }
+
+        if (!$this->hasMergeRequest()) {
             return false;
         }
 
@@ -390,9 +423,13 @@ class PrepersonMerge extends Component
             return false;
         }
 
-        $rateLimitKey = 'resend-merge-otp:' . Auth::id() . ':' . $this->mergeRequest['uuid'];
+        if (!$this->hasMergeRequest()) {
+            return false;
+        }
 
-        // The OTP may be re-sent only once per merge request.
+        $rateLimitKey = 'resend-merge-otp:' . $this->mergeRequest['uuid'];
+
+        // The OTP may be re-sent only once per merge request, whoever re-sends it
         if (RateLimiter::tooManyAttempts($rateLimitKey, self::OTP_RESEND_LIMIT)) {
             Session::flash('error', __('preperson.messages.otp_already_resent'));
 
@@ -407,7 +444,7 @@ class PrepersonMerge extends Component
             return false;
         }
 
-        RateLimiter::hit($rateLimitKey);
+        RateLimiter::hit($rateLimitKey, self::OTP_RESEND_DECAY_SECONDS);
 
         Session::flash('success', __('preperson.messages.otp_resent'));
 
@@ -424,6 +461,10 @@ class PrepersonMerge extends Component
         if (Auth::user()->cannot('create', MergeRequest::class)) {
             Session::flash('error', __('preperson.policy.reject'));
 
+            return false;
+        }
+
+        if (!$this->hasMergeRequest()) {
             return false;
         }
 
@@ -475,8 +516,13 @@ class PrepersonMerge extends Component
             return;
         }
 
+        if (!$this->hasMergeRequest()) {
+            return;
+        }
+
         try {
-            $validated = $this->form->validate($this->form->signingRules());
+            // The patient has to sign the printed consent form before the doctor signs the merge request
+            $validated = $this->form->validate($this->form->rulesForSignPersonRequest());
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());
@@ -486,7 +532,7 @@ class PrepersonMerge extends Component
 
         // The object to sign is the consent document returned by approve; the patient re-reads it and confirms signing.
         $dataToSign = $this->dataToBeSigned;
-        $dataToSign['patient_signed'] = $this->patientSigned;
+        $dataToSign['patient_signed'] = $validated['patientSigned'];
 
         try {
             $signedContent = signatureService()->signData(
@@ -554,7 +600,7 @@ class PrepersonMerge extends Component
         $this->uploadedDocuments = [];
         $this->mergeDocuments = [];
         $this->dataToBeSigned = [];
-        $this->patientSigned = false;
+        $this->form->patientSigned = false;
     }
 
     /**
@@ -701,6 +747,22 @@ class PrepersonMerge extends Component
         }
 
         return $successCount === $totalFiles;
+    }
+
+    /**
+     * Whether a merge request is in progress, flashing the refusal when there is none.
+     *
+     * @return bool
+     */
+    protected function hasMergeRequest(): bool
+    {
+        if (filled($this->mergeRequest['uuid'] ?? null)) {
+            return true;
+        }
+
+        Session::flash('error', __('preperson.messages.merge_request_not_found'));
+
+        return false;
     }
 
     /**

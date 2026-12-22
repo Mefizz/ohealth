@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Core;
 
+use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Jobs\CompleteSync;
 use App\Jobs\DivisionSync;
 use App\Jobs\EmployeeDetailsUpsert;
 use App\Jobs\EmployeeRoleSync;
@@ -14,9 +17,13 @@ use App\Livewire\LegalEntity\LegalEntityDetails;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\User;
+use App\Notifications\SyncNotification;
 use Closure;
+use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Bus\BatchRepository;
+use Illuminate\Http\Client\Response;
 use Illuminate\Queue\MaxAttemptsExceededException;
+use Illuminate\Queue\Middleware\FailOnException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Notification;
@@ -90,6 +97,48 @@ class EHealthJobFirstLoginContextTest extends TestCase
         $this->assertNull(session('error'));
     }
 
+    /**
+     * Only a Cloudflare block should pause immediately without looking for another user.
+     *
+     * @return void
+     */
+    public function test_cloudflare_block_pauses_first_login_without_changing_users(): void
+    {
+        $job = Mockery::mock(EmployeeDetailsUpsert::class . '[getUserWithActiveSession]', [new Employee(), $this->legalEntity])
+            ->shouldAllowMockingProtectedMethods();
+        $job->shouldNotReceive('getUserWithActiveSession');
+        $job->withFakeBatch(options: ['user' => $this->user, 'sync_entity' => '']);
+        $job->withFakeQueueInteractions();
+        $middleware = collect($job->middleware())->whereInstanceOf(FailOnException::class)->sole();
+
+        foreach (['{"error":{"message":"Access denied"}}', '<html id="cf-error-details">Blocked</html>'] as $body) {
+            $exception = new EHealthResponseException(new Response(new PsrResponse(403, ['CF-Ray' => 'abc123'], $body)));
+            try {
+                $middleware->handle($job, static fn () => throw $exception);
+                $this->fail('Expected the worker to receive the exception.');
+            } catch (EHealthResponseException $caught) {
+                $this->assertSame($exception, $caught);
+            }
+
+            if (str_starts_with($body, '{')) {
+                $job->assertNotFailed();
+                continue;
+            }
+
+            $job->assertFailedWith($exception);
+            $job->failed($exception);
+        }
+
+        $this->assertSame(JobStatus::PAUSED->value, $this->legalEntity->getEntityStatus());
+        $this->assertSame(JobStatus::PAUSED->value, $this->legalEntity->getEntityStatus(LegalEntity::ENTITY_EMPLOYEE));
+        Bus::assertNothingBatched();
+        Notification::assertSentTo($this->user, SyncNotification::class, function (SyncNotification $notification): bool {
+            $data = $notification->toArray($this->user);
+
+            return $data['action'] === 'paused' && str_contains($data['message'], __('errors.ehealth.messages.temporarily_unavailable'));
+        });
+    }
+
     public function test_rate_limited_detail_job_pauses_the_overall_first_login_sync(): void
     {
         $job = Mockery::mock(EmployeeDetailsUpsert::class . '[getUserWithActiveSession]', [new Employee(), $this->legalEntity])
@@ -149,12 +198,45 @@ class EHealthJobFirstLoginContextTest extends TestCase
             'sync_entity' => '',
         ]);
         $job->middleware();
-        $this->expectOutputRegex('/EmployeeDetailsSync Page: 1 is First Login: Yes/');
+        $this->expectOutputString('');
 
         $job->handle();
 
+        $this->assertTrue((new \ReflectionProperty($job, 'isFirstLogin'))->getValue($job));
         Bus::assertBatched(fn ($batch): bool => $batch->jobs[0] === $nextJob && $batch->options['sync_entity'] === '');
         $this->assertSame(JobStatus::PROCESSING->value, $this->legalEntity->getEntityStatus());
+    }
+
+    public function test_worker_reports_sync_steps_without_identifiers_or_tokens(): void
+    {
+        $final = new CompleteSync($this->legalEntity);
+        $job = Mockery::mock(EmployeeDetailsUpsert::class . '[sendRequest,processResponse]', [new Employee(), $this->legalEntity, $final])
+            ->shouldAllowMockingProtectedMethods();
+        $response = new EHealthResponse(new PsrResponse(200, [], '{"paging":{"page_number":1,"total_pages":1}}'));
+        $job->shouldReceive('sendRequest')->once()->andReturn($response);
+        $job->shouldReceive('processResponse')->once()->with($response);
+        $options = ['user' => $this->user, 'token' => Crypt::encryptString('private-token'), 'sync_entity' => ''];
+        $job->withFakeBatch(options: $options);
+        $final->withFakeBatch(options: $options);
+        $this->expectOutputString(implode(PHP_EOL, [
+            '[sync] EmployeeDetailsSync: Processing page 1',
+            '[sync] EmployeeDetailsSync: Response page: 1 of 1',
+            '[sync] EmployeeDetailsSync: Scheduling next job: CompleteSync',
+            '[sync] EmployeeDetailsSync: Completed',
+            '[sync] CompleteSync: Finalizing synchronization',
+            '[sync] CompleteSync: Completed',
+        ]) . PHP_EOL);
+
+        $argv = $_SERVER['argv'];
+        try {
+            $_SERVER['argv'] = ['artisan', 'queue:work', '--queue=sync'];
+            $job->middleware();
+            $job->handle();
+            $final->middleware();
+            $final->handle();
+        } finally {
+            $_SERVER['argv'] = $argv;
+        }
     }
 
     public function test_automatic_retry_preserves_first_login_context_and_remaining_chain(): void

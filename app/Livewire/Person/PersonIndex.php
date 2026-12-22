@@ -27,6 +27,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Validator;
@@ -41,7 +42,16 @@ class PersonIndex extends Component
      *
      * @var array
      */
+    #[Locked]
     public array $patients = [];
+
+    /**
+     * Whether the last search was completed, to tell an empty result apart from no search at all.
+     *
+     * @var bool
+     */
+    #[Locked]
+    public bool $hasSearched = false;
 
     public Form $form;
 
@@ -84,6 +94,7 @@ class PersonIndex extends Component
 
         // Clear patients list
         $this->patients = [];
+        $this->hasSearched = false;
 
         // Reset pagination after clearing data
         $this->resetPage();
@@ -128,6 +139,10 @@ class PersonIndex extends Component
 
             return;
         }
+
+        // Results of the previous search must not stay on screen if this one fails
+        $this->patients = [];
+        $this->hasSearched = false;
 
         try {
             $validated = $this->form->validate($this->form->rulesForSearch());
@@ -217,13 +232,15 @@ class PersonIndex extends Component
                 );
                 $validatedEhealth = $this->setPersonSource($validatedEhealth, 'ehealth');
             } catch (EHealthException|EHealthConnectionException $exception) {
-                $exception->handle('Error while submitting encounter');
+                $exception->handle('Error while searching for a person');
 
                 return;
             }
 
             $this->patients = array_merge($personRequests, Arr::toCamelCase($validatedEhealth));
         }
+
+        $this->hasSearched = true;
     }
 
     /**

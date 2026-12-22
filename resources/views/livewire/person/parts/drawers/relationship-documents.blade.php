@@ -1,5 +1,3 @@
-@use(App\Enums\Person\Gender)
-
 <div
     x-data="{
         documentsOpen: false,
@@ -9,43 +7,30 @@
         nextKey: 0,
         editingKey: null,
         draft: {},
-        scanName: '',
-        invalidScan: false,
         attempted: false,
         editorOpen: false,
-        smsOpen: false,
-        signatureOpen: false,
         today: '{{ now()->toDateString() }}',
 
         init() {
             this.$watch('documentsOpen', (visible) => {
                 this.resetDraft();
-                if (! visible) this.editorOpen = this.smsOpen = this.signatureOpen = false;
+                if (! visible) this.editorOpen = false;
             });
         },
 
         openRelationship({ uuid }) {
             const relationship = Object.values(this.patient.confidantPersons ?? {}).find(entry => entry.uuid === uuid && entry.isActive);
             if (! relationship) return;
-            const person = relationship.person;
-            const identity = person.documents?.[0];
-            this.selectedRelationship = {
-                name: person.name,
-                personId: person.uuid,
-                birthDate: person.birthDate,
-                birthPlace: [person.birthCountry, person.birthSettlement].filter(Boolean).join(', '),
-                gender: person.gender,
-                phone: person.phones?.[0]?.number,
-                taxId: person.taxId,
-                identity: identity && this.$wire.dictionaries.DOCUMENT_TYPE[identity.type],
-                identityNumber: identity?.number,
-                proofDocuments: relationship.documentsRelationship ?? [],
-            };
+            this.selectedRelationship = relationship;
             this.documentsOpen = true;
         },
 
         get patient() {
             return this.$wire.form.person;
+        },
+
+        get documentTypes() {
+            return this.$wire.dictionaries.DOCUMENT_TYPE;
         },
 
         get patientName() {
@@ -55,12 +40,14 @@
         },
 
         get hasChanges() {
-            return this.documentRows.some((row) => row.scanName);
+            const storedRows = this.documentRows.filter((row) => row.original);
+            return this.documentRows.some((row) => row.changed)
+                || storedRows.length < (this.selectedRelationship?.documentsRelationship ?? []).length;
         },
 
         resetDraft() {
-            this.documentRows = (this.selectedRelationship?.proofDocuments ?? []).map((document, key) => ({
-                key, original: { ...document }, value: { ...document }, scanName: '',
+            this.documentRows = (this.selectedRelationship?.documentsRelationship ?? []).map((document, key) => ({
+                key, original: { ...document }, value: { ...document }, changed: false,
             }));
             this.nextKey = this.documentRows.length;
         },
@@ -70,21 +57,29 @@
             const value = row?.value ?? {};
             this.draft = {
                 ...value,
+                // The registry returns a stored number masked, so a document taken over is typed in whole again
+                number: row && ! row.changed ? '' : value.number,
                 issuedAt: value.issuedAt?.split('-').reverse().join('.') ?? '',
                 expirationDate: value.expirationDate?.split('-').reverse().join('.') ?? '',
             };
-            this.scanName = row?.scanName ?? '';
-            this.invalidScan = false;
             this.attempted = false;
             this.editorOpen = true;
         },
 
-        chooseScan(input) {
-            const file = input.files[0];
-            if (! file) return;
-            this.invalidScan = ! /\.jpe?g$/i.test(file.name) || (file.type && file.type !== 'image/jpeg') || file.size > 10 * 1024 * 1024 || ! file.size;
-            this.scanName = this.invalidScan ? '' : file.name;
-            input.value = '';
+        sendDocuments() {
+            // The request replaces all documents of the relationship, so every document left in the table is sent. A
+            // stored one comes back from the registry without its full number and issuer, so if it is kept without
+            // being entered anew it is sent empty and the validation asks to enter it or remove it
+            const documents = this.documentRows.map(({ value, changed }) => (changed ? {
+                type: value.type,
+                number: value.number,
+                issuedBy: value.issuedBy,
+                issuedAt: value.issuedAt.split('-').reverse().join('.'),
+                activeTo: value.expirationDate?.split('-').reverse().join('.') ?? '',
+            } : { type: value.type, number: '', issuedBy: '', issuedAt: '', activeTo: '' }));
+            this.$wire.updateConfidantPersonDocuments(this.selectedRelationship.uuid, documents).then(() => {
+                if (this.$wire.showAuthDrawer) this.documentsOpen = false;
+            });
         },
 
         isoDate(value) {
@@ -101,7 +96,7 @@
 
         get canStage() {
             const { type, number, issuedBy } = this.draft;
-            return Boolean(type && number?.trim() && issuedBy?.trim() && this.datesValid && this.scanName);
+            return Boolean(type && number?.trim() && issuedBy?.trim() && this.datesValid);
         },
 
         stageDocument() {
@@ -113,13 +108,14 @@
                 expirationDate: this.isoDate(this.draft.expirationDate),
             };
             const row = this.documentRows.find((entry) => entry.key === this.editingKey);
-            if (row) Object.assign(row, { value, scanName: this.scanName });
-            else this.documentRows.push({ key: this.nextKey++, original: null, value, scanName: this.scanName });
+            if (row) Object.assign(row, { value, changed: true });
+            else this.documentRows.push({ key: this.nextKey++, original: null, value, changed: true });
             this.editorOpen = false;
         },
 
         undoDocument(row) {
-            if (row.original) Object.assign(row, { value: { ...row.original }, scanName: '' });
+            // A changed stored document gets its stored values back, any other one leaves the request
+            if (row.original && row.changed) Object.assign(row, { value: { ...row.original }, changed: false });
             else this.documentRows = this.documentRows.filter((entry) => entry.key !== row.key);
         }
     }"
@@ -127,6 +123,7 @@
 >
     <x-dialog-drawer x-model="documentsOpen" maxWidth="4/5" topClass="top-[57px]" overlayWidth="100%" zIndex="44">
         <x-slot name="title">
+            <x-ehealth-marker />
             <span x-show="! hasChanges">{{ __('patients.representative_preview.update') }}</span>
             <span x-show="hasChanges"
                 >{{ __('patients.document_preview.review') }} <span x-text="patientName"></span
@@ -138,61 +135,9 @@
             <span x-text="patientName || '—'"></span>
         </p>
 
-        <fieldset class="fieldset min-w-0">
-            <legend class="legend">
-                {{ __('patients.patient_legal_representative') }}: <span x-text="selectedRelationship?.name"></span>
-            </legend>
-
-            <p class="mb-5 break-words text-gray-900 dark:text-white">
-                {{ __('forms.ehealth_id') }}:
-                <span x-text="selectedRelationship?.personId || '—'"></span>
-            </p>
-
-            <div class="mb-6 flex flex-wrap items-center gap-x-8 gap-y-3 text-sm text-gray-800 dark:text-gray-200">
-                <span class="inline-flex items-center gap-2">
-                    @icon('calendar-outline', 'size-6 shrink-0')
-                    <span class="sr-only">{{ __('forms.birth_date') }}</span>
-                    <span x-text="selectedRelationship?.birthDate || '—'"></span>
-                </span>
-                <span class="inline-flex items-center gap-2">
-                    @icon('tabler-phone', 'size-6 shrink-0')
-                    <span class="sr-only">{{ __('forms.phone_number') }}</span>
-                    <span x-text="selectedRelationship?.phone || '—'"></span>
-                </span>
-                <span class="inline-flex items-center gap-2">
-                    <span class="sr-only">{{ __('forms.gender') }}</span>
-                    @icon('person', 'size-6 shrink-0')
-                    @foreach (Gender::cases() as $gender)
-                        <span
-                            data-gender="{{ $gender->value }}"
-                            x-show="selectedRelationship?.gender === $el.dataset.gender"
-                        >
-                            {{ $gender->label() }}
-                        </span>
-                    @endforeach
-                    <span x-show="! selectedRelationship?.gender">—</span>
-                </span>
-            </div>
-
-            <x-tables.index
-                :fieldset="true"
-                class="rounded-lg border border-gray-200 shadow-sm dark:border-gray-700"
-                tableClass="min-w-[36rem] table-auto!"
-                :columns="[
-                    ['label' => __('patients.birth_country_and_settlement')],
-                    ['label' => __('forms.rnokpp')],
-                    ['label' => __('forms.document_type')],
-                    ['label' => __('forms.document_number')],
-                ]"
-            >
-                <tr>
-                    <td x-text="selectedRelationship?.birthPlace || '—'"></td>
-                    <td x-text="selectedRelationship?.taxId || '—'"></td>
-                    <td x-text="selectedRelationship?.identity || '—'"></td>
-                    <td x-text="selectedRelationship?.identityNumber || '—'"></td>
-                </tr>
-            </x-tables.index>
-        </fieldset>
+        @include('livewire.person.parts.drawers.relationship-representative', [
+            'heading' => __('patients.patient_legal_representative') . ':',
+        ])
 
         <fieldset class="fieldset min-w-0">
             <legend class="legend">{{ __('patients.confidant_person_documents_relationship') }}</legend>
@@ -220,7 +165,7 @@
                         <td x-text="row.value.expirationDate?.split('-').reverse().join('.') || '—'"></td>
                         <td class="px-2! align-middle!">
                             <span
-                                x-show="row.scanName"
+                                x-show="row.changed"
                                 :class="row.original
                                     ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
                                     : 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300'"
@@ -242,7 +187,6 @@
                                     {{ __('forms.update') }}
                                 </button>
                                 <button
-                                    x-show="row.scanName"
                                     type="button"
                                     class="dropdown-item dropdown-delete border-t border-gray-200 py-3! whitespace-nowrap text-red-600! dark:border-gray-600 dark:text-red-400!"
                                     @click="
@@ -274,7 +218,13 @@
                 <button type="button" class="button-primary-outline-red" @click="resetDraft()">
                     {{ __('patients.document_preview.reset') }}
                 </button>
-                <button type="button" class="button-primary" @click="smsOpen = true">
+                <button
+                    type="button"
+                    class="button-primary"
+                    wire:loading.attr="disabled"
+                    wire:target="updateConfidantPersonDocuments"
+                    @click="sendDocuments()"
+                >
                     {{ __('patients.document_preview.update') }}
                 </button>
             </div>
@@ -284,31 +234,7 @@
             {{ __('forms.back') }}
         </button>
 
+        {{-- The code from the SMS, the scanned copies and the signature are asked by the drawers the request continues in --}}
         @include('livewire.person.parts.drawers.relationship-document-editor')
-
-        <x-patient.sms-verification-drawer
-            model="smsOpen"
-            idPrefix="relationshipDocument"
-            :noTeleport="true"
-            :stopClickPropagation="true"
-            maxWidth="3/5"
-            topClass="top-[57px]"
-            overlayWidth="100%"
-            zIndex="46"
-            :phone="$this->phoneNumber"
-            onBack="smsOpen = false"
-            onConfirm="smsOpen = false; $nextTick(() => { signatureOpen = true; })"
-            onResend="startTimer()"
-        />
-
-        <x-signature-drawer
-            model="signatureOpen"
-            :noTeleport="true"
-            :stopClickPropagation="true"
-            maxWidth="3/5"
-            topClass="top-[57px]"
-            overlayWidth="100%"
-            zIndex="50"
-        />
     </x-dialog-drawer>
 </div>

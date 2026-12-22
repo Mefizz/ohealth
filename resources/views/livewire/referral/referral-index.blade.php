@@ -1,4 +1,12 @@
-<div x-data="referralIndex($wire)" @if ($pendingCompletions !== []) wire:poll.5s="checkPendingCompletions" @endif>
+<div
+    x-data="referralIndex($wire)"
+    data-livewire-background-actions="checkPendingUsage"
+    @if ($pendingCompletions !== []) wire:poll.5s="checkPendingCompletions" @endif
+>
+    @if ($pendingUsages !== [])
+        <div wire:key="pending-usage-poll" wire:poll.5s="checkPendingUsage"></div>
+    @endif
+
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
 
     <x-header-navigation class="items-start">
@@ -11,8 +19,11 @@
                     wire:click="search"
                     wire:loading.attr="disabled"
                     wire:target="search"
-                    @click="patient = ''; status = []"
-                    class="button-sync gap-2 whitespace-nowrap disabled:cursor-default disabled:opacity-50"
+                    @click="
+                        patient = '';
+                        status = [];
+                    "
+                    class="button-sync gap-2 whitespace-nowrap"
                     :disabled="! requisition.trim()"
                 >
                     @icon('refresh', 'w-4 h-4')
@@ -24,7 +35,10 @@
         <x-slot name="navigation">
             <form
                 wire:submit="search"
-                @submit="patient = ''; status = []"
+                @submit="
+                    patient = '';
+                    status = [];
+                "
                 class="-my-4"
             >
                 <div class="mb-6 flex items-center gap-2 font-semibold text-gray-900 dark:text-white">
@@ -42,7 +56,7 @@
                             type="text"
                             id="requisition"
                             placeholder=" "
-                            class="input peer pr-8"
+                            class="peer input pr-8"
                             x-model="requisition"
                             @input="
                                 requisition = maskRequisition($event.target.value);
@@ -70,29 +84,15 @@
 
                 <div class="mt-6 mb-9 flex flex-col gap-2 sm:flex-row">
                     @can('service_request:read')
-                        <button
-                            type="submit"
-                            class="button-primary gap-2"
-                            wire:loading.attr="disabled"
-                            wire:target="search"
-                        >
-                            @icon('search', 'w-4 h-4')
-                            <span>{{ __('forms.search') }}</span>
-                        </button>
+                        <x-buttons.search wire:loading.attr="disabled" wire:target="search" />
                     @endcan
                     <button type="button" @click="resetFilters()" class="button-primary-outline-red">
                         {{ __('referrals.btn_reset') }}
                     </button>
                 </div>
 
-                <div
-                    class="mt-6"
-                    x-show="$wire.searchResults.length > 0"
-                    x-cloak
-                >
-                    <p class="mb-4 font-semibold text-gray-900 dark:text-white">
-                        {{ __('referrals.result_filters') }}
-                    </p>
+                <div class="mt-6" x-show="$wire.searchResults.length > 0" x-cloak>
+                    <p class="mb-4 font-semibold text-gray-900 dark:text-white">{{ __('referrals.result_filters') }}</p>
                     <div
                         class="form-row-3"
                         x-data="{ statusOpen: false }"
@@ -104,15 +104,13 @@
                                 type="text"
                                 id="patient"
                                 placeholder=" "
-                                class="input peer pr-8"
+                                class="peer input pr-8"
                                 x-model="patient"
                                 @keydown.enter.prevent
                                 autocomplete="off"
                                 aria-describedby="patient-hint"
                             />
-                            <label for="patient" class="label">
-                                {{ __('referrals.patient_filter') }}
-                            </label>
+                            <label for="patient" class="label"> {{ __('referrals.patient_filter') }} </label>
                             <button
                                 type="button"
                                 @click="patient = ''"
@@ -161,23 +159,17 @@
                     :description="__('referrals.no_search_results')"
                 />
             @else
-                <x-nothing-found
-                    :title="__('referrals.search_prompt')"
-                    :description="__('referrals.search_hint')"
-                />
+                <x-nothing-found :title="__('referrals.search_prompt')" :description="__('referrals.search_hint')" />
             @endif
         </div>
     </div>
 
+    @include('livewire.referral.parts.take-into-work-modal', ['submitAction' => 'process'])
     @include('livewire.referral.parts.referral-status-modals')
 
     <!-- Cancel Usage Modal -->
     @if ($showCancelModal)
-        <div
-            class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50"
-            aria-modal="true"
-            role="dialog"
-        >
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50" aria-modal="true" role="dialog">
             <div class="relative w-full max-w-lg rounded-lg bg-white p-6 shadow dark:bg-gray-800">
                 <button
                     type="button"
@@ -235,11 +227,7 @@
 
     <!-- Complete Referral Modal -->
     @if ($showCompleteModal)
-        <div
-            class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50"
-            aria-modal="true"
-            role="dialog"
-        >
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50" aria-modal="true" role="dialog">
             <div class="relative w-full max-w-lg rounded-lg bg-white p-6 shadow dark:bg-gray-800">
                 <button
                     type="button"

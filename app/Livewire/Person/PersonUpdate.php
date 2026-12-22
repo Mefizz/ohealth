@@ -7,7 +7,6 @@ namespace App\Livewire\Person;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\Person\AuthStep;
-use App\Enums\Person\Status;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Livewire\Person\Traits\InteractsWithAuthenticationMethods;
@@ -15,7 +14,6 @@ use App\Livewire\Person\Traits\ManagesConfidantPersonRelationships;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\Person\PersonRequest;
-use App\Notifications\NhsVerificationNeededNotification;
 use App\Repositories\Repository;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -34,6 +32,14 @@ class PersonUpdate extends PersonComponent
 
     #[Locked]
     public string $uuid;
+
+    /**
+     * Tax number the patient record already has, which the update cannot change.
+     *
+     * @var string|null
+     */
+    #[Locked]
+    public ?string $recordedTaxId = null;
 
     /**
      * List of available auth methods.
@@ -103,6 +109,7 @@ class PersonUpdate extends PersonComponent
      */
     public string $alias = '';
 
+    #[Locked]
     public string $confidantPersonRelationshipRequestId;
 
     /**
@@ -137,6 +144,7 @@ class PersonUpdate extends PersonComponent
      *
      * @var array
      */
+    #[Locked]
     public array $approvedData;
 
     /**
@@ -151,6 +159,7 @@ class PersonUpdate extends PersonComponent
         $this->canManageConfidantRelationships = true;
         $this->personId = $person->id;
         $this->uuid = $person->uuid;
+        $this->recordedTaxId = $person->taxId;
         $this->baseMount();
 
         // Updating a person sends the request straight from the form, it has no leaflet step to answer this on
@@ -220,12 +229,14 @@ class PersonUpdate extends PersonComponent
         $this->form->person['id'] = $this->uuid;
 
         try {
-            $validated = $this->form->validate($this->form->rulesForUpdate());
+            $validated = $this->form->validate($this->form->rulesForUpdate($this->recordedTaxId));
             $this->formKey++;
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setAddressAwareErrorBag($exception);
             $this->formKey++;
+            // Return the user to the form, where the invalid data is corrected
+            $this->showAuthMethodModal = false;
 
             return;
         }
@@ -235,6 +246,8 @@ class PersonUpdate extends PersonComponent
             $response = EHealth::personRequest()->create($this->withoutSettlementTypes($validated));
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error when updating a person request');
+            // Return the user to the form, where the data rejected by eHealth is corrected
+            $this->showAuthMethodModal = false;
 
             return;
         }
@@ -259,62 +272,10 @@ class PersonUpdate extends PersonComponent
         $this->showAuthMethodModal = false;
 
         if ($this->form->needsNhsVerification()) {
-            Auth::user()->notify(new NhsVerificationNeededNotification());
-        }
-    }
-
-    /**
-     * Pick the person request up where it was left: a new one waits for the patient's confirmation, an approved one
-     * for the signature. The status is read from eHealth first, as the request may have been signed, rejected or
-     * cancelled there since it was last stored here.
-     *
-     * @param  PersonRequest  $personRequest
-     * @return void
-     */
-    private function continuePersonRequest(PersonRequest $personRequest): void
-    {
-        try {
-            $response = EHealth::personRequest()->getById($personRequest->uuid);
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error when getting person request by ID');
-            $this->redirectRoute('persons.index', [legalEntity()], navigate: true);
-
-            return;
-        }
-
-        $personRequestData = $response->getData();
-
-        try {
-            Repository::personRequest()->updateStatusByUuid($personRequestData);
-        } catch (Throwable $exception) {
-            $this->handleDatabaseErrors($exception, 'Failed to update person request status');
-
-            return;
-        }
-
-        $status = Status::from($personRequestData['status']);
-
-        if (!in_array($status, [Status::NEW, Status::APPROVED], true)) {
-            Session::flash('error', __('patients.messages.person_request_cannot_be_continued', [
-                'status' => $status->label(),
-            ]));
-            $this->redirectRoute('persons.index', [legalEntity()], navigate: true);
-
-            return;
-        }
-
-        $urgent = $response->getUrgent();
-
-        $this->form->person['id'] = $personRequest->uuid;
-        // eHealth does not return the settlement type, only the addresses stored with the request keep it
-        $this->addresses = Arr::toCamelCase($personRequest->addresses->toArray()) ?: $this->addresses;
-        $this->uploadedDocuments = $urgent['documents'] ?? [];
-        $this->authenticationMethodCurrent = $urgent['authentication_method_current'] ?? [];
-        $this->viewState = 'new';
-
-        if ($status === Status::APPROVED) {
-            $this->leafletContent = $personRequestData['content'];
-            $this->showLeafletModal = true;
+            Session::flash(
+                'warning',
+                __('patient-verifications.warning_title') . ' ' . __('patient-verifications.warning_message'),
+            );
         }
     }
 

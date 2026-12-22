@@ -16,17 +16,16 @@ class VerificationStatusColorTest extends TestCase
         $this->assertSame('badge-green', VerificationStatus::VERIFIED->color());
         $this->assertSame('badge-yellow', VerificationStatus::VERIFICATION_NEEDED->color());
         $this->assertSame('badge-red', VerificationStatus::NOT_VERIFIED->color());
-        $this->assertSame('badge-gray', VerificationStatus::VERIFICATION_NOT_NEEDED->color());
+        $this->assertSame('badge-dark', VerificationStatus::VERIFICATION_NOT_NEEDED->color());
     }
 
     #[Test]
-    public function employee_index_shows_stream_statuses_and_uses_color(): void
+    public function employee_index_uses_the_overall_status_color_and_links_to_verification_details(): void
     {
         $blade = file_get_contents(resource_path('views/livewire/employee/employee-index.blade.php'));
 
         $this->assertNotFalse($blade);
         $this->assertStringContainsString('$partyVerification?->color()', $blade);
-        $this->assertStringContainsString("partyVerificationDetails(\$party)", $blade);
-        $this->assertStringContainsString("'drfo', 'dracs_death', 'dms_passport'", $blade);
+        $this->assertStringContainsString("route('party.verification.show'", $blade);
     }
 }

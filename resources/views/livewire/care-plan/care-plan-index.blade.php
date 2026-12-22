@@ -14,33 +14,27 @@
         <x-slot name="title">{{ __('care-plan.care_plans') }}</x-slot>
 
         <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
-            <a href="{{ route('care-plans.create', legalEntity()) }}" class="button-primary">
-                + {{ __('care-plan.new_care_plan') }}
-            </a>
+            <x-buttons.create :href="route('care-plans.create', legalEntity())">
+                {{ __('care-plan.new_care_plan') }}
+            </x-buttons.create>
 
-            <button
+            <x-buttons.sync
                 wire:click.prevent="sync"
-                type="button"
-                class="button-sync flex items-center gap-2 px-5 py-2 text-sm whitespace-nowrap shadow-sm"
                 wire:loading.attr="disabled"
                 wire:target="sync"
-                @disabled($syncBatchIds !== [])
-            >
-                <span wire:loading.remove wire:target="sync">
-                    @icon('refresh', 'w-4 h-4')
-                </span>
-                <span wire:loading wire:target="sync" class="animate-spin">
-                    @icon('refresh', 'w-4 h-4')
-                </span>
-                <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-            </button>
+                :disabled="$syncBatchIds !== []"
+            />
         </div>
     </x-header-navigation>
 
     <section class="section-form mt-4">
         <div class="shift-content w-full max-w-7xl px-4 py-6 lg:py-10">
             {{-- Search and Filters Section --}}
-            <div class="mb-6 w-full" x-data="{ showAdditionalParams: $wire.entangle('showAdditionalParams') }">
+            <form
+                wire:submit="search"
+                class="mb-6 w-full"
+                x-data="{ showAdditionalParams: $wire.entangle('showAdditionalParams') }"
+            >
                 <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
                     @icon('search-outline', 'w-4.5 h-4.5')
                     <p>{{ __('care-plan.search_care_plan') }}</p>
@@ -51,7 +45,6 @@
                         <div class="relative">
                             <input
                                 wire:model="searchRequisition"
-                                wire:keydown.enter="search"
                                 type="text"
                                 name="searchRequisition"
                                 id="searchRequisition"
@@ -78,8 +71,12 @@
                             id="filterStatus"
                             class="input-select peer w-full"
                         >
-                            <option value="{{ CarePlanStatusFilter::CURRENT->value }}">{{ __('care-plan.current_and_drafts') }}</option>
-                            <option value="{{ CarePlanStatusFilter::ALL->value }}">{{ __('care-plan.all_statuses') }}</option>
+                            <option value="{{ CarePlanStatusFilter::CURRENT->value }}">
+                                {{ __('care-plan.current_and_drafts') }}
+                            </option>
+                            <option value="{{ CarePlanStatusFilter::ALL->value }}">
+                                {{ __('care-plan.all_statuses') }}
+                            </option>
                             @foreach (CarePlanStatus::filterOptions() as $status)
                                 <option value="{{ $status->value }}">{{ $status->label() }}</option>
                             @endforeach
@@ -90,14 +87,7 @@
 
                 <div class="mb-9 flex flex-wrap items-center justify-between gap-4">
                     <div class="flex flex-wrap gap-2">
-                        <button
-                            type="button"
-                            wire:click="search"
-                            class="button-primary flex items-center gap-2 px-5 py-2.5 text-sm shadow-sm"
-                        >
-                            @icon('search', 'w-4 h-4')
-                            <span>{{ __('forms.search') }}</span>
-                        </button>
+                        <x-buttons.search />
                         <button
                             type="button"
                             wire:click="resetFilters"
@@ -105,14 +95,7 @@
                         >
                             {{ __('forms.reset_all_filters') }}
                         </button>
-                        <button
-                            type="button"
-                            class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
-                            @click.prevent="showAdditionalParams = ! showAdditionalParams"
-                        >
-                            @icon('adjustments', 'w-4 h-4 text-gray-500')
-                            <span>{{ __('forms.additional_search_parameters') }}</span>
-                        </button>
+                        <x-buttons.additional-filters @click.prevent="showAdditionalParams = ! showAdditionalParams" />
                     </div>
                 </div>
 
@@ -122,7 +105,6 @@
                             <div class="datepicker-wrapper">
                                 <input
                                     wire:model="filterStartDateRange"
-                                    wire:keydown.enter="search"
                                     type="text"
                                     name="filterStartDateRange"
                                     id="filterStartDateRange"
@@ -140,7 +122,6 @@
                             <div class="datepicker-wrapper">
                                 <input
                                     wire:model="filterEndDateRange"
-                                    wire:keydown.enter="search"
                                     type="text"
                                     name="filterEndDateRange"
                                     id="filterEndDateRange"
@@ -155,21 +136,19 @@
                         </div>
                     </div>
                 </div>
-            </div>
+            </form>
 
             <div class="form-group group mb-6">
-                <select
-                    wire:model.live="filterCompleteness"
-                    id="filterCompleteness"
-                    class="input-select peer w-full"
-                >
-                    <option value="{{ CarePlanCompletenessFilter::COMPLETE->value }}">{{ __('care-plan.list_complete') }}</option>
+                <select wire:model.live="filterCompleteness" id="filterCompleteness" class="input-select peer w-full">
+                    <option value="{{ CarePlanCompletenessFilter::COMPLETE->value }}">
+                        {{ __('care-plan.list_complete') }}
+                    </option>
                     <option value="{{ CarePlanCompletenessFilter::ALL->value }}">{{ __('care-plan.list_all') }}</option>
-                    <option value="{{ CarePlanCompletenessFilter::INCOMPLETE->value }}">{{ __('care-plan.list_incomplete') }}</option>
+                    <option value="{{ CarePlanCompletenessFilter::INCOMPLETE->value }}">
+                        {{ __('care-plan.list_incomplete') }}
+                    </option>
                 </select>
-                <label for="filterCompleteness" class="label">
-                    {{ __('care-plan.list_completeness') }}
-                </label>
+                <label for="filterCompleteness" class="label"> {{ __('care-plan.list_completeness') }} </label>
             </div>
 
             <div class="space-y-4">

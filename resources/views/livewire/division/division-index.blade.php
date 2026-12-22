@@ -27,7 +27,7 @@
 
     <x-header-navigation
         class="items-start"
-        x-data="{ showFilter: false }"
+        x-data="{ showFilter: false, resettingFilters: false }"
         x-on:pageshow.window="
             if ($event.persisted) {
                 window.location.reload();
@@ -38,25 +38,17 @@
 
         <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
             @can('create', Division::class)
-                <a
-                    href="{{ route('division.create', [legalEntity()]) }}"
-                    type="button"
-                    class="button-primary flex items-center gap-2"
-                >
-                    @icon('plus', 'w-4 h-4')
+                <x-buttons.create :href="route('division.create', [legalEntity()])">
                     {{ __('forms.add_new_division') }}
-                </a>
+                </x-buttons.create>
             @endcan
 
             @can('sync', Division::class)
-                <button
-                    wire:click="{{ !$this->isSync ? 'sync' : '' }}"
-                    class="{{ $this->isSync ? 'button-sync-disabled' : 'button-sync' }} flex items-center gap-2 whitespace-nowrap"
-                    {{ $this->isSync ? 'disabled' : '' }}
-                >
-                    @icon('refresh', 'w-4 h-4')
-                    <span>{{ ($syncStatus === JobStatus::PAUSED->value || $syncStatus === JobStatus::FAILED->value) ? __('forms.sync_retry') : __('forms.synchronise_with_eHealth') }}</span>
-                </button>
+                <x-buttons.sync
+                    wire:click="sync"
+                    :disabled="$this->isSync"
+                    :retry="$syncStatus === JobStatus::PAUSED->value || $syncStatus === JobStatus::FAILED->value"
+                />
             @endcan
         </div>
 
@@ -71,63 +63,69 @@
                                     id="searchByName"
                                     placeholder=" "
                                     class="input peer"
-                                    wire:model="searchByName"
+                                    wire:model="divisionForm.searchByName"
                                     autocomplete="off"
                                 />
                                 <label for="searchByName" class="label"> {{ __('forms.search_by_name') }} </label>
                             </div>
                         </div>
-                        <button
-                            type="button"
-                            class="button-minor flex h-11.5 w-full items-center justify-center gap-2 self-stretch lg:w-auto lg:self-auto"
+                        <x-buttons.additional-filters
+                            class="w-full justify-center self-stretch lg:mb-3 lg:w-auto lg:self-auto"
                             @click="showFilter = ! showFilter"
-                        >
-                            @icon('adjustments', 'w-4 h-4')
-                            <span>{{ __('forms.additional_search_parameters') }}</span>
-                        </button>
+                        />
                     </div>
 
                     {{-- Filters --}}
                     <div
-                        x-show="showFilter || $wire.isFiltersApplied"
+                        x-show="! resettingFilters && (showFilter || $wire.isFiltersApplied)"
                         x-transition
                         style="{{ $isFiltersApplied ? '' : 'display: none;' }}"
                         class="mt-4 w-full pt-0 lg:w-96"
                     >
                         <div class="flex flex-col gap-4">
                             <div class="form-group group relative" style="z-index: 30">
-                                <x-forms.multiselect
-                                    bind="typeFilter"
-                                    :initial="$typeFilter"
-                                    :options="$availableTypes"
-                                    label="{{ __('forms.select_type') }}"
-                                    placeholder="{{ __('forms.select') }}"
-                                />
+                                <template x-if="! resettingFilters" wire:replace>
+                                    <x-forms.multiselect
+                                        bind="divisionForm.typeFilter"
+                                        :options="$availableTypes"
+                                        label="{{ __('forms.select_type') }}"
+                                        placeholder="{{ __('forms.select') }}"
+                                    />
+                                </template>
                             </div>
 
                             <div class="form-group group relative" style="z-index: 20">
-                                <x-forms.multiselect
-                                    bind="searchByUuid"
-                                    :initial="$searchByUuid"
-                                    :options="$divisionUuids"
-                                    label="{{ __('forms.select') }}"
-                                    placeholder="{{ __('forms.uuid') }}"
-                                    searchable
-                                    allow-custom
-                                />
+                                <template x-if="! resettingFilters" wire:replace>
+                                    <x-forms.multiselect
+                                        bind="divisionForm.searchByUuid"
+                                        :options="$divisionUuids"
+                                        label="{{ __('forms.select') }}"
+                                        placeholder="{{ __('forms.uuid') }}"
+                                        searchable
+                                        allow-custom
+                                        custom-value-pattern="^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+                                        :custom-value-error="__('validation.uuid', ['attribute' => __('forms.uuid')])"
+                                    />
+                                </template>
+                                @error('divisionForm.searchByUuid.*')
+                                    <p class="mt-1 text-sm text-red-600 dark:text-red-400" role="alert">
+                                        {{ $message }}
+                                    </p>
+                                @enderror
                             </div>
 
                             <div class="form-group group relative" style="z-index: 10">
-                                <x-forms.multiselect
-                                    bind="statusFilter"
-                                    :initial="$statusFilter"
-                                    :options="array_merge(DivisionStatus::entries(), [
-                                        Status::DRAFT->value => Status::DRAFT->label(),
-                                        Status::UNSYNCED->value => Status::UNSYNCED->label(),
-                                    ])"
-                                    label="{{ __('forms.status.label') }}"
-                                    placeholder="{{ __('forms.select') }}"
-                                />
+                                <template x-if="! resettingFilters" wire:replace>
+                                    <x-forms.multiselect
+                                        bind="divisionForm.statusFilter"
+                                        :options="array_merge(DivisionStatus::entries(), [
+                                            Status::DRAFT->value => Status::DRAFT->label(),
+                                            Status::UNSYNCED->value => Status::UNSYNCED->label(),
+                                        ])"
+                                        label="{{ __('forms.status.label') }}"
+                                        placeholder="{{ __('forms.select') }}"
+                                    />
+                                </template>
                             </div>
                         </div>
                     </div>
@@ -135,15 +133,21 @@
                     {{-- Filter buttons --}}
                     <div class="mt-6 mb-9 flex w-full flex-col gap-2 sm:flex-row">
                         @can('viewAny', Division::class)
-                            <button type="submit" class="button-primary">
-                                @icon('search', 'w-4 h-4')
-                                <span>{{ __('forms.search') }}</span>
-                            </button>
+                            <x-buttons.search x-bind:disabled="resettingFilters" />
 
                             <button
                                 type="button"
-                                wire:click="resetFilters"
-                                @click="showFilter = false"
+                                :disabled="resettingFilters"
+                                @click="
+                                    resettingFilters = true;
+                                    showFilter = false;
+
+                                    try {
+                                        await $wire.resetFilters();
+                                    } finally {
+                                        resettingFilters = false;
+                                    }
+                                "
                                 class="button-primary-outline-red"
                             >
                                 {{ __('forms.reset_all_filters') }}
@@ -175,34 +179,20 @@
                             wire:key='{{ $division->id }}'
                             x-data="{ divisionTypes: $wire.entangle('dictionaries.DIVISION_TYPE') }"
                         >
-                            <td class="index-table-td-primary">
-                                {{ $division->name ?? '' }}
-                            </td>
+                            <td class="index-table-td-primary">{{ $division->name ?? '' }}</td>
                             <td x-text="divisionTypes['{{ $division->type }}']"></td>
-                            <td>
-                                {{ $division->phones()->first()?->number ?? '' }}
-                            </td>
-                            <td>
-                                {{ $division->email ?? '' }}
-                            </td>
+                            <td>{{ $division->phones()->first()?->number ?? '' }}</td>
+                            <td>{{ $division->email ?? '' }}</td>
 
                             <td>
                                 @if ($division->status === Status::INACTIVE)
-                                    <span class="badge-red">
-                                        {{ __('forms.status.non_active') }}
-                                    </span>
+                                    <span class="badge-red"> {{ __('forms.status.non_active') }} </span>
                                 @elseif ($division->status === Status::DRAFT)
-                                    <span class="badge-red">
-                                        {{ __('forms.status.draft') }}
-                                    </span>
+                                    <span class="badge-red"> {{ __('forms.status.draft') }} </span>
                                 @elseif ($division->status === Status::UNSYNCED)
-                                    <span class="badge-yellow">
-                                        {{ __('forms.status.unsynced') }}
-                                    </span>
+                                    <span class="badge-yellow"> {{ __('forms.status.unsynced') }} </span>
                                 @else
-                                    <span class="badge-green">
-                                        {{ __('forms.status.active') }}
-                                    </span>
+                                    <span class="badge-green"> {{ __('forms.status.active') }} </span>
                                 @endif
                             </td>
                             <td class="index-table-td-actions">

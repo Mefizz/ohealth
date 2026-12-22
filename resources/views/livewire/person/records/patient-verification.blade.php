@@ -6,33 +6,16 @@
 <x-layouts.patient :personId="$personId" :patientFullName="$patientFullName" :activeTab="'verification'">
     <x-slot name="headerActions">
         @can('create', Encounter::class)
-            <a
-                href="{{ route('persons.encounters.create', [legalEntity(), 'person' => $personId]) }}"
-                class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
-            >
-                @icon('plus', 'w-4 h-4')
+            <x-buttons.create :href="route('persons.encounters.create', [legalEntity(), 'person' => $personId])">
                 {{ __('encounters.new') }}
-            </a>
+            </x-buttons.create>
         @endcan
 
         <button type="button" class="button-primary-outline px-5 py-2 text-sm whitespace-nowrap">
             {{ __('patients.data_access') }}
         </button>
 
-        <button
-            wire:click.prevent="getVerificationStatus"
-            type="button"
-            class="button-sync flex items-center gap-2 px-5 py-2 text-sm whitespace-nowrap shadow-sm"
-            wire:loading.attr="disabled"
-        >
-            <span wire:loading.remove wire:target="getVerificationStatus">
-                @icon('refresh', 'w-4 h-4')
-            </span>
-            <span wire:loading wire:target="getVerificationStatus" class="animate-spin">
-                @icon('refresh', 'w-4 h-4')
-            </span>
-            <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-        </button>
+        <x-buttons.sync wire:click.prevent="getVerificationStatus" wire:loading.attr="disabled" />
     </x-slot>
 
     <div
@@ -61,6 +44,7 @@
         @endif
 
         {{-- Verification Details Table --}}
+        <p class="mb-3 text-sm text-gray-600 dark:text-gray-300">{{ __('ehealth-marking.verification') }}</p>
         <x-tables.index
             :columns="[
                 ['label' => __('patient-verifications.direction'), 'class' => 'w-[20%] uppercase'],
@@ -92,7 +76,7 @@
                             $detail->verificationStatus === VerificationStatus::NOT_VERIFIED
                             ? __(
                                 'patient-verifications.recommendations.' . $detail->source->value,
-                                ['comment' => $detail->verificationComment ?? '-']
+                                ['comment' => $detail->verificationComment ?? '-'],
                             )
                             : '-'
                         }}
@@ -158,11 +142,12 @@
                 >
                     {{-- Title --}}
                     <h3 class="mb-8 text-2xl font-bold text-gray-900 sm:text-3xl dark:text-white" id="modal-title">
+                        <x-ehealth-marker />
                         {{ __('patient-verifications.update_dracs_title') }}
                     </h3>
 
                     {{-- Form --}}
-                    <form @submit.prevent="showUpdateModal = false" class="space-y-6">
+                    <form @submit.prevent class="space-y-6">
                         {{-- Status --}}
                         <div class="max-w-xs space-y-1.5">
                             <label
@@ -189,7 +174,7 @@
                         </div>
 
                         {{-- Reason --}}
-                        <div class="max-w-xs space-y-1.5">
+                        <div class="max-w-lg space-y-1.5">
                             <label
                                 for="modal-reason"
                                 class="block text-xs font-normal text-gray-500 dark:text-gray-400"
@@ -238,7 +223,7 @@
                                         datepicker-max-date="{{ now()->format(config('app.date_format')) }}"
                                         type="text"
                                         name="deathDate"
-                                        class="datepicker-input with-leading-icon input peer"
+                                        class="datepicker-input with-leading-icon peer input"
                                         placeholder=" "
                                         autocomplete="off"
                                         x-on:changeDate="$event.target.blur()"
@@ -261,7 +246,6 @@
                                 wire:model="form.verificationComment"
                                 rows="5"
                                 class="w-full resize-none rounded-lg border border-gray-200 bg-transparent p-4 text-sm text-gray-900 shadow-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none dark:border-gray-700 dark:text-white"
-                                placeholder="{{ __('patient-verifications.comment_death_confirmed') }}"
                             ></textarea>
 
                             @error('form.verificationComment')

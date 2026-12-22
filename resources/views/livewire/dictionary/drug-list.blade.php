@@ -3,7 +3,7 @@
         <x-slot name="title">{{ __('dictionaries.drug_list.title') }}</x-slot>
 
         <x-slot name="navigation">
-            <div class="flex flex-col gap-4" x-data="{ showFilter: false }">
+            <form wire:submit="search" class="flex flex-col gap-4" x-data="{ showFilter: false }">
                 <div class="flex max-w-sm flex-col gap-4">
                     <div class="form-group group">
                         <label for="programSelect" class="default-label mb-2">
@@ -31,7 +31,7 @@
                         </label>
 
                         <div class="relative">
-                            <div class="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3">
+                            <div class="pointer-events-none absolute inset-y-0 inset-s-0 flex items-center ps-3">
                                 @icon('search-outline', 'w-4 h-4 text-gray-500 dark:text-gray-400')
                             </div>
                             <input
@@ -47,23 +47,13 @@
                 </div>
 
                 <div class="flex flex-wrap gap-2">
-                    <button type="button" wire:click="search" class="button-primary flex items-center gap-2">
-                        @icon('search', 'w-4 h-4')
-                        <span>{{ __('forms.search') }}</span>
-                    </button>
+                    <x-buttons.search />
 
                     <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
                         {{ __('forms.reset_all_filters') }}
                     </button>
 
-                    <button
-                        type="button"
-                        class="button-minor flex items-center gap-2"
-                        @click="showFilter = ! showFilter"
-                    >
-                        @icon('adjustments', 'w-4 h-4')
-                        <span>{{ __('forms.additional_search_parameters') }}</span>
-                    </button>
+                    <x-buttons.additional-filters @click="showFilter = ! showFilter" />
                 </div>
 
                 {{-- Additional filters --}}
@@ -73,7 +63,7 @@
                             wire:model="filterInnmName"
                             type="text"
                             id="innmName"
-                            class="input peer"
+                            class="peer input"
                             placeholder=" "
                             autocomplete="off"
                         />
@@ -100,7 +90,9 @@
                         >
                             <option value="" selected>{{ __('forms.select') }}</option>
                             @foreach (config('ehealth.medications_atc_code') as $code)
-                                <option value="{{ $code }}">{{ $code }}</option>
+                                <option value="{{ $code }}">
+                                    {{ preg_match('/\p{Cyrillic}/u', $code) ? __('dictionaries.drug_list.atc_code_in_cyrillic', ['code' => $code]) : $code }}
+                                </option>
                             @endforeach
                         </select>
                         <label for="medicationCodeAtc" class="label">
@@ -118,11 +110,11 @@
                         <label for="mrBlankType" class="label"> {{ __('dictionaries.mr_blank_type') }} </label>
                     </div>
                 </div>
-            </div>
+            </form>
         </x-slot>
     </x-header-navigation>
 
-    @if ($drugs->isNotEmpty())
+    @if ($drugs?->isNotEmpty())
         <section class="shift-content mt-6 max-w-7xl pl-3.5">
             @foreach ($drugs as $drug)
                 <fieldset class="fieldset p-6 sm:p-8">
@@ -130,11 +122,12 @@
 
                     <div class="space-y-2 text-gray-900 dark:text-gray-100">
                         <p class="font-semibold">
-                            {{ __('dictionaries.mr_blank_type') }}: <span>{{ $drug['mr_blank_type'] }}</span>
+                            {{ __('dictionaries.mr_blank_type') }}:
+                            <span>{{ $drug['mr_blank_type'] ? $this->dictionaries['MR_BLANK_TYPES'][$drug['mr_blank_type']] : '-' }}</span>
                         </p>
                         <p>
                             {{ __('dictionaries.drug_list.dosage_form_is_dosed') }}:
-                            <span>{{ $drug['dosage_form_is_dosed'] ? __('forms.yes') : __('forms.no') }}</span>
+                            <span>{{ isset($drug['dosage_form_is_dosed']) ? ($drug['dosage_form_is_dosed'] ? __('forms.yes') : __('forms.no')) : '-' }}</span>
                         </p>
 
                         <p class="font-semibold">{{ __('dictionaries.drug_list.ingredient.label') }}:</p>
@@ -168,9 +161,11 @@
                         @php
                             $unit = $drug['ingredients'][0]['dosage']['denumerator_unit'] ?? null;
                             $unitLabel = $unit ? $this->getMedicationUnit($unit) : '';
+                            $packages = $drug['packages'] ?? [];
 
-                            $maxDailyDosage = collect($drug['packages'])
-                                ->flatMap(static fn (array $package) => $package['program_medications'])
+                            // The drug's own program limit comes first, its packages repeat it when the drug has none
+                            $maxDailyDosage = collect($drug['program_medications'] ?? [])
+                                ->concat(collect($packages)->pluck('program_medications')->collapse())
                                 ->whereNotNull('max_daily_dosage')
                                 ->value('max_daily_dosage');
                         @endphp
@@ -189,9 +184,9 @@
                             </p>
                         @endif
 
-                        @if ($drug['packages'])
+                        @if ($packages)
                             <p class="font-semibold">{{ __('dictionaries.drug_list.package.label') }}:</p>
-                            @foreach ($drug['packages'] as $package)
+                            @foreach ($packages as $package)
                                 <p class="font-semibold">
                                     {{ __('dictionaries.drug_list.package.container_quantity') }}:
                                     <span>{{ $package['container_dosage']['numerator_value'] }}</span>
@@ -230,6 +225,10 @@
 
             <div class="pagination">{{ $drugs->links() }}</div>
         </section>
+    @elseif ($drugs !== null && $filterMedicalProgramId !== '')
+        <div class="shift-content mt-6 max-w-7xl pl-3.5">
+            <x-nothing-found />
+        </div>
     @endif
 
     <livewire:components.x-message :key="(string) str()->uuid()" />

@@ -15,6 +15,7 @@ use App\Models\Person\Person;
 use App\Models\Relations\AuthenticationMethod as AuthenticationMethodModel;
 use App\Rules\AlphaNumericWithSymbols;
 use App\Rules\EightDigitsHyphenFiveDigits;
+use App\Rules\ExcludeEmptyAddressRegion;
 use App\Rules\InDictionary;
 use App\Rules\NameFields;
 use App\Rules\PhoneNumber;
@@ -29,16 +30,16 @@ use Illuminate\Validation\ValidationException;
 
 class PersonForm extends BaseForm
 {
-    private const array EXPIRATION_DATE_REQUIRED_DOCUMENT_TYPES = [
+    public const array EXPIRATION_DATE_REQUIRED_DOCUMENT_TYPES = [
         'NATIONAL_ID',
         'COMPLEMENTARY_PROTECTION_CERTIFICATE',
         'PERMANENT_RESIDENCE_PERMIT',
         'REFUGEE_CERTIFICATE',
         'TEMPORARY_CERTIFICATE',
-        'TEMPORARY_PASSPORT'
+        'TEMPORARY_PASSPORT',
     ];
-    private const string EXPIRATION_DATE_ISSUED_AT_CONDITIONAL_TYPE = 'PERMANENT_RESIDENCE_PERMIT';
-    private const string EXPIRATION_DATE_ISSUED_AT_REQUIRED_FROM = '2018-06-01';
+    public const string EXPIRATION_DATE_ISSUED_AT_CONDITIONAL_TYPE = 'PERMANENT_RESIDENCE_PERMIT';
+    public const string EXPIRATION_DATE_ISSUED_AT_REQUIRED_FROM = '2018-06-01';
 
     // For search
     public string $language = 'uk';
@@ -59,19 +60,19 @@ class PersonForm extends BaseForm
                 'noLastName' => false,
                 'lastName' => null,
                 'firstName' => null,
-                'secondName' => null
-            ]
+                'secondName' => null,
+            ],
         ],
         'documents' => [],
         'phones' => [['type' => null, 'number' => null]],
         'emergencyContact' => [
-            'phones' => [['type' => null, 'number' => null]]
+            'phones' => [['type' => null, 'number' => null]],
         ],
         'confidantPerson' => ['documentsRelationship' => []],
         'authenticationMethods' => [['type' => null]],
         // The flag has to be answered, and null is reserved for a person with a foreign document who has
         // no Ukrainian tax number to refuse in the first place
-        'noTaxId' => false
+        'noTaxId' => false,
     ];
 
     public array $addresses = [];
@@ -106,12 +107,17 @@ class PersonForm extends BaseForm
             'person.confidantPerson.personId' => [
                 'nullable',
                 'uuid',
-                'required_with:person.confidantPerson.documentsRelationship'
+                'required_with:person.confidantPerson.documentsRelationship',
+            ],
+            'person.confidantPerson.documentsRelationship' => [
+                'nullable',
+                'array',
+                'required_with:person.confidantPerson.personId',
             ],
             'person.confidantPerson.documentsRelationship.*.type' => [
                 'required',
                 'string',
-                new InDictionary('DOCUMENT_RELATIONSHIP_TYPE')
+                new InDictionary('DOCUMENT_RELATIONSHIP_TYPE'),
             ],
             'person.confidantPerson.documentsRelationship.*.number' => ['required', 'string', 'max:255'],
             'person.confidantPerson.documentsRelationship.*.issuedBy' => ['nullable', 'string', 'max:255'],
@@ -119,7 +125,7 @@ class PersonForm extends BaseForm
                 'nullable',
                 'date',
                 'before_or_equal:today',
-                'after_or_equal:person.birthDate'
+                'after_or_equal:person.birthDate',
             ],
             'person.confidantPerson.documentsRelationship.*.activeTo' => ['nullable', 'date', 'after:today'],
 
@@ -128,21 +134,22 @@ class PersonForm extends BaseForm
             'person.authenticationMethods.*.phoneNumber' => [
                 'nullable',
                 'required_if:person.authenticationMethods.*.type,OTP',
-                new PhoneNumber()
+                new PhoneNumber(),
             ],
             'person.authenticationMethods.*.value' => [
                 'nullable',
                 'required_if:person.authenticationMethods.*.type,THIRD_PERSON',
-                'string'
+                'string',
             ],
             'person.authenticationMethods.*.alias' => [
                 'nullable',
                 'required_if:person.authenticationMethods.*.type,THIRD_PERSON',
-                'string'
-            ]
+                'string',
+            ],
         ];
 
-        if (!empty($this->person['birthDate'])) {
+        // A birthdate in the future gives no age to check against, the birthdate rule reports it instead
+        if (!empty($this->person['birthDate']) && !CarbonImmutable::parse($this->person['birthDate'])->isFuture()) {
             $this->personAge = CarbonImmutable::parse($this->person['birthDate'])->age;
 
             $this->validateNecessityOfConfidantPerson();
@@ -165,16 +172,24 @@ class PersonForm extends BaseForm
     /**
      * List of rules that used when updating person data.
      *
+     * @param  string|null  $recordedTaxId  Tax number the patient record already has
      * @return array
      */
-    public function rulesForUpdate(): array
+    public function rulesForUpdate(?string $recordedTaxId = null): array
     {
         $updateRules = [
             'person.id' => ['nullable', 'uuid'],
-            'authorizeWith' => ['nullable', 'uuid']
+            'authorizeWith' => ['nullable', 'uuid'],
         ];
 
-        return array_merge($this->basicRules(), $updateRules);
+        $rules = array_merge($this->basicRules(), $updateRules);
+
+        // Only a tax number the patient record does not have yet can be added, a recorded one stays as it is
+        if (filled($recordedTaxId)) {
+            $rules['person.taxId'] = ['required', 'string', Rule::in([$recordedTaxId])];
+        }
+
+        return $rules;
     }
 
     /**
@@ -193,44 +208,44 @@ class PersonForm extends BaseForm
             'person.names' => ['required', 'array', 'min:1'],
             'person.names.*.language' => ['required', 'distinct', new InDictionary('LANGUAGE')],
             'person.names.*.noLastName' => ['required', 'boolean'],
-            'person.birthDate' => ['required', 'date_format:' . config('app.date_format')],
-            'person.birthCountry' => ['required', 'string'],
-            'person.birthSettlement' => ['required', 'string'],
+            'person.birthDate' => ['required', 'date_format:' . config('app.date_format'), 'before_or_equal:today'],
+            'person.birthCountry' => ['required', 'string', 'max:255'],
+            'person.birthSettlement' => ['required', 'string', 'max:255'],
             'person.gender' => ['required', 'string', new InDictionary('GENDER')],
             'person.unzr' => [
                 'nullable',
                 new EightDigitsHyphenFiveDigits(),
                 Rule::requiredIf(function () {
                     return collect($this->person['documents'])
-                        ->contains(static fn (array $document) => $document['type'] === 'NATIONAL_ID');
+                        ->contains(static fn(array $document) => $document['type'] === 'NATIONAL_ID');
                 }),
                 Rule::prohibitedIf(function () {
                     $foreignTypes = config('ehealth.person_documents.identity_document_types_foreign');
 
                     return collect($this->person['documents'])
                         ->contains(
-                            static fn (array $document): bool => in_array(
+                            static fn(array $document): bool => in_array(
                                 $document['type'] ?? null,
                                 $foreignTypes,
-                                true
-                            )
+                                true,
+                            ),
                         );
-                })
+                }),
             ],
 
             'person.documents' => ['required', 'array'],
-            'person.documents.*.type' => ['required', 'string', new InDictionary('DOCUMENT_TYPE')],
+            'person.documents.*.type' => ['required', 'string', 'distinct', new InDictionary('DOCUMENT_TYPE')],
             'person.documents.*.issuedBy' => ['required', 'string', 'max:255'],
             'person.documents.*.issuedAt' => [
                 'required',
                 'date_format:' . config('app.date_format'),
                 'before_or_equal:today',
-                'after_or_equal:person.birthDate'
+                'after_or_equal:person.birthDate',
             ],
             'person.documents.*.expirationDate' => [
                 'nullable',
                 'date_format:' . config('app.date_format'),
-                "after:$expirationDateAfter"
+                "after:$expirationDateAfter",
             ],
 
             'person.noTaxId' => ['nullable', 'boolean'],
@@ -239,18 +254,10 @@ class PersonForm extends BaseForm
                 'required',
                 'string',
                 'min:6',
-                'regex:/^(?!.*[ЫЪЭЁыъэё@%&$^#])[a-zA-ZА-ЯҐЇІЄа-яґїіє0-9№"!\^*)\]\[(._-].*$/u'
+                'max:255',
+                'regex:/^(?!.*[ЫЪЭЁыъэё@%&$^#])[a-zA-ZА-ЯҐЇІЄа-яґїіє0-9№"!\^*)\]\[(._-].*$/u',
             ],
-            'person.email' => [
-                'nullable',
-                'email:filter',
-                'string',
-                Rule::unique('persons', 'email')
-                    ->when(
-                        !empty($this->person['uuid']),
-                        fn ($rule) => $rule->ignore($this->person['uuid'], 'uuid')
-                    )
-            ],
+            'person.email' => ['nullable', 'email:filter', 'string'],
             'person.preferredWayCommunication' => ['nullable', Rule::in(['email', 'phone'])],
 
             'person.phones.*.type' => [
@@ -258,14 +265,14 @@ class PersonForm extends BaseForm
                 'string',
                 'distinct',
                 'required_with:person.phones.*.number',
-                new InDictionary('PHONE_TYPE')
+                new InDictionary('PHONE_TYPE'),
             ],
             'person.phones.*.number' => [
                 'nullable',
                 'string',
                 'regex:/^\+[0-9]{11,12}$/',
                 'distinct',
-                'required_with:person.phones.*.type'
+                'required_with:person.phones.*.type',
             ],
 
             'person.addresses' => [
@@ -282,7 +289,7 @@ class PersonForm extends BaseForm
                     if ($residenceAddresses->count() !== 1) {
                         $fail(__(
                             'validation.custom.person.single_residence_address_required',
-                            ['type' => $residenceType]
+                            ['type' => $residenceType],
                         ));
 
                         return;
@@ -291,20 +298,21 @@ class PersonForm extends BaseForm
                     if (!$this->hasForeignDocument() && !$residenceAddresses->contains('country', 'UA')) {
                         $fail(__(
                             'validation.custom.person.ua_residence_address_required',
-                            ['type' => $residenceType]
+                            ['type' => $residenceType],
                         ));
                     }
-                }
+                },
             ],
 
             'person.emergencyContact.firstName' => ['required', 'min:1', 'max:255'],
             'person.emergencyContact.lastName' => ['nullable', 'min:1', 'max:255'],
             'person.emergencyContact.secondName' => ['nullable', 'min:1', 'max:255'],
+            'person.emergencyContact.phones' => ['required', 'array', 'min:1'],
             'person.emergencyContact.phones.*.type' => ['required', 'string', 'distinct', new InDictionary('PHONE_TYPE')],
             'person.emergencyContact.phones.*.number' => ['required', 'string', 'regex:/^\+[0-9]{11,12}$/', 'distinct'],
 
             'processDisclosureDataConsent' => ['required', 'boolean:strict', Rule::in([true])],
-            'patientSigned' => ['required', 'boolean:strict', Rule::in([false])]
+            'patientSigned' => ['required', 'boolean:strict', Rule::in([false])],
         ];
 
         foreach ($this->person['addresses'] ?? [] as $index => $address) {
@@ -326,7 +334,8 @@ class PersonForm extends BaseForm
             $this->validateForeignDocumentsExclusivity();
         }
 
-        if (!empty($this->person['birthDate'])) {
+        // A birthdate in the future gives no age to check against, the birth date rule reports it instead
+        if (!empty($this->person['birthDate']) && !CarbonImmutable::parse($this->person['birthDate'])->isFuture()) {
             $this->personAge = CarbonImmutable::parse($this->person['birthDate'])->age;
 
             if (!empty($this->person['documents'])) {
@@ -367,7 +376,10 @@ class PersonForm extends BaseForm
             "person.addresses.$index.type" => ['required', new InDictionary('ADDRESS_TYPE')],
             "person.addresses.$index.country" => ['required', new InDictionary('COUNTRY')],
             "person.addresses.$index.area" => [$registryField, 'string', 'max:255', $textPattern],
-            "person.addresses.$index.region" => ['nullable', 'string', 'max:255', $textPattern],
+            "person.addresses.$index.region" => [
+                new ExcludeEmptyAddressRegion($this->person['addresses'][$index]['region'] ?? null),
+                'nullable', 'string', 'max:255', $textPattern,
+            ],
             "person.addresses.$index.settlement" => [$registryField, 'string', 'max:255', $textPattern],
             "person.addresses.$index.street" => ['nullable', 'string', 'max:255', $textPattern],
             "person.addresses.$index.settlementId" => $isUkraineAddress
@@ -383,7 +395,7 @@ class PersonForm extends BaseForm
             "person.addresses.$index.apartment" => $isUkraineAddress
                 ? ['nullable', 'string', 'max:255']
                 : ['nullable', $buildingPattern],
-            "person.addresses.$index.zip" => ['nullable', 'string', new Zip()]
+            "person.addresses.$index.zip" => ['nullable', 'string', new Zip()],
         ];
     }
 
@@ -414,7 +426,7 @@ class PersonForm extends BaseForm
             'taxId' => ['nullable', 'numeric'],
             'phoneNumber' => ['nullable', 'string', 'min:13', 'max:13'],
             'documentType' => ['nullable', 'required_with:documentNumber', new InDictionary('DOCUMENT_TYPE')],
-            'documentNumber' => $documentNumberRules
+            'documentNumber' => $documentNumberRules,
         ];
     }
 
@@ -441,25 +453,31 @@ class PersonForm extends BaseForm
         }
 
         throw ValidationException::withMessages([
-            'lastName' => __('validation.custom.person.search_without_last_name_requires_document_or_tax_id')
+            'lastName' => __('validation.custom.person.search_without_last_name_requires_document_or_tax_id'),
         ]);
     }
 
-    public function rulesForApprove(): array
+    /**
+     * Rules for the SMS code that approves a request.
+     *
+     * @param  bool  $isCodeRequired  Whether the code must be typed in, or is left to the registry to ask for
+     * @return array
+     */
+    public function rulesForApprove(bool $isCodeRequired = true): array
     {
-        return ['verificationCode' => ['required', 'numeric', 'digits:4']];
+        return ['verificationCode' => [$isCodeRequired ? 'required' : 'nullable', 'numeric', 'digits:4']];
     }
 
     /**
-     * Rules for signing a person request, where the leaflet returned by the approval has to be marked as signed
-     * by the patient on top of the signing credentials.
+     * Rules for signing a person request or a preperson merge request, where the leaflet or consent form returned
+     * by the approval has to be marked as signed by the patient on top of the signing credentials.
      *
      * @return array
      */
     public function rulesForSignPersonRequest(): array
     {
         return array_merge($this->signingRules(), [
-            'patientSigned' => ['required', 'boolean:strict', Rule::in([true])]
+            'patientSigned' => ['required', 'boolean:strict', Rule::in([true])],
         ]);
     }
 
@@ -477,9 +495,9 @@ class PersonForm extends BaseForm
      */
     public function rulesForCreateNewConfidantPersonRelationshipRequest(
         bool $hasLegalCapacityDocument,
-        array $documentsRelationship
+        array $documentsRelationship,
     ): array {
-        $rules = [
+        return [
             'confidantPersonId' => [
                 'required',
                 'uuid',
@@ -493,21 +511,62 @@ class PersonForm extends BaseForm
                     if ($this->isRepresentedBy($value)) {
                         $fail(__('validation.custom.person.confidant_relationship_already_exists'));
                     }
-                }
+                },
             ],
+            ...$this->documentsRelationshipRules($documentsRelationship),
+        ];
+    }
+
+    /**
+     * Get validation rules for replacing the documents that confirm an existing confidant person relationship.
+     *
+     * @param  array  $documentsRelationship
+     * @return array
+     */
+    public function rulesForUpdateConfidantPersonDocuments(array $documentsRelationship): array
+    {
+        return [
+            'confidantPersonRelationUuid' => ['required', 'uuid'],
+            ...$this->documentsRelationshipRules($documentsRelationship),
+        ];
+    }
+
+    /**
+     * Get validation messages for replacing the documents that confirm an existing confidant person relationship. A
+     * stored document kept without being entered anew arrives without its number, as the registry returns it masked.
+     *
+     * @return array
+     */
+    public function messagesForUpdateConfidantPersonDocuments(): array
+    {
+        return [
+            'documentsRelationship.*.number.required' => __('validation.custom.person.confidant_document_must_be_reentered'),
+        ];
+    }
+
+    /**
+     * Get validation rules for the documents that confirm a confidant person relationship, the same whether the
+     * relationship is created or its documents are replaced.
+     *
+     * @param  array  $documentsRelationship
+     * @return array
+     */
+    protected function documentsRelationshipRules(array $documentsRelationship): array
+    {
+        $rules = [
             'documentsRelationship' => ['required', 'array'],
             'documentsRelationship.*.type' => ['required', new InDictionary('DOCUMENT_RELATIONSHIP_TYPE')],
             'documentsRelationship.*.number' => ['required', 'string', 'max:255'],
             'documentsRelationship.*.issuedBy' => ['required', 'string', 'max:255'],
             'documentsRelationship.*.issuedAt' => ['required', 'date_format:' . config('app.date_format')],
-            'documentsRelationship.*.activeTo' => ['nullable', 'date_format:' . config('app.date_format'), 'after:today']
+            'documentsRelationship.*.activeTo' => ['nullable', 'date_format:' . config('app.date_format'), 'after:today'],
         ];
 
         foreach ($documentsRelationship as $key => $document) {
             if (($document['type'] ?? null) === 'BIRTH_CERTIFICATE') {
                 $rules["documentsRelationship.$key.number"] = [
                     ...$rules['documentsRelationship.*.number'],
-                    new AlphaNumericWithSymbols()
+                    new AlphaNumericWithSymbols(),
                 ];
             }
         }
@@ -529,7 +588,7 @@ class PersonForm extends BaseForm
             'documents.*.type' => ['required', 'string', new InDictionary('DOCUMENT_RELATIONSHIP_TYPE')],
             'documents.*.number' => ['required', 'string', 'max:255'],
             'documents.*.issuedBy' => ['required', 'string', 'max:255'],
-            'documents.*.issuedAt' => ['required', 'date_format:' . config('app.date_format')]
+            'documents.*.issuedAt' => ['required', 'date_format:' . config('app.date_format')],
         ];
 
         foreach ($documents as $key => $document) {
@@ -565,15 +624,14 @@ class PersonForm extends BaseForm
             $verificationStatus = EHealth::person()->getPersonVerificationDetails($personData['id'])
                 ->validate()['verification_status'];
 
+            // The overall verification status itself is never shown to the user, only that it does not suffice
             if ($verificationStatus !== VerificationStatus::VERIFIED->value) {
-                return __('patients.confidant_person_not_verified', [
-                    'status' => VerificationStatus::from($verificationStatus)->label()
-                ]);
+                return __('patients.confidant_person_not_verified');
             }
         }
 
         if (Person::isRepresentedByConfidant(
-            EHealth::person()->getConfidantPersonRelationships($personData['id'])->validate()
+            EHealth::person()->getConfidantPersonRelationships($personData['id'])->validate(),
         )) {
             return __('patients.confidant_person_has_own_confidants');
         }
@@ -595,7 +653,7 @@ class PersonForm extends BaseForm
     public function isRepresentedBy(string $confidantPersonId): bool
     {
         return collect($this->person['confidantPersons'] ?? [])
-            ->contains(static fn (array $relationship): bool => ($relationship['isActive'] ?? false)
+            ->contains(static fn(array $relationship): bool => ($relationship['isActive'] ?? false)
                 && ($relationship['person']['uuid'] ?? null) === $confidantPersonId);
     }
 
@@ -609,7 +667,7 @@ class PersonForm extends BaseForm
     {
         return !empty(array_intersect(
             array_column($this->person['documents'] ?? [], 'type'),
-            config('ehealth.person_documents.person_legal_capacity_document_types')
+            config('ehealth.person_documents.person_legal_capacity_document_types'),
         ));
     }
 
@@ -649,7 +707,7 @@ class PersonForm extends BaseForm
         $attributes = [];
 
         $addressAttributes = collect(__('validation.attributes'))
-            ->filter(static fn (mixed $name, string $key): bool => str_starts_with($key, 'person.addresses.*.'));
+            ->filter(static fn(mixed $name, string $key): bool => str_starts_with($key, 'person.addresses.*.'));
 
         foreach (array_keys($this->person['addresses'] ?? []) as $index) {
             foreach ($addressAttributes as $key => $name) {
@@ -677,7 +735,7 @@ class PersonForm extends BaseForm
             }
 
             $attributes["person.documents.$index.number"] = __('validation.custom.person.document_number_of', [
-                'document' => $documentTypes->get($document['type'])
+                'document' => $documentTypes->get($document['type']),
             ]);
         }
 
@@ -690,22 +748,31 @@ class PersonForm extends BaseForm
             'person.unzr.required' => __('validation.custom.person.unzr_required_for_national_id'),
             'person.unzr.prohibited' => __('validation.custom.person.unzr_prohibited_for_foreign'),
             'person.secret.regex' => __('validation.custom.person.secret_format'),
+            'person.taxId.required' => __('validation.custom.person.recorded_tax_id_unchangeable'),
+            'person.taxId.in' => __('validation.custom.person.recorded_tax_id_unchangeable'),
             'person.documents.*.issuedAt.after_or_equal' => __('validation.custom.person.issued_at_before_birth_date'),
             'person.confidantPerson.documentsRelationship.*.issuedAt.after_or_equal' => __(
-                'validation.custom.person.issued_at_before_birth_date'
+                'validation.custom.person.issued_at_before_birth_date',
             ),
             'person.confidantPerson.documentsRelationship.*.activeTo.after' => __(
-                'validation.custom.person.expiration_date_in_future'
+                'validation.custom.person.expiration_date_in_future',
             ),
-            'person.documents.*.issuingCountry.required' => __(
-                'validation.custom.person.issuing_country_required_for_foreign'
+            'person.documents.*.type.distinct' => __('validation.custom.document_unique'),
+            'person.documents.*.issuingCountry.required' => __('validation.custom.person.issuing_country_required'),
+            'person.authenticationMethods.*.phoneNumber.required_if' => __(
+                'validation.custom.person.otp_phone_number_required',
+            ),
+            'person.authenticationMethods.*.value.required_if' => __('validation.custom.person.third_person_value_required'),
+            'person.authenticationMethods.*.alias.required_if' => __('validation.custom.person.third_person_alias_required'),
+            'person.confidantPerson.documentsRelationship.required_with' => __(
+                'validation.custom.person.confidant_documents_relationship_required',
             ),
             'person.addresses.*.settlementId.required' => __('validation.custom.person.settlement_must_be_picked'),
             'person.addresses.*.settlementId.uuid' => __('validation.custom.person.settlement_must_be_picked'),
             'person.names.min' => __('validation.custom.person.names_min'),
             'person.names.*.language.distinct' => __('validation.custom.person.names_language_distinct'),
             'person.names.*.lastName.required' => __('validation.custom.person.no_last_name_false_requires_last_name'),
-            'person.names.*.lastName.prohibited' => __('validation.custom.person.no_last_name_true_requires_empty')
+            'person.names.*.lastName.prohibited' => __('validation.custom.person.no_last_name_true_requires_empty'),
         ];
 
         $messages['person.documents.*.expirationDate.required_if'] = $this->getExpirationDateRequiredMessage();
@@ -733,13 +800,13 @@ class PersonForm extends BaseForm
             $documentType = $documentTypes->get($type);
 
             if (in_array($type, $notUaTypes, true)) {
-                $messages["person.documents.$key.issuingCountry.not_in"] =
-                    __('validation.custom.person.issuing_country_not_ua_for_type', ['document_type' => $documentType]);
+                $messages["person.documents.$key.issuingCountry.not_in"]
+                    = __('validation.custom.person.issuing_country_not_ua_for_type', ['document_type' => $documentType]);
             } elseif (in_array($type, $uaOnlyTypes, true)) {
-                $messages["person.documents.$key.issuingCountry.in"] =
-                    __(
+                $messages["person.documents.$key.issuingCountry.in"]
+                    = __(
                         'validation.custom.person.issuing_country_must_be_ua_for_type',
-                        ['document_type' => $documentType]
+                        ['document_type' => $documentType],
                     );
             }
         }
@@ -774,7 +841,7 @@ class PersonForm extends BaseForm
             && config('ehealth.person_documents.specific_expiration_date')
         ) {
             return __('validation.custom.person.expiration_date_after_specific', [
-                'date' => config('ehealth.person_documents.specific_expiration_date')
+                'date' => config('ehealth.person_documents.specific_expiration_date'),
             ]);
         }
 
@@ -800,8 +867,8 @@ class PersonForm extends BaseForm
                             'document_type' => dictionary()->basics()
                                 ->byName('DOCUMENT_TYPE', false)
                                 ->asCodeDescription()
-                                ->get($document['type'])
-                        ]
+                                ->get($document['type']),
+                        ],
                     );
                 }
             }
@@ -846,7 +913,7 @@ class PersonForm extends BaseForm
         $issuedAtDate = CarbonImmutable::createFromFormat(config('app.date_format'), $issuedAt)->startOfDay();
 
         return $issuedAtDate->greaterThanOrEqualTo(
-            CarbonImmutable::parse(self::EXPIRATION_DATE_ISSUED_AT_REQUIRED_FROM)->startOfDay()
+            CarbonImmutable::parse(self::EXPIRATION_DATE_ISSUED_AT_REQUIRED_FROM)->startOfDay(),
         );
     }
 
@@ -892,7 +959,7 @@ class PersonForm extends BaseForm
             'DIVORCE_CERTIFICATE' => new AlphaNumericWithSymbols(),
             'TEMPORARY_CERTIFICATE' => new TwoLettersFourToSixDigitsOrComplex(),
             'BIRTH_CERTIFICATE_FOREIGN', 'PERMANENT_RESIDENCE_PERMIT' => 'string',
-            default => null
+            default => null,
         };
     }
 
@@ -908,7 +975,7 @@ class PersonForm extends BaseForm
             if ($document['type'] === 'BIRTH_CERTIFICATE') {
                 $rules["person.confidantPerson.documentsRelationship.$key.number"] = [
                     ...$rules['person.confidantPerson.documentsRelationship.*.number'],
-                    new AlphaNumericWithSymbols()
+                    new AlphaNumericWithSymbols(),
                 ];
             }
         }
@@ -928,17 +995,17 @@ class PersonForm extends BaseForm
         $personAge = CarbonImmutable::parse($this->person['birthDate'])->age;
 
         foreach ($this->person['confidantPerson']['documentsRelationship'] as $document) {
-            if ($personAge >= config('ehealth.system_global_parameters.person_full_legal_capacity_age') &&
-                in_array(
+            if ($personAge >= config('ehealth.system_global_parameters.person_full_legal_capacity_age')
+                && in_array(
                     $document['type'],
                     ['BIRTH_CERTIFICATE', 'BIRTH_CERTIFICATE_FOREIGN'],
-                    true
+                    true,
                 )
             ) {
                 throw ValidationException::withMessages([
-                    'person.confidantPerson.documentsRelationship' => __(
-                        'validation.custom.person.invalid_relationship_document_for_age'
-                    )
+                    'form.person.confidantPerson.documentsRelationship' => __(
+                        'validation.custom.person.invalid_relationship_document_for_age',
+                    ),
                 ]);
             }
         }
@@ -962,15 +1029,15 @@ class PersonForm extends BaseForm
 
         if ($type !== AuthenticationMethod::THIRD_PERSON->value) {
             throw ValidationException::withMessages([
-                'person.authenticationMethods' => __(
-                    'validation.custom.person.confidant_auth_method_must_be_third_person'
-                )
+                'form.person.authenticationMethods' => __(
+                    'validation.custom.person.confidant_auth_method_must_be_third_person',
+                ),
             ]);
         }
 
         if (($authenticationMethod['value'] ?? null) !== $this->person['confidantPerson']['personId']) {
             throw ValidationException::withMessages([
-                'person.authenticationMethods' => __('validation.custom.person.confidant_must_be_third_person_value')
+                'form.person.authenticationMethods' => __('validation.custom.person.confidant_must_be_third_person_value'),
             ]);
         }
 
@@ -987,10 +1054,10 @@ class PersonForm extends BaseForm
 
         if ($thirdPersonCount >= $thirdPersonLimit) {
             throw ValidationException::withMessages([
-                'person.authenticationMethods' => __(
+                'form.person.authenticationMethods' => __(
                     'validation.custom.person.third_person_limit_exceeded',
-                    ['limit' => $thirdPersonLimit]
-                )
+                    ['limit' => $thirdPersonLimit],
+                ),
             ]);
         }
     }
@@ -1012,7 +1079,7 @@ class PersonForm extends BaseForm
 
         if (!in_array($type, [AuthenticationMethod::OTP->value, AuthenticationMethod::OFFLINE->value], true)) {
             throw ValidationException::withMessages([
-                'person.authenticationMethods' => __('validation.custom.person.non_confidant_auth_method_invalid')
+                'form.person.authenticationMethods' => __('validation.custom.person.non_confidant_auth_method_invalid'),
             ]);
         }
     }
@@ -1030,14 +1097,14 @@ class PersonForm extends BaseForm
         // no_tax_id = true (refused the tax_id) must not carry a tax_id
         if ($noTaxId === true && $taxIdFilled) {
             throw ValidationException::withMessages([
-                'person.taxId' => __('validation.custom.person.no_tax_id_true_requires_empty_tax_id')
+                'form.person.taxId' => __('validation.custom.person.no_tax_id_true_requires_empty_tax_id'),
             ]);
         }
 
         // a filled tax_id requires no_tax_id = false
         if ($taxIdFilled && $noTaxId !== false) {
             throw ValidationException::withMessages([
-                'person.noTaxId' => __('validation.custom.person.tax_id_requires_no_tax_id_false')
+                'form.person.noTaxId' => __('validation.custom.person.tax_id_requires_no_tax_id_false'),
             ]);
         }
 
@@ -1047,7 +1114,7 @@ class PersonForm extends BaseForm
 
             if ($personAge > config('ehealth.system_global_parameters.no_self_auth_age')) {
                 throw ValidationException::withMessages([
-                    'person.taxId' => __('validation.custom.person.no_tax_id_false_requires_tax_id')
+                    'form.person.taxId' => __('validation.custom.person.no_tax_id_false_requires_tax_id'),
                 ]);
             }
         }
@@ -1057,14 +1124,14 @@ class PersonForm extends BaseForm
         // a foreign document without a tax_id has nothing to refuse, so the flag stays undefined
         if ($hasForeignDocument && !$taxIdFilled && $noTaxId !== null) {
             throw ValidationException::withMessages([
-                'person.noTaxId' => __('validation.custom.person.no_tax_id_must_be_null_for_foreign')
+                'form.person.noTaxId' => __('validation.custom.person.no_tax_id_must_be_null_for_foreign'),
             ]);
         }
 
         // a non-foreign document requires a defined no_tax_id
         if (!$hasForeignDocument && $noTaxId === null) {
             throw ValidationException::withMessages([
-                'person.noTaxId' => __('validation.custom.person.no_tax_id_cannot_be_null')
+                'form.person.noTaxId' => __('validation.custom.person.no_tax_id_cannot_be_null'),
             ]);
         }
     }
@@ -1088,7 +1155,7 @@ class PersonForm extends BaseForm
                 in_array($type, $notUaTypes, true) => ['required', new InDictionary('ISSUING_COUNTRY'), 'not_in:UA'],
                 in_array($type, $uaOnlyTypes, true) => ['required', 'in:UA'],
                 // Outside both configurations any country is allowed, but the field itself is still required
-                default => ['required', new InDictionary('ISSUING_COUNTRY')]
+                default => ['required', new InDictionary('ISSUING_COUNTRY')],
             };
         }
     }
@@ -1111,16 +1178,16 @@ class PersonForm extends BaseForm
 
         if (!empty($invalidTypes)) {
             $documentTypes = dictionary()->basics()->byName('DOCUMENT_TYPE', false)->asCodeDescription();
-            $translateTypes = static fn (array $types): string => implode(', ', array_map(
-                static fn (string $type): ?string => $documentTypes->get($type),
-                $types
+            $translateTypes = static fn(array $types): string => implode(', ', array_map(
+                static fn(string $type): ?string => $documentTypes->get($type),
+                $types,
             ));
 
             throw ValidationException::withMessages([
-                'person.documents' => __('validation.custom.person.only_foreign_documents_allowed', [
+                'form.person.documents' => __('validation.custom.person.only_foreign_documents_allowed', [
                     'allowed_types' => $translateTypes($foreignTypes),
-                    'invalid_types' => $translateTypes($invalidTypes)
-                ])
+                    'invalid_types' => $translateTypes($invalidTypes),
+                ]),
             ]);
         }
     }
@@ -1160,7 +1227,7 @@ class PersonForm extends BaseForm
                 ? 'regex:/^[A-Za-zА-ЩЬЮЯҐЄІЇа-щьюяґєії\s\.\-\/\']+$/u'
                 : 'regex:/^[А-ЩЬЮЯҐЄІЇа-щьюяґєії\s\.\-\/\']+$/u',
             'not_regex:/[\s\-\/\']$/u',
-            'not_regex:/([\s\.\-\/\'])\1/u'
+            'not_regex:/([\s\.\-\/\'])\1/u',
         ];
 
         array_push($rules['person.emergencyContact.firstName'], ...$nameRules);
@@ -1178,7 +1245,7 @@ class PersonForm extends BaseForm
         $foreignTypes = config('ehealth.person_documents.identity_document_types_foreign');
 
         return collect($this->person['documents'] ?? [])
-            ->contains(static fn (array $document): bool => in_array($document['type'] ?? null, $foreignTypes, true));
+            ->contains(static fn(array $document): bool => in_array($document['type'] ?? null, $foreignTypes, true));
     }
 
     /**
@@ -1209,7 +1276,7 @@ class PersonForm extends BaseForm
         $rules['person.names'][] = function (string $attribute, mixed $value, Closure $fail): void {
             $foreignTypes = config('ehealth.person_documents.identity_document_types_foreign');
             $submittedTypes = array_column($this->person['documents'] ?? [], 'type');
-            $hasForeignDocument = (bool)array_intersect($submittedTypes, $foreignTypes);
+            $hasForeignDocument = (bool) array_intersect($submittedTypes, $foreignTypes);
 
             $languages = array_column($this->person['names'] ?? [], 'language');
 
@@ -1242,7 +1309,7 @@ class PersonForm extends BaseForm
         if (empty($this->person['confidantPerson']['personId'])
             && $this->personAge < config('ehealth.system_global_parameters.no_self_registration_age')) {
             throw ValidationException::withMessages([
-                'person.confidantPerson' => __('validation.custom.person.confidant_person_required_for_children')
+                'form.person.confidantPerson' => __('validation.custom.person.confidant_person_required_for_children'),
             ]);
         }
 
@@ -1262,14 +1329,16 @@ class PersonForm extends BaseForm
             // if none of persons documents has type from PERSON_LEGAL_CAPACITY_DOCUMENT_TYPES config parameter - check that confidant_person is submitted
             if (!$hasLegalCapacityDocument && empty($this->person['confidantPerson']['personId'])) {
                 throw ValidationException::withMessages([
-                    'person.confidantPerson' => __('validation.custom.person.confidant_person_required_for_minor')
+                    'form.person.confidantPerson' => __('validation.custom.person.confidant_person_required_for_minor'),
                 ]);
             }
 
             // Else if at least one of submitted person document types exist in PERSON_LEGAL_CAPACITY_DOCUMENT_TYPES config parameter - check that confidant_person is not submitted
             if ($hasLegalCapacityDocument && !empty($this->person['confidantPerson']['personId'])) {
                 throw ValidationException::withMessages([
-                    'person.confidantPerson' => __('validation.custom.person.confidant_person_must_be_capable')
+                    'form.person.confidantPerson' => __(
+                        'validation.custom.person.confidant_prohibited_for_legally_capable_person',
+                    ),
                 ]);
             }
         }
@@ -1295,7 +1364,7 @@ class PersonForm extends BaseForm
 
             if (!$hasRequiredDocument) {
                 throw ValidationException::withMessages([
-                    'person.documents' => __('validation.custom.person.birth_documents_required')
+                    'form.person.documents' => __('validation.custom.person.birth_documents_required'),
                 ]);
             }
         }
@@ -1319,12 +1388,13 @@ class PersonForm extends BaseForm
         $allAllowedTypes = array_merge($personLegalCapacityDocumentTypes, $personRegistrationDocumentTypes);
 
         foreach ($this->person['documents'] as $document) {
-            if (!in_array($document['type'], (array)$allAllowedTypes, true)) {
+            // A type missing from the dictionary has no name to show here, the document type rule reports it
+            if ($documentTypes->has($document['type']) && !in_array($document['type'], (array) $allAllowedTypes, true)) {
                 throw ValidationException::withMessages([
-                    'person.documents' => __(
+                    'form.person.documents' => __(
                         'validation.custom.person.document_type_not_allowed',
-                        ['document_type' => $documentTypes->get($document['type'])]
-                    )
+                        ['document_type' => $documentTypes->get($document['type'])],
+                    ),
                 ]);
             }
         }
@@ -1336,10 +1406,10 @@ class PersonForm extends BaseForm
             foreach ($this->person['documents'] as $document) {
                 if (in_array($document['type'], $personLegalCapacityDocumentTypes, true)) {
                     throw ValidationException::withMessages([
-                        'person.documents' => __(
+                        'form.person.documents' => __(
                             'validation.custom.person.document_type_not_allowed_for_person',
-                            ['document_type' => $documentTypes->get($document['type'])]
-                        )
+                            ['document_type' => $documentTypes->get($document['type'])],
+                        ),
                     ]);
                 }
             }
@@ -1349,18 +1419,18 @@ class PersonForm extends BaseForm
         // check that at least one document type from PERSON_REGISTRATION_DOCUMENT_TYPES is submitted
         $submittedLegalCapacityDocuments = array_intersect(
             array_column($this->person['documents'], 'type'),
-            $personLegalCapacityDocumentTypes
+            $personLegalCapacityDocumentTypes,
         );
 
         if (!empty($submittedLegalCapacityDocuments)) {
             $submittedRegistrationDocuments = array_intersect(
                 array_column($this->person['documents'], 'type'),
-                $personRegistrationDocumentTypes
+                $personRegistrationDocumentTypes,
             );
 
             if (empty($submittedRegistrationDocuments)) {
                 throw ValidationException::withMessages([
-                    'person.documents' => __('validation.custom.person.registration_document_required')
+                    'form.person.documents' => __('validation.custom.person.registration_document_required'),
                 ]);
             }
 
@@ -1368,7 +1438,7 @@ class PersonForm extends BaseForm
             // check that at least one document type from PERSON_REGISTRATION_DOCUMENT_TYPES is submitted
             if (count($submittedLegalCapacityDocuments) > 1) {
                 throw ValidationException::withMessages([
-                    'person.documents' => __('validation.custom.person.only_one_legal_capacity_document')
+                    'form.person.documents' => __('validation.custom.person.only_one_legal_capacity_document'),
                 ]);
             }
         }
@@ -1380,7 +1450,7 @@ class PersonForm extends BaseForm
 
         if ($hasNationalId && $hasPassport) {
             throw ValidationException::withMessages([
-                'person.documents' => __('validation.custom.person.national_id_passport_mutual_exclusion')
+                'form.person.documents' => __('validation.custom.person.national_id_passport_mutual_exclusion'),
             ]);
         }
 
@@ -1390,34 +1460,34 @@ class PersonForm extends BaseForm
 
             if (!empty($invalidTypes)) {
                 $allowedTypesList = implode(', ', array_map(
-                    static fn (string $type): ?string => $documentTypes->get($type),
-                    $noSelfAuthAgeDocumentTypes
+                    static fn(string $type): ?string => $documentTypes->get($type),
+                    $noSelfAuthAgeDocumentTypes,
                 ));
 
                 throw ValidationException::withMessages([
-                    'person.documents' => __(
+                    'form.person.documents' => __(
                         'validation.custom.person.invalid_document_types_for_minor',
-                        ['years' => $this->personAge, 'allowed_types' => $allowedTypesList]
-                    )
+                        ['years' => $this->personAge, 'allowed_types' => $allowedTypesList],
+                    ),
                 ]);
             }
         }
 
         // Check if person age is above the self-authentication age check existence SELF_AUTH_AGE_DOCUMENT_TYPES
         if ($this->personAge > config('ehealth.system_global_parameters.no_self_auth_age')) {
-            $hasSelfAuthType = (bool)array_intersect($submittedTypes, $selfAuthAgeDocumentTypes);
+            $hasSelfAuthType = (bool) array_intersect($submittedTypes, $selfAuthAgeDocumentTypes);
 
             if (!$hasSelfAuthType) {
                 $allowedTypesList = implode(', ', array_map(
-                    static fn (string $type): ?string => $documentTypes->get($type),
-                    $selfAuthAgeDocumentTypes
+                    static fn(string $type): ?string => $documentTypes->get($type),
+                    $selfAuthAgeDocumentTypes,
                 ));
 
                 throw ValidationException::withMessages([
-                    'person.documents' => __(
+                    'form.person.documents' => __(
                         'validation.custom.person.invalid_document_types_for_age',
-                        ['allowed_types' => $allowedTypesList]
-                    )
+                        ['allowed_types' => $allowedTypesList],
+                    ),
                 ]);
             }
         }

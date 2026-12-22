@@ -1,6 +1,7 @@
 @use('App\Enums\Division\Status', 'DivisionStatus')
 @use('App\Enums\Status')
 @use('App\Models\LegalEntity')
+@use('Illuminate\Support\Js')
 
 @php
     $readonly = $action === 'show';
@@ -10,7 +11,7 @@
         'show' => 'GET',
         'update' => 'PATCH',
         'store' => 'POST',
-        default => 'GET'
+        default => 'GET',
     };
 @endphp
 
@@ -27,6 +28,9 @@
         }"
     >
         <x-header-navigation x-data="{ showFilter: false }" class="items-start">
+            <x-slot name="titleMarker">
+                <x-ehealth-marker />
+            </x-slot>
             <x-slot name="title">
                 @yield('title')
             </x-slot>
@@ -38,23 +42,19 @@
             @if ($readonly)
                 @can('sync', $division)
                     <div class="mt-3 ml-0 flex flex-col gap-2 self-start sm:flex-row sm:flex-wrap">
-                        <button
-                            @if ($division->status === Status::UNSYNCED)
+                        @if ($division->status === Status::UNSYNCED)
+                            <x-buttons.sync
                                 x-on:click.prevent="
-                                divisionId={{ $division->id }};
-                                textConfirmation=@js(__('divisions.modals.sync.confirmation_text'));
-                                actionType='sync';
-                                actionTitle=@js(__('divisions.modals.sync.title'));
-                                actionButtonText=@js(__('forms.synchronise_with_eHealth'));
-                            "
-                            @else
-                                wire:click="sync"
-                            @endif
-                            class="button-sync flex items-center gap-2 whitespace-nowrap"
-                        >
-                            @icon('refresh', 'w-4 h-4')
-                            <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-                        </button>
+                                    divisionId={{ $division->id }};
+                                    textConfirmation={{ Js::from(__('divisions.modals.sync.confirmation_text')) }};
+                                    actionType='sync';
+                                    actionTitle={{ Js::from(__('divisions.modals.sync.title')) }};
+                                    actionButtonText={{ Js::from(__('forms.synchronise_with_eHealth')) }};
+                                "
+                            />
+                        @else
+                            <x-buttons.sync wire:click="sync" />
+                        @endif
                     </div>
                 @endcan
             @endif
@@ -108,7 +108,7 @@
                         @endif
 
                         @if ($action === 'show')
-                            <fieldset class="mt-6 mb-16 max-w-[1280px] rounded-lg border border-gray-200 p-4 shadow sm:p-8 sm:pb-10 dark:border-gray-700 dark:bg-gray-800">
+                            <fieldset class="fieldset mt-6">
                                 <legend class="legend">{{ __('forms.status_division') }}</legend>
                                 <div class="{{ $statusStyle }} status-alert-full mb-6">
                                     <span class="flex-shrink-0">
@@ -226,7 +226,7 @@
                                         phoneErrors: $wire.$errors.messages(),
 
                                         init() {
-                                            if (!Array.isArray(this.phones) || this.phones.length === 0) {
+                                            if (! Array.isArray(this.phones) || this.phones.length === 0) {
                                                 this.phones = [{ type: '', number: '' }];
                                             }
 
@@ -236,8 +236,12 @@
                                         },
 
                                         phoneError(index, field) {
-                                            return this.phoneErrors[`divisionForm.division.phones.${index}.${field}`]?.[0] ?? '';
-                                        }
+                                            return (
+                                                this.phoneErrors[
+                                                    `divisionForm.division.phones.${index}.${field}`
+                                                ]?.[0] ?? ''
+                                            );
+                                        },
                                     }"
                                     x-id="['phone']"
                                 >
@@ -251,7 +255,9 @@
                                                     class="input-select"
                                                     :class="{ 'input-error': phoneError(index, 'type') }"
                                                     :aria-invalid="!!phoneError(index, 'type')"
-                                                    :aria-describedby="phoneError(index, 'type') ? $id('phone', '_type_error_' + index) : null"
+                                                    :aria-describedby="phoneError(index, 'type')
+                                                        ? $id('phone', '_type_error_' + index)
+                                                        : null"
                                                     :disabled="isDisabled"
                                                     :id="$id('phone', '_type_' + index)"
                                                 >
@@ -295,9 +301,13 @@
                                                         x-model="phones[index].number"
                                                         x-mask="+380999999999"
                                                         :id="$id('phone', '_number' + index)"
-                                                        :class="{ 'input-error border-red-500': phoneError(index, 'number') }"
+                                                        :class="{
+                                                            'input-error border-red-500': phoneError(index, 'number'),
+                                                        }"
                                                         :aria-invalid="!!phoneError(index, 'number')"
-                                                        :aria-describedby="phoneError(index, 'number') ? $id('phone', '_number_error_' + index) : null"
+                                                        :aria-describedby="phoneError(index, 'number')
+                                                            ? $id('phone', '_number_error_' + index)
+                                                            : null"
                                                         :disabled="isDisabled"
                                                     />
 
@@ -491,7 +501,9 @@
                                     :streets="$streets"
                                     :readonly="$readonly"
                                     class="form-row-3 mt-8"
-                                />
+                                >
+                                    <x-forms.mountain-group />
+                                </x-forms.addresses-search>
 
                                 @if (legalEntity()->type->name === LegalEntity::TYPE_OUTPATIENT)
                                     <div class="form-row-3">
@@ -520,35 +532,11 @@
                                             :streets="$receptionStreets"
                                             :readonly="$readonly"
                                             class="form-row-3 mt-8"
-                                        />
-                                    </div>
-
-                                @endif
-
-                                <div class="form-row-3">
-                                    <div
-                                        class="form-group checkbox-group"
-                                        x-data="{ isMountainGroup: @js($this->divisionForm->division['mountainGroup'] ?? false) }"
-                                    >
-                                        <input
-                                            id="mountain_group"
-                                            type="checkbox"
-                                            :checked="isMountainGroup"
-                                            class="default-checkbox text-blue-500 focus:ring-blue-300"
-                                            disabled
-                                        />
-
-                                        <label
-                                            for="mountain_group"
-                                            class="ms-2 text-sm font-medium"
-                                            :class="isMountainGroup
-                                                ? 'text-black dark:text-gray-300'
-                                                : 'text-gray-400 dark:text-gray-500'"
                                         >
-                                            {{ __('forms.mountainous_status') }}
-                                        </label>
+                                            <x-forms.mountain-group />
+                                        </x-forms.addresses-reception>
                                     </div>
-                                </div>
+                                @endif
 
                                 @if (!$readonly)
                                     <div class="mt-auto pt-6">
@@ -581,6 +569,7 @@
                             <div class="form">
                                 <div class="form-group mb-4">
                                     <button
+                                        type="button"
                                         @click.prevent="working = ! working"
                                         x-text="working ? '{{ __('forms.remove_work_schedule') }}' : '{{ __('forms.work_schedule') }}'"
                                         class="item-add"
@@ -852,6 +841,7 @@
                                                             </template>
                                                             <template x-if="workingHours['{{ $key }}'].length < 4">
                                                                 <button
+                                                                    type="button"
                                                                     x-show="shift && ! isDisabled"
                                                                     class="item-add text-sm"
                                                                     @click.prevent="addAvailableShift('{{ $key }}')"

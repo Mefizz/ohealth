@@ -16,10 +16,9 @@
     </legend>
 
     <div class="mb-5 flex justify-end">
-        <button type="button" class="button-sync" wire:click.prevent="syncConfidantPersons">
-            @icon('refresh', 'mr-2 size-4')
+        <x-buttons.sync variant="link" wire:click.prevent="syncConfidantPersons">
             {{ __('patients.sync_legal_representatives') }}
-        </button>
+        </x-buttons.sync>
     </div>
 
     <div class="form-group group mb-8 w-full max-w-sm">
@@ -106,7 +105,7 @@
                     @endforelse
                 </td>
                 <td>
-                    <span class="{{ $relationship['verificationStatus'] === VerificationStatus::VERIFIED->value ? 'badge-green' : 'badge-gray' }}">
+                    <span class="{{ $relationship['verificationStatus'] === VerificationStatus::VERIFIED->value ? 'badge-green' : 'badge-dark' }}">
                         {{ $relationship['verificationStatus'] ? $dictionaries['PERSONS_RELATIONSHIP_VERIFICATION_STATUSES'][$relationship['verificationStatus']] : '—' }}
                     </span>
                 </td>
@@ -120,7 +119,7 @@
                     @if ($relationship['isActive'])
                         <span class="badge-green">{{ __('patients.active_status') }}</span>
                     @else
-                        <span class="badge-gray">{{ __('patients.inactive_status') }}</span>
+                        <span class="badge-red">{{ __('patients.inactive_status') }}</span>
                     @endif
                 </td>
                 <td class="index-table-td-actions">
@@ -140,7 +139,6 @@
                         </button>
                         @if ($relationship['isActive'] && $relationship['uuid'])
                             @can('create', ConfidantPerson::class)
-                                {{-- Hidden until updating relationship documents is sent to the server
                                 <button
                                     type="button"
                                     class="dropdown-item"
@@ -153,16 +151,14 @@
                                     @icon('edit2', 'size-4 shrink-0')
                                     {{ __('patients.representative_preview.update') }}
                                 </button>
-                                --}}
                                 <button
                                     type="button"
                                     class="dropdown-item dropdown-delete border-t border-gray-200 text-red-600! dark:border-gray-600 dark:text-red-400!"
-                                    data-person-id="{{ $confidant['uuid'] }}"
                                     data-index="{{ $key }}"
                                     @click="
                                         close();
-                                        $wire.selectedConfidantPersonId = $el.dataset.personId;
                                         selectedConfidantIndex = $el.dataset.index;
+                                        confidantPerson = { documentsRelationship: [] };
                                         showDeactivateConfidantPersonDrawer = true;
                                     "
                                 >
@@ -175,7 +171,9 @@
                 </td>
             </tr>
         @endforeach
+        {{-- Keyed by the counts, so that a changed list renders the row anew and its visibility is checked again --}}
         <tr
+            wire:key="confidant-persons-empty-{{ count($confidantPersons) }}-{{ $activeCount }}"
             data-all="{{ count($confidantPersons) }}"
             data-current="{{ $activeCount }}"
             data-expired="{{ count($confidantPersons) - $activeCount }}"
@@ -194,7 +192,8 @@
                 @click="
                     resetForm();
                     resetSearchFilters();
-                    confidantPerson.documentsRelationship = [];
+                    confidantPerson = { documentsRelationship: [] };
+                    $wire.set('invalidPersonId', null, false);
                     showConfidantPersonDrawer = true;
                 "
             >
@@ -204,4 +203,10 @@
     @endcan
 
     @include('livewire.person.parts.drawers.representative-preview')
+
+    @if (!($embedded ?? false))
+        @can('viewRequests', ConfidantPerson::class)
+            @include('livewire.person.parts.relationship-requests')
+        @endcan
+    @endif
 </fieldset>

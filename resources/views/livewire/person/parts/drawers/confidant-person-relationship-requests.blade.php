@@ -1,3 +1,4 @@
+@use('App\Enums\Person\ConfidantPersonRelationshipRequestAction')
 @use('App\Enums\Person\ConfidantPersonRelationshipRequestStatus')
 
 <div x-data="{ status: '' }" class="mt-8">
@@ -14,10 +15,9 @@
             </select>
             <label class="label" for="filterRequestStatus">{{ __('forms.status.label') }}</label>
         </div>
-        <button wire:click.prevent="syncConfidantPersonRelationshipRequestsList" type="button" class="button-sync">
-            @icon('refresh', 'w-4 h-4 mr-2')
+        <x-buttons.sync wire:click.prevent="syncConfidantPersonRelationshipRequestsList">
             {{ __('patients.sync_requests') }}
-        </button>
+        </x-buttons.sync>
     </div>
 
     <div class="table-scroll">
@@ -45,11 +45,7 @@
                                 </span>
                             </td>
                             <td class="td-input text-gray-700 dark:text-gray-300">
-                                @if (empty($request['action']))
-                                    -
-                                @else
-                                    {{ $request['action'] === 'INSERT' ? __('patients.activate_relationship') : __('patients.deactivate_relationship') }}
-                                @endif
+                                {{ ConfidantPersonRelationshipRequestAction::tryFrom($request['action'] ?? '')?->label() ?? '-' }}
                             </td>
                             <td class="td-input text-gray-700 dark:text-gray-300">
                                 {{ $request['channel'] === 'MIS' ? __('patients.mis_system') : $request['channel'] }}

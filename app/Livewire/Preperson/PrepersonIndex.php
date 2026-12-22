@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 use Throwable;
@@ -30,11 +31,22 @@ class PrepersonIndex extends Component
 
     public Form $form;
 
-    public ?string $searchId = null;
+    #[Url(as: 'id', except: '')]
+    public string $searchId = '';
 
-    public ?string $searchName = null;
+    #[Url(as: 'name', except: '')]
+    public string $searchName = '';
 
-    public ?string $searchBirthDate = null;
+    #[Url(as: 'birth_date', except: '')]
+    public string $searchBirthDate = '';
+
+    /**
+     * Validated search filters, used whenever the list is loaded.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     #[Locked]
     public ?int $certificatePrepersonId = null;
@@ -52,7 +64,15 @@ class PrepersonIndex extends Component
      *
      * @var bool
      */
-    public bool $isSearching = false;
+    #[Locked]
+    public bool $isEHealthSearch = false;
+
+    public function mount(): void
+    {
+        if (filled($this->searchId) || filled($this->searchName) || filled($this->searchBirthDate)) {
+            $this->applySearchFilters();
+        }
+    }
 
     /**
      * The preperson whose information certificate is currently open, if any.
@@ -70,12 +90,19 @@ class PrepersonIndex extends Component
     /**
      * Select the preperson whose information certificate should be displayed.
      *
-     * @param  int  $prepersonId
+     * @param  Preperson  $preperson
      * @return void
      */
-    public function selectCertificate(int $prepersonId): void
+    public function selectCertificate(Preperson $preperson): void
     {
-        $this->certificatePrepersonId = $prepersonId;
+        // Drafts are not registered in eHealth, so they have no ID for the certificate
+        if (Auth::user()->cannot('view', $preperson)) {
+            Session::flash('error', __('preperson.policy.view'));
+
+            return;
+        }
+
+        $this->certificatePrepersonId = $preperson->id;
     }
 
     /**
@@ -227,7 +254,7 @@ class PrepersonIndex extends Component
     #[Computed]
     public function prepersons(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchPrepersonFromEHealth()
             : $this->paginateLocalPrepersons();
     }
@@ -241,23 +268,7 @@ class PrepersonIndex extends Component
     public function search(): void
     {
         $this->resetPage();
-
-        $this->searchId = trim($this->searchId ?? '');
-        $this->isSearching = false;
-
-        if (empty($this->searchId)) {
-            return;
-        }
-
-        try {
-            $this->validate(['searchId' => ['uuid']]);
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-
-            throw $exception;
-        }
-
-        $this->isSearching = true;
+        $this->applySearchFilters();
     }
 
     /**
@@ -267,8 +278,43 @@ class PrepersonIndex extends Component
      */
     public function resetFilters(): void
     {
-        $this->reset(['searchId', 'searchName', 'searchBirthDate', 'isSearching']);
+        $this->reset(['searchId', 'searchName', 'searchBirthDate', 'isEHealthSearch', 'appliedFilters']);
         $this->resetPage();
+    }
+
+    /**
+     * Validate the search filters and keep them for every page of the list.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->searchId = trim($this->searchId);
+        $this->isEHealthSearch = false;
+
+        try {
+            $this->validate(
+                [
+                    'searchId' => ['uuid'],
+                    'searchBirthDate' => ['nullable', 'date_format:' . config('app.date_format')],
+                ],
+                attributes: [
+                    'searchId' => __('preperson.patient_id'),
+                    'searchBirthDate' => __('forms.birth_date'),
+                ],
+            );
+        } catch (ValidationException $exception) {
+            Session::flash('error', $exception->validator->errors()->first());
+
+            throw $exception;
+        }
+
+        $this->appliedFilters = [
+            'id' => $this->searchId,
+            'name' => trim($this->searchName),
+            'birth_date' => convertToYmd($this->searchBirthDate),
+        ];
+        $this->isEHealthSearch = filled($this->searchId);
     }
 
     /**
@@ -280,8 +326,8 @@ class PrepersonIndex extends Component
     {
         $query = Preperson::with('createdByEmployee')->forLegalEntity(legalEntity()->id);
 
-        if (!empty($this->searchName)) {
-            $term = '%' . trim($this->searchName) . '%';
+        if (!empty($this->appliedFilters['name'])) {
+            $term = '%' . $this->appliedFilters['name'] . '%';
 
             $query->where(static function (Builder $subQuery) use ($term): void {
                 $subQuery->whereLike('first_name', $term)
@@ -290,8 +336,8 @@ class PrepersonIndex extends Component
             });
         }
 
-        if (!empty($this->searchBirthDate)) {
-            $query->whereDate('birth_date', convertToYmd($this->searchBirthDate));
+        if (!empty($this->appliedFilters['birth_date'])) {
+            $query->whereDate('birth_date', $this->appliedFilters['birth_date']);
         }
 
         return $query->latest()->paginate(config('pagination.per_page'));
@@ -308,7 +354,7 @@ class PrepersonIndex extends Component
         $prepersons = [];
 
         try {
-            $validated = EHealth::preperson()->getById($this->searchId)->validate();
+            $validated = EHealth::preperson()->getById($this->appliedFilters['id'])->validate();
             $prepersons[] = Preperson::updateOrCreate(['uuid' => $validated['uuid']], $validated);
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error when getting a preperson by ID');

@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 
 abstract class BasePatientComponent extends Component
@@ -50,11 +51,13 @@ abstract class BasePatientComponent extends Component
     public string $patientFullName;
 
     /**
-     * Whether the list is showing eHealth API search results instead of local observations.
+     * Whether the list is showing eHealth API search results instead of the local records.
      *
      * @var bool
      */
-    public bool $isSearching = false;
+    #[Locked]
+    #[Url(as: 'search', except: false)]
+    public bool $isEHealthSearch = false;
 
     /**
      * Patient declaration number.
@@ -97,14 +100,14 @@ abstract class BasePatientComponent extends Component
 
     /**
      * Whether the user can create medical events for this patient. For a preperson they are created only by the roles
-     * that create and update prepersons.
+     * that create and update prepersons, and only while the preperson is active.
      *
      * @return bool
      */
     #[Computed]
     public function canCreateMedicalEvents(): bool
     {
-        return $this->prepersonId === null || Auth::user()->can('createMedicalEvents', Preperson::class);
+        return $this->prepersonId === null || Auth::user()->can('createMedicalEvents', $this->patient());
     }
 
     /**
@@ -121,25 +124,40 @@ abstract class BasePatientComponent extends Component
     /**
      * Resolve a human-readable dictionary label for a coding within a record.
      * Supports both a CodeableConcept (reads the first entry of `coding[]`) and a bare Coding located directly at the given path.
+     * A code is worded as it was when the record was created, including a code withdrawn since then.
      *
      * @param  array|null  $record  The record holding the coding (e.g. an observation or encounter).
      * @param  string  $path  Dot path to the codeable concept or coding (e.g. 'method', 'code', 'categories.0', 'class').
+     * @param  array|null  $parentRecord  The record $record is a part of, such as a specimen for its container; its creation moment gives the wording
      * @return string
      */
     #[Computed]
-    public function dictionaryLabel(?array $record, string $path): string
+    public function dictionaryLabel(?array $record, string $path, ?array $parentRecord = null): string
     {
         if (empty($record)) {
             return '-';
         }
 
         $coding = data_get($record, $path . '.coding.0') ?: data_get($record, $path);
+        $system = data_get($coding, 'system');
+        $code = data_get($coding, 'code');
 
-        return data_get(
-            $this->dictionaries,
-            data_get($coding, 'system') . '.' . data_get($coding, 'code'),
-            '-',
+        if ($system === null || $code === null) {
+            return '-';
+        }
+
+        // A record found in eHealth carries inserted_at and a stored one ehealth_inserted_at, while a draft has neither
+        // and reads the current wording
+        $datedRecord = $parentRecord ?? $record;
+        $description = dictionary()->basics()->descriptionAt(
+            $system,
+            $code,
+            data_get($datedRecord, 'insertedAt') ?? data_get($datedRecord, 'ehealthInsertedAt'),
         );
+
+        // Dictionaries kept apart from the basic ones, such as ICD-10-AM from its table or the nested ICF codes, are
+        // named by the page. Codes are read by key rather than by a dot path, since ICD-10 codes contain dots.
+        return $description ?? ($this->dictionaries[$system][$code] ?? '-');
     }
 
     /**

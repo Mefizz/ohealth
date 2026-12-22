@@ -4,7 +4,7 @@
     $yesNo = ['1' => __('forms.yes'), '0' => __('forms.no')];
 @endphp
 
-<div class="-my-4 flex flex-col" x-data="{ showFilter: false }">
+<form wire:submit="search" class="-my-4 flex flex-col" x-data="{ showFilter: false }">
     <div class="mb-4 flex w-full flex-col">
         <div class="w-full lg:w-[48rem]">
             <label
@@ -23,12 +23,9 @@
                         class="input peer w-full"
                         placeholder=" "
                         wire:model="filterCode"
-                        wire:keydown.enter.prevent="search"
                     />
 
-                    <label for="serviceSearchCode{{ $componentId }}" class="label">
-                        {{ __('forms.code') }}
-                    </label>
+                    <label for="serviceSearchCode{{ $componentId }}" class="label"> {{ __('forms.code') }} </label>
                 </div>
 
                 <div class="form-group group w-full">
@@ -38,12 +35,9 @@
                         class="input peer w-full"
                         placeholder=" "
                         wire:model="filterName"
-                        wire:keydown.enter.prevent="search"
                     />
 
-                    <label for="serviceSearchName{{ $componentId }}" class="label">
-                        {{ __('forms.name') }}
-                    </label>
+                    <label for="serviceSearchName{{ $componentId }}" class="label"> {{ __('forms.name') }} </label>
                 </div>
             </div>
         </div>
@@ -54,19 +48,13 @@
     </p>
 
     <div class="mt-6 mb-4 flex w-full flex-col gap-2 sm:flex-row">
-        <button type="button" wire:click="search" class="button-primary flex items-center gap-2">
-            @icon('search', 'w-4 h-4')
-            <span>{{ __('forms.search') }}</span>
-        </button>
+        <x-buttons.search />
 
         <button type="button" wire:click="resetFilters" class="button-primary-outline-red me-0">
             {{ __('forms.reset_all_filters') }}
         </button>
 
-        <button type="button" class="button-minor flex items-center gap-2" @click="showFilter = ! showFilter">
-            @icon('adjustments', 'w-4 h-4')
-            <span>{{ __('forms.additional_search_parameters') }}</span>
-        </button>
+        <x-buttons.additional-filters @click="showFilter = ! showFilter" />
     </div>
 
     <div
@@ -116,14 +104,10 @@
                     id="filterServiceCategory{{ $componentId }}"
                     class="peer input-select w-full"
                 >
-                    <option value="">
-                        {{ __('forms.select') }}
-                    </option>
+                    <option value="">{{ __('forms.select') }}</option>
 
                     @foreach ($categoryOptions as $value => $label)
-                        <option value="{{ $value }}">
-                            {{ $label }}
-                        </option>
+                        <option value="{{ $value }}">{{ $label }}</option>
                     @endforeach
                 </select>
 
@@ -138,13 +122,9 @@
                     id="filterServiceGroupActive{{ $componentId }}"
                     class="peer input-select w-full"
                 >
-                    <option value="">
-                        {{ __('forms.select') }}
-                    </option>
+                    <option value="">{{ __('forms.select') }}</option>
                     @foreach ($yesNo as $value => $label)
-                        <option value="{{ $value }}">
-                            {{ $label }}
-                        </option>
+                        <option value="{{ $value }}">{{ $label }}</option>
                     @endforeach
                 </select>
 
@@ -159,13 +139,9 @@
                     id="filterServiceActive{{ $componentId }}"
                     class="peer input-select w-full"
                 >
-                    <option value="">
-                        {{ __('forms.select') }}
-                    </option>
+                    <option value="">{{ __('forms.select') }}</option>
                     @foreach ($yesNo as $value => $label)
-                        <option value="{{ $value }}">
-                            {{ $label }}
-                        </option>
+                        <option value="{{ $value }}">{{ $label }}</option>
                     @endforeach
                 </select>
 
@@ -181,13 +157,9 @@
                         id="filterAllowedForEn{{ $componentId }}"
                         class="peer input-select w-full"
                     >
-                        <option value="">
-                            {{ __('forms.select') }}
-                        </option>
+                        <option value="">{{ __('forms.select') }}</option>
                         @foreach ($yesNo as $value => $label)
-                            <option value="{{ $value }}">
-                                {{ $label }}
-                            </option>
+                            <option value="{{ $value }}">{{ $label }}</option>
                         @endforeach
                     </select>
 
@@ -198,4 +170,4 @@
             @endunless
         @endif
     </div>
-</div>
+</form>

@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
-use App\Auth\EHealth\Services\TokenStorage;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Models\Relations\Party;
 use App\Models\User;
-use App\Services\Party\PartyVerificationBulkAccess;
 use Illuminate\Auth\Access\Response;
 
 class PartyPolicy
@@ -46,22 +44,16 @@ class PartyPolicy
             : Response::allow();
     }
 
-    public function syncVerification(User $user): Response
+    /**
+     * Allows the verification update to the TZ 3.23 roles.
+     *
+     * @param  User  $user
+     * @param  Party|null  $party  Local party; null for a party of the legal entity known only to eHealth.
+     * @return Response
+     */
+    public function updateVerification(User $user, ?Party $party): Response
     {
-        // Bulk/details sync is gated by OAuth token scopes only — not by employee role.
-        // ADMIN without party_verification:read never hits getMany (uses details or is denied).
-        $scopes = app(TokenStorage::class)->getTokenScopes();
-
-        if (!PartyVerificationBulkAccess::canManualSync($scopes)) {
-            return Response::deny(__('party_verification.messages.sync_requires_details_or_read'));
-        }
-
-        return Response::allow();
-    }
-
-    public function updateVerification(User $user, Party $party): Response
-    {
-        if (!$this->partyBelongsToCurrentLegalEntity($party)) {
+        if ($party && !$this->partyBelongsToCurrentLegalEntity($party)) {
             return Response::denyWithStatus(404);
         }
 

@@ -11,6 +11,7 @@
 
 @php
     use App\Models\DeclarationRequest;
+    use App\Models\MedicalEvents\Sql\Composition;
     use App\Models\MedicalEvents\Sql\DetectedIssue;
     use App\Models\MedicalEvents\Sql\DeviceAssociation;
     use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
@@ -33,20 +34,23 @@
 @endphp
 
 <section>
-    <x-header-navigation x-data="{ showFilter: true }" class="breadcrumb-form" :breadcrumbs="$breadcrumbs">
+    <x-header-navigation
+        x-data="{ showFilter: true }"
+        class="breadcrumb-form"
+        :breadcrumbs="$breadcrumbs"
+    >
+        @isset($titleMarker)
+            <x-slot name="titleMarker">{{ $titleMarker }}</x-slot>
+        @endisset
         <x-slot name="title">{{ $title ?? $patientFullName }}</x-slot>
 
         @if (isset($headerActions))
             {{ $headerActions }}
         @elseif ($personId)
             @can('create', Encounter::class)
-                <a
-                    href="{{ route('persons.encounters.create', [legalEntity(), 'person' => $personId]) }}"
-                    class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
-                >
-                    @icon('plus', 'w-4 h-4')
+                <x-buttons.create :href="route('persons.encounters.create', [legalEntity(), 'person' => $personId])">
                     {{ __('encounters.new') }}
-                </a>
+                </x-buttons.create>
             @endcan
         @endif
 
@@ -153,7 +157,7 @@
                                 {{ __('clinical-impressions.plural') }}
                             </a>
 
-                            @can('viewAny', \App\Models\MedicalEvents\Sql\Composition::class)
+                            @can('viewAny', Composition::class)
                                 <a
                                     href="{{ route("$routePrefix.compositions", [legalEntity(), $routeParamKey => $recordId]) }}"
                                     class="summary-tab {{ request()->routeIs("$routePrefix.compositions") ? 'summary-tab-active' : 'summary-tab-inactive' }}"

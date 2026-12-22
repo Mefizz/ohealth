@@ -29,6 +29,12 @@
         showResults: false,
         showDocumentDrawer: false,
     }"
+    {{-- The found persons stay on the server, so an opened drawer hides those of the earlier search --}}
+    x-init="
+        $watch('showConfidantPersonDrawer', (isOpen) => {
+            if (isOpen) showResults = false;
+        })
+    "
     id="legal-representative-drawer"
     tabindex="-1"
 >
@@ -45,15 +51,14 @@
 
         @include('livewire.person.parts.search-filter', ['context' => 'create'])
         <div class="mt-6 mb-9 flex gap-2">
-            <button
+            {{-- The earlier results stay hidden until the new ones arrive --}}
+            <x-buttons.search
                 type="button"
-                class="button-primary flex items-center gap-2"
-                @click="showResults = true"
-                wire:click.prevent="searchForPerson"
-            >
-                @icon('search', 'w-4 h-4')
-                <span>{{ __('forms.search') }}</span>
-            </button>
+                @click="
+                    showResults = false;
+                    $wire.searchForPerson().then(() => (showResults = true));
+                "
+            />
             <button
                 type="button"
                 class="button-primary-outline-red"
@@ -70,7 +75,8 @@
     {{-- Results of founded --}}
     <div class="mt-6 space-y-6" wire:ignore x-show="showResults" x-transition x-cloak>
         <template x-for="patient in $wire.confidantPerson" :key="patient.id">
-            <fieldset class="fieldset" :class="{ 'ring-2 ring-blue-500': selectedPatient?.id === patient.id }">
+            {{-- Marks the person the server accepted, which it shows as the chosen one --}}
+            <fieldset class="fieldset" :class="{ 'ring-2 ring-blue-500': confidantPerson.id === patient.id }">
                 <legend class="legend">
                     <template x-for="(patientName, index) in patient.names" :key="index">
                         <span
@@ -135,7 +141,7 @@
                         type="button"
                         class="button-primary text-sm"
                         @click="selectedPatient = patient"
-                        wire:click.prevent="chooseConfidantPerson(patient)"
+                        wire:click.prevent="chooseConfidantPerson(patient.id)"
                     >
                         {{ __('forms.select') }}
                     </button>

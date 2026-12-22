@@ -12,6 +12,7 @@ use App\Rules\InDictionary;
 use App\Rules\PhoneDuplicates;
 use App\Rules\DivisionRules\TypeRule;
 use App\Repositories\AddressRepository;
+use App\Enums\Division\Status as DivisionStatus;
 use App\Rules\DivisionRules\AddressRule;
 use App\Rules\DivisionRules\LocationRule;
 use App\Rules\DivisionRules\WorkingHoursRule;
@@ -62,6 +63,17 @@ class DivisionForm extends Form
 
     public string $search = '';
 
+    public string $searchByName = '';
+
+    /** @var list<string> */
+    public array $searchByUuid = [];
+
+    /** @var list<string> */
+    public array $statusFilter = [DivisionStatus::ACTIVE->value];
+
+    /** @var list<string> */
+    public array $typeFilter = [];
+
     public function boot(AddressRepository $addressRepository)
     {
         $this->addressRepository = $addressRepository;
@@ -94,6 +106,22 @@ class DivisionForm extends Form
     }
 
     /**
+     * Validate the UUIDs selected in the division search.
+     *
+     * @return void
+     * @throws ValidationException
+     */
+    public function validateByUuidSearch(): void
+    {
+        $message = __('validation.uuid', ['attribute' => __('forms.uuid')]);
+
+        $this->validate(
+            ['searchByUuid.*' => ['bail', 'required', 'uuid']],
+            ['searchByUuid.*.required' => $message, 'searchByUuid.*.uuid' => $message],
+        );
+    }
+
+    /**
      * Do form's validation (check correctness of filling the form fields)
      *
      * @return string
@@ -104,9 +132,6 @@ class DivisionForm extends Form
 
         $errors = [];
 
-        $this->prepareAddresses();
-        $this->checkDefaultAddress();
-
         try {
             $errors = $this->component->addressValidation();
 
@@ -115,6 +140,7 @@ class DivisionForm extends Form
                 $errors = \array_merge($errors, $receptionErrors);
             }
 
+            $this->prepareAddresses();
             $this->validate();
 
             if (!empty($errors)) {
@@ -220,20 +246,5 @@ class DivisionForm extends Form
         }
 
         return '';
-    }
-
-    /**
-     * Checks and validates the default address for the division.
-     * For Division addresses where the area is 'М.КИЇВ' and the street type must be set as mandatory.
-     *
-     * @return void
-     */
-    protected function checkDefaultAddress(): void
-    {
-        foreach ($this->division['addresses'] as &$address) {
-            if (isset($address['area']) && $address['area'] === 'М.КИЇВ' && empty($address['streetType'])) {
-                $address['streetType'] = 'STREET';
-            }
-        }
     }
 }

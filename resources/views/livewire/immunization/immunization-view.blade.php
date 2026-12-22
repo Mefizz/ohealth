@@ -15,17 +15,13 @@
 <div>
     <section class="section-form p-6">
         <x-header-navigation class="breadcrumb-form" title="{{ $title }}">
+            <x-slot name="titleMarker">
+                <x-ehealth-marker />
+            </x-slot>
             <x-slot name="title">{{ $title }}</x-slot>
 
             <x-slot name="actions">
-                <button
-                    wire:click.prevent="sync"
-                    type="button"
-                    class="button-sync flex items-center gap-2 px-4 py-2 text-sm shadow-sm"
-                >
-                    @icon('refresh', 'w-4 h-4')
-                    <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-                </button>
+                <x-buttons.sync wire:click.prevent="sync" />
             </x-slot>
         </x-header-navigation>
 

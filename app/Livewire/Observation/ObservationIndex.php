@@ -33,6 +33,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
 use Illuminate\View\View;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\WithPagination;
 use Throwable;
 
@@ -61,25 +63,49 @@ class ObservationIndex extends BasePatientComponent
     public array $specimens = [];
 
     /**
+     * Dictionary the code filter is picked from on the page. Only the code itself is sent to eHealth.
+     *
+     * @var string
+     */
+    #[Url(as: 'code_system', except: '')]
+    public string $filterCodeSystem = '';
+
+    /**
      * Bound search filter values applied when querying observations.
      *
      * @var string
      */
+    #[Url(as: 'code', except: '')]
     public string $filterCode = '';
 
+    #[Url(as: 'encounter', except: '')]
     public string $filterEncounterId = '';
 
+    #[Url(as: 'diagnostic_report', except: '')]
     public string $filterDiagnosticReportId = '';
 
+    #[Url(as: 'episode', except: '')]
     public string $filterEpisodeId = '';
 
+    #[Url(as: 'issued_from', except: '')]
     public string $filterIssuedFrom = '';
 
+    #[Url(as: 'issued_to', except: '')]
     public string $filterIssuedTo = '';
 
+    #[Url(as: 'device', except: '')]
     public string $filterDeviceId = '';
 
+    #[Url(as: 'specimen', except: '')]
     public string $filterSpecimenId = '';
+
+    /**
+     * Validated filters of the active eHealth search, used for every page of its results.
+     *
+     * @var array
+     */
+    #[Locked]
+    public array $appliedFilters = [];
 
     public bool $showAdditionalParams = false;
 
@@ -104,7 +130,7 @@ class ObservationIndex extends BasePatientComponent
         'eHealth/rankin_scale',
         'eHealth/vaccination_covid_groups',
         'eHealth/occupation_type',
-        'specimen_types'
+        'specimen_types',
     ];
 
     protected function getSyncStatus(string $entityType): ?string
@@ -141,7 +167,14 @@ class ObservationIndex extends BasePatientComponent
             ->flattenedChildValues()
             ->toArray();
 
+        $this->syncStatus = legalEntity()->getEntityStatus(LegalEntity::ENTITY_OBSERVATION) ?? '';
+
         $this->loadFilterOptions();
+
+        if ($this->isEHealthSearch) {
+            $this->isEHealthSearch = false;
+            $this->applySearchFilters();
+        }
     }
 
     /**
@@ -159,16 +192,14 @@ class ObservationIndex extends BasePatientComponent
     #[Computed]
     public function paginatedObservations(): LengthAwarePaginator
     {
-        return $this->isSearching
+        return $this->isEHealthSearch
             ? $this->searchObservationsFromEHealth()
             : $this->paginateLocalObservations();
     }
 
     public function search(): void
     {
-        $this->validate($this->filterValidationRules());
-
-        $this->isSearching = true;
+        $this->applySearchFilters();
         $this->resetPage();
     }
 
@@ -185,7 +216,7 @@ class ObservationIndex extends BasePatientComponent
         try {
             $response = EHealth::observation()->getBySearchParams(
                 $this->uuid,
-                $this->hasPatientAccess ? [] : ['managing_organization_id' => legalEntity()->uuid]
+                $this->hasPatientAccess ? [] : ['managing_organization_id' => legalEntity()->uuid],
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while synchronizing observation');
@@ -211,7 +242,7 @@ class ObservationIndex extends BasePatientComponent
 
         $this->loadFilterOptions();
 
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 
@@ -241,7 +272,7 @@ class ObservationIndex extends BasePatientComponent
             $this->redirectRoute(
                 'prepersons.observations.view',
                 [legalEntity(), 'preperson' => $this->prepersonId, 'observation' => $observation->id],
-                navigate: true
+                navigate: true,
             );
 
             return;
@@ -250,13 +281,14 @@ class ObservationIndex extends BasePatientComponent
         $this->redirectRoute(
             'persons.observations.view',
             [legalEntity(), 'person' => $this->personId, 'observation' => $observation->id],
-            navigate: true
+            navigate: true,
         );
     }
 
     public function resetFilters(): void
     {
         $this->reset([
+            'filterCodeSystem',
             'filterCode',
             'filterEncounterId',
             'filterDiagnosticReportId',
@@ -265,7 +297,8 @@ class ObservationIndex extends BasePatientComponent
             'filterIssuedTo',
             'filterDeviceId',
             'filterSpecimenId',
-            'isSearching'
+            'isEHealthSearch',
+            'appliedFilters',
         ]);
 
         $this->resetValidation();
@@ -287,15 +320,15 @@ class ObservationIndex extends BasePatientComponent
             ->get();
 
         // Load the services dictionary only if some report misses a name.
-        $serviceNames = $reports->contains(static fn (DiagnosticReport $report): bool => !$report->code->displayValue)
+        $serviceNames = $reports->contains(static fn(DiagnosticReport $report): bool => !$report->code->displayValue)
             ? dictionary()->services()->flattened()->pluck('name', 'id')
             : collect();
 
         // Name from the record or from the dictionary.
         $this->diagnosticReports = $reports
-            ->map(static fn (DiagnosticReport $report): array => [
+            ->map(static fn(DiagnosticReport $report): array => [
                 'uuid' => $report->uuid,
-                'displayValue' => $report->code->displayValue ?? $serviceNames->get($report->code->value)
+                'displayValue' => $report->code->displayValue ?? $serviceNames->get($report->code->value),
             ])
             ->toArray();
 
@@ -303,9 +336,9 @@ class ObservationIndex extends BasePatientComponent
             ->with('names')
             ->recentlyUpdatedFirst()
             ->get(['id', 'uuid'])
-            ->map(static fn (Device $device): array => [
+            ->map(static fn(Device $device): array => [
                 'uuid' => $device->uuid,
-                'name' => $device->names->first()?->value ?? $device->uuid
+                'name' => $device->names->first()?->value ?? $device->uuid,
             ])
             ->toArray();
 
@@ -314,14 +347,14 @@ class ObservationIndex extends BasePatientComponent
             ->notInDraftEncounter($this->patient())
             ->with('type.coding')
             ->get(['uuid', 'type_id', 'accession_identifier'])
-            ->map(fn (Specimen $specimen): array => [
+            ->map(fn(Specimen $specimen): array => [
                 'uuid' => $specimen->uuid,
                 'name' => collect([
                     $this->dictionaries['specimen_types'][$specimen->type->coding->first()?->code] ?? null,
-                    $specimen->accessionIdentifier
+                    $specimen->accessionIdentifier,
                 ])
                     ->filter()
-                    ->implode(' | ')
+                    ->implode(' | '),
             ])
             ->toArray();
     }
@@ -382,7 +415,7 @@ class ObservationIndex extends BasePatientComponent
 
         // The id is hidden on the model but the list links to the observation page by it
         $paginator->setCollection(
-            collect(Arr::toCamelCase($paginator->getCollection()->makeVisible('id')->toArray()))
+            collect(Arr::toCamelCase($paginator->getCollection()->makeVisible('id')->toArray())),
         );
 
         return $paginator;
@@ -399,17 +432,10 @@ class ObservationIndex extends BasePatientComponent
         $page = $this->getPage();
 
         $params = array_filter([
-            'code' => $this->filterCode ?: null,
-            'encounter_id' => $this->filterEncounterId ?: null,
-            'diagnostic_report_id' => $this->filterDiagnosticReportId ?: null,
-            'episode_id' => $this->filterEpisodeId ?: null,
-            'issued_from' => $this->filterIssuedFrom ?: null,
-            'issued_to' => $this->filterIssuedTo ?: null,
-            'device_id' => $this->filterDeviceId ?: null,
+            ...$this->appliedFilters,
             'managing_organization_id' => $this->hasPatientAccess ? null : legalEntity()->uuid,
-            'specimen_id' => $this->filterSpecimenId ?: null,
             'page' => $this->getPage(),
-            'page_size' => config('pagination.per_page')
+            'page_size' => config('pagination.per_page'),
         ]);
 
         try {
@@ -423,7 +449,7 @@ class ObservationIndex extends BasePatientComponent
         }
 
         return new LengthAwarePaginator(collect($observations), $total, $perPage, $page, [
-            'path' => LengthAwarePaginator::resolveCurrentPath()
+            'path' => LengthAwarePaginator::resolveCurrentPath(),
         ]);
     }
 
@@ -462,7 +488,7 @@ class ObservationIndex extends BasePatientComponent
             return collect([
                 data_get($quantity, 'value'),
                 data_get($quantity, 'unit') ?: data_get($quantity, 'code'),
-            ])->filter(static fn ($value) => $value !== null && $value !== '')->implode(' ') ?: null;
+            ])->filter(static fn($value) => $value !== null && $value !== '')->implode(' ') ?: null;
         }
 
         $codeableConcept = data_get($item, 'valueCodeableConcept') ?? data_get($item, 'value.valueCodeableConcept');
@@ -475,7 +501,7 @@ class ObservationIndex extends BasePatientComponent
             $value = data_get($item, $path);
 
             if ($value !== null && $value !== '') {
-                return (string)$value;
+                return (string) $value;
             }
         }
 
@@ -484,7 +510,7 @@ class ObservationIndex extends BasePatientComponent
             $value = data_get($item, $path, $missing);
 
             if ($value !== $missing && $value !== null && $value !== '') {
-                return (bool)$value ? 'Так' : 'Ні';
+                return (bool) $value ? 'Так' : 'Ні';
             }
         }
 
@@ -492,7 +518,7 @@ class ObservationIndex extends BasePatientComponent
             $value = data_get($item, $path);
 
             if ($value !== null && $value !== '') {
-                return $this->formatObservationValueDate((string)$value);
+                return $this->formatObservationValueDate((string) $value);
             }
         }
 
@@ -515,7 +541,7 @@ class ObservationIndex extends BasePatientComponent
         return data_get(
             $this->dictionaries,
             $system . '.' . $code,
-            data_get($codeableConcept, 'text', $code)
+            data_get($codeableConcept, 'text', $code),
         );
     }
 
@@ -532,6 +558,29 @@ class ObservationIndex extends BasePatientComponent
         }
     }
 
+    /**
+     * Validate the search filters and keep them for every page of the eHealth search.
+     *
+     * @return void
+     */
+    protected function applySearchFilters(): void
+    {
+        $this->validate($this->filterValidationRules());
+
+        $this->appliedFilters = array_filter([
+            'code' => $this->filterCode ?: null,
+            'encounter_id' => $this->filterEncounterId ?: null,
+            'diagnostic_report_id' => $this->filterDiagnosticReportId ?: null,
+            'episode_id' => $this->filterEpisodeId ?: null,
+            'issued_from' => $this->filterIssuedFrom ?: null,
+            'issued_to' => $this->filterIssuedTo ?: null,
+            'device_id' => $this->filterDeviceId ?: null,
+            'specimen_id' => $this->filterSpecimenId ?: null,
+        ]);
+
+        $this->isEHealthSearch = true;
+    }
+
     protected function filterValidationRules(): array
     {
         return [
@@ -539,8 +588,8 @@ class ObservationIndex extends BasePatientComponent
                 'nullable',
                 'string',
                 new InDictionary(
-                    ['eHealth/LOINC/observation_codes', 'eHealth/custom/observation_codes', 'eHealth/ICF/classifiers']
-                )
+                    ['eHealth/LOINC/observation_codes', 'eHealth/custom/observation_codes', 'eHealth/ICF/classifiers'],
+                ),
             ],
             'filterEncounterId' => ['nullable', 'uuid'],
             'filterDiagnosticReportId' => ['nullable', 'uuid'],
@@ -548,7 +597,26 @@ class ObservationIndex extends BasePatientComponent
             'filterIssuedFrom' => ['nullable', 'date_format:' . config('app.date_format')],
             'filterIssuedTo' => ['nullable', 'date_format:' . config('app.date_format')],
             'filterDeviceId' => ['nullable', 'uuid'],
-            'filterSpecimenId' => ['nullable', 'uuid']
+            'filterSpecimenId' => ['nullable', 'uuid'],
+        ];
+    }
+
+    /**
+     * Name the filter fields the way they are labeled for the user.
+     *
+     * @return array
+     */
+    protected function validationAttributes(): array
+    {
+        return [
+            'filterCode' => __('observations.code'),
+            'filterEncounterId' => __('encounters.label'),
+            'filterDiagnosticReportId' => __('diagnostic-reports.label'),
+            'filterEpisodeId' => __('episodes.plural'),
+            'filterDeviceId' => __('devices.plural'),
+            'filterSpecimenId' => __('observations.specimen'),
+            'filterIssuedFrom' => __('forms.filter_date_range'),
+            'filterIssuedTo' => __('forms.filter_date_range'),
         ];
     }
 
@@ -565,7 +633,7 @@ class ObservationIndex extends BasePatientComponent
      */
     protected function afterEncounterCancelled(): void
     {
-        $this->isSearching = false;
+        $this->isEHealthSearch = false;
         $this->resetPage();
     }
 

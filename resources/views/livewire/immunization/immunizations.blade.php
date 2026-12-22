@@ -4,181 +4,178 @@
 <x-layouts.patient :personId="$personId" :prepersonId="$prepersonId" :patientFullName="$patientFullName">
     <x-slot name="headerActions">
         @if ($this->canCreateMedicalEvent(Encounter::class))
-            <a
-                href="{{
+            <x-buttons.create
+                :href="
                     $prepersonId
                     ? route('prepersons.encounters.create', [legalEntity(), 'preperson' => $prepersonId])
                     : route('persons.encounters.create', [legalEntity(), 'person' => $personId])
-                }}"
-                class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
+                "
             >
-                @icon('plus', 'w-4 h-4')
                 {{ __('encounters.start') }}
-            </a>
+            </x-buttons.create>
         @endif
 
         <button type="button" class="button-primary-outline px-5 py-2 text-sm whitespace-nowrap">
             {{ __('patients.data_access') }}
         </button>
 
-        <button
+        <x-buttons.sync
             wire:click.prevent="sync"
-            type="button"
-            class="button-sync flex items-center gap-2 px-5 py-2 text-sm whitespace-nowrap shadow-sm"
-        >
-            @icon('refresh', 'w-4 h-4')
-            {{ __('forms.synchronise_with_eHealth') }}
-        </button>
+            :disabled="$this->isSyncProcessing('immunization', fresh: true)"
+            :retry="$this->isSyncRetryable('immunization')"
+        />
     </x-slot>
 
     <div class="breadcrumb-form shift-content p-4">
         <div class="mt-6 w-full" x-data="{ showAdditionalParams: $wire.entangle('showAdditionalParams') }">
-            <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
-                @icon('search-outline', 'w-4.5 h-4.5')
-                <p>{{ __('immunizations.search') }}</p>
-            </div>
-
-            <div class="form-row-3 mb-6" x-data="{ filterCode: $wire.entangle('filterCode') }">
-                <x-select2
-                    modelPath="filterCode"
-                    dictionaryName="eHealth/vaccine_codes"
-                    id="filterCode"
-                    class="input-select peer w-full"
-                />
-            </div>
-
-            <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
-                <div class="flex flex-wrap gap-2">
-                    <button
-                        type="button"
-                        wire:click="search"
-                        class="button-primary flex items-center gap-2 px-5 py-2.5 text-sm shadow-sm"
-                    >
-                        @icon('search', 'w-4 h-4')
-                        <span>{{ __('forms.search') }}</span>
-                    </button>
-
-                    <button
-                        type="button"
-                        wire:click="resetFilters"
-                        class="button-primary-outline-red px-5 py-2.5 text-sm"
-                    >
-                        {{ __('forms.reset_all_filters') }}
-                    </button>
-
-                    <button
-                        type="button"
-                        class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
-                        @click.prevent="showAdditionalParams = ! showAdditionalParams"
-                    >
-                        @icon('adjustments', 'w-4 h-4 text-gray-500')
-                        <span>{{ __('forms.additional_search_parameters') }}</span>
-                    </button>
+            <form wire:submit="search">
+                <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
+                    @icon('search-outline', 'w-4.5 h-4.5')
+                    <p>{{ __('immunizations.search') }}</p>
                 </div>
 
-                <div class="relative" x-data="{ openGroupActions: false }" @click.outside="openGroupActions = false">
-                    <button
-                        type="button"
-                        @click="openGroupActions = ! openGroupActions"
-                        class="button-primary-outline px-5 py-2.5 text-sm"
-                    >
-                        {{ __('forms.group_actions') }}
-                    </button>
-
-                    <div
-                        x-show="openGroupActions"
-                        x-transition
-                        x-cloak
-                        class="absolute top-full right-0 z-10 mt-2 w-60 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-700"
-                    >
-                        <div class="py-1">
-                            <button
-                                type="button"
-                                @click="openGroupActions = false"
-                                class="dropdown-button !flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                            >
-                                <span class="text-gray-500">
-                                    @icon('close', 'w-4 h-4')
-                                </span>
-                                {{ __('patients.revoke_access') }}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div x-show="showAdditionalParams" x-transition x-cloak wire:key="immunization-search-filters" class="mb-8">
-                <div class="form-row-3 mb-6">
+                <div class="form-row-3 mb-6" x-data="{ filterCode: $wire.entangle('filterCode') }">
                     <div class="form-group group">
-                        <div
-                            class="datepicker-wrapper"
-                            x-data="{
-                                from: $wire.entangle('filterDateFrom'),
-                                to: $wire.entangle('filterDateTo'),
-                                rangeText: '',
-                            }"
-                            x-init="
-                                if (from && to) rangeText = from + ' — ' + to;
-                                $watch('from', (val) => {
-                                    if (! val) {
-                                        rangeText = '';
-                                        const fp = $el.querySelector('input')._flatpickr;
-                                        if (fp) fp.clear();
-                                    }
-                                });
-                                $watch('to', (val) => {
-                                    if (! val) {
-                                        rangeText = '';
-                                        const fp = $el.querySelector('input')._flatpickr;
-                                        if (fp) fp.clear();
-                                    }
-                                });
-                            "
-                        >
-                            <input
-                                x-model="rangeText"
-                                @change="
-                                    const parts = $event.target.value.split(' — ');
-                                    if (parts.length === 2) {
-                                        from = parts[0];
-                                        to = parts[1];
-                                    } else if (! $event.target.value) {
-                                        from = '';
-                                        to = '';
-                                    }
-                                "
-                                type="text"
-                                id="filterDateRange"
-                                class="daterangepicker-uk with-leading-icon input peer w-full"
-                                placeholder=" "
-                                autocomplete="off"
-                            />
+                        <x-select2
+                            modelPath="filterCode"
+                            dictionaryName="eHealth/vaccine_codes"
+                            id="filterCode"
+                            class="input-select peer w-full"
+                        />
 
-                            <label for="filterDateRange" class="wrapped-label">
-                                {{ __('forms.filter_date_range') }}
-                            </label>
-                        </div>
+                        @error('filterCode')
+                            <p class="text-error mt-1 text-xs">{{ $message }}</p>
+                        @enderror
+                    </div>
+                </div>
+
+                <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex flex-wrap gap-2">
+                        <x-buttons.search />
+
+                        <button
+                            type="button"
+                            wire:click="resetFilters"
+                            class="button-primary-outline-red px-5 py-2.5 text-sm"
+                        >
+                            {{ __('forms.reset_all_filters') }}
+                        </button>
+
+                        <x-buttons.additional-filters @click.prevent="showAdditionalParams = ! showAdditionalParams" />
                     </div>
 
-                    <x-forms.combobox
-                        :options="$episodes"
-                        bind="filterEpisodeId"
-                        bindValue="uuid"
-                        bindParam="name"
-                        allow-custom
-                        :label="__('episodes.plural')"
-                    />
+                    <div class="relative" x-data="{ openGroupActions: false }" @click.outside="openGroupActions = false">
+                        <button
+                            type="button"
+                            @click="openGroupActions = ! openGroupActions"
+                            class="button-primary-outline px-5 py-2.5 text-sm"
+                        >
+                            {{ __('forms.group_actions') }}
+                        </button>
 
-                    <x-forms.combobox
-                        :options="$encounters"
-                        bind="filterEncounterId"
-                        bindValue="uuid"
-                        bindParam="name"
-                        allow-custom
-                        :label="__('encounters.plural')"
-                    />
+                        <div
+                            x-show="openGroupActions"
+                            x-transition
+                            x-cloak
+                            class="absolute top-full right-0 z-10 mt-2 w-60 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-700"
+                        >
+                            <div class="py-1">
+                                <button
+                                    type="button"
+                                    @click="openGroupActions = false"
+                                    class="dropdown-button !flex w-full items-center gap-2.5 px-4 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                >
+                                    <span class="text-gray-500">
+                                        @icon('close', 'w-4 h-4')
+                                    </span>
+                                    {{ __('patients.revoke_access') }}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
-            </div>
+
+                <div x-show="showAdditionalParams" x-transition x-cloak wire:key="immunization-search-filters" class="mb-8">
+                    <div class="form-row-3 mb-6">
+                        <div class="form-group group">
+                            <div
+                                class="datepicker-wrapper"
+                                x-data="{
+                                    from: $wire.entangle('filterDateFrom'),
+                                    to: $wire.entangle('filterDateTo'),
+                                    rangeText: '',
+                                }"
+                                x-init="
+                                    if (from && to) rangeText = from + ' — ' + to;
+                                    $watch('from', (val) => {
+                                        if (! val) {
+                                            rangeText = '';
+                                            const fp = $el.querySelector('input')._flatpickr;
+                                            if (fp) fp.clear();
+                                        }
+                                    });
+                                    $watch('to', (val) => {
+                                        if (! val) {
+                                            rangeText = '';
+                                            const fp = $el.querySelector('input')._flatpickr;
+                                            if (fp) fp.clear();
+                                        }
+                                    });
+                                "
+                            >
+                                <input
+                                    x-model="rangeText"
+                                    @change="
+                                        const parts = $event.target.value.split(' — ');
+                                        if (parts.length === 2) {
+                                            from = parts[0];
+                                            to = parts[1];
+                                        } else if (! $event.target.value) {
+                                            from = '';
+                                            to = '';
+                                        }
+                                    "
+                                    type="text"
+                                    id="filterDateRange"
+                                    class="daterangepicker-uk with-leading-icon input peer w-full @error('filterDateFrom') input-error @enderror @error('filterDateTo') input-error @enderror"
+                                    placeholder=" "
+                                    autocomplete="off"
+                                />
+
+                                <label for="filterDateRange" class="wrapped-label">
+                                    {{ __('forms.filter_date_range') }}
+                                </label>
+
+                                @error('filterDateFrom')
+                                    <p class="text-error text-xs">{{ $message }}</p>
+                                @enderror
+
+                                @error('filterDateTo')
+                                    <p class="text-error text-xs">{{ $message }}</p>
+                                @enderror
+                            </div>
+                        </div>
+
+                        <x-forms.combobox
+                            :options="$episodes"
+                            bind="filterEpisodeId"
+                            bindValue="uuid"
+                            bindParam="name"
+                            allow-custom
+                            :label="__('episodes.plural')"
+                        />
+
+                        <x-forms.combobox
+                            :options="$encounters"
+                            bind="filterEncounterId"
+                            bindValue="uuid"
+                            bindParam="name"
+                            allow-custom
+                            :label="__('encounters.plural')"
+                        />
+                    </div>
+                </div>
+            </form>
 
             <div class="space-y-4">
                 @forelse ($this->paginatedImmunizations->items() as $immunization)
@@ -278,7 +275,7 @@
                                 <div class="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
                                     <div class="min-w-0 space-y-2.5">
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.dose_quantity') }}
                                             </div>
 
@@ -288,7 +285,7 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.manufacturer_and_lot_number') }}
                                             </div>
 
@@ -298,7 +295,7 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('medical-events.performer') }}
                                             </div>
 
@@ -310,7 +307,7 @@
 
                                     <div class="min-w-0 space-y-2.5">
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.route') }}
                                             </div>
 
@@ -320,7 +317,7 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.site') }}
                                             </div>
 
@@ -330,19 +327,19 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.inserted_at') }}
                                             </div>
 
                                             <div class="record-inner-value font-semibold">
-                                                {{ data_get($immunization, 'ehealthInsertedAt') ?? '-' }}
+                                                {{ formatDisplayDate(data_get($immunization, 'ehealthInsertedAt')) ?: '-' }}
                                             </div>
                                         </div>
                                     </div>
 
                                     <div class="min-w-0 space-y-2.5">
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.explanation') }}
                                             </div>
 
@@ -352,7 +349,7 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.was_performed') }}
                                             </div>
 
@@ -364,7 +361,7 @@
 
                                     <div class="min-w-0 space-y-2.5">
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.reactions') }}
                                             </div>
 
@@ -374,7 +371,7 @@
                                         </div>
 
                                         <div class="min-w-0">
-                                            <div class="record-inner-label text-[10px]">
+                                            <div class="record-inner-label text-2xs">
                                                 {{ __('immunizations.date_time_performed') }}
                                             </div>
 
@@ -397,11 +394,11 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.target_diseases') }}:
                                                     </div>
                                                     <div class="font-semibold wrap-break-word text-gray-800 dark:text-gray-200">
-                                                        {{ $this->dictionaryLabel($protocol, 'targetDiseases.0') }}
+                                                        {{ $this->dictionaryLabel($protocol, 'targetDiseases.0', $immunization) }}
                                                     </div>
                                                 </div>
                                             </li>
@@ -409,11 +406,11 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.protocol_author') }}:
                                                     </div>
                                                     <div class="text-[11px] font-semibold tracking-wide wrap-break-word text-gray-800 uppercase dark:text-gray-200">
-                                                        {{ $this->dictionaryLabel($protocol, 'authority') }}
+                                                        {{ $this->dictionaryLabel($protocol, 'authority', $immunization) }}
                                                     </div>
                                                 </div>
                                             </li>
@@ -423,7 +420,7 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.dose_sequence') }}:
                                                     </div>
                                                     <div class="font-semibold text-gray-800 dark:text-gray-200">
@@ -435,7 +432,7 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.series') }}:
                                                     </div>
                                                     <div class="font-semibold text-gray-800 dark:text-gray-200">
@@ -449,7 +446,7 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.series_of_doses_by_protocol') }}:
                                                     </div>
                                                     <div class="font-semibold text-gray-800 dark:text-gray-200">
@@ -461,7 +458,7 @@
                                             <li class="flex items-start gap-1.5 text-[13px] leading-tight">
                                                 <span class="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-gray-400"></span>
                                                 <div class="min-w-0">
-                                                    <div class="mb-0 text-[10px] text-gray-500 dark:text-gray-400">
+                                                    <div class="mb-0 text-2xs text-gray-500 dark:text-gray-400">
                                                         {{ __('immunizations.protocol_description') }}:
                                                     </div>
                                                     <div class="font-semibold wrap-break-word text-gray-800 dark:text-gray-200">

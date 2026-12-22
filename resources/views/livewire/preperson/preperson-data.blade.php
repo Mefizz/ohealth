@@ -1,5 +1,4 @@
 @use('App\Models\MedicalEvents\Sql\Encounter')
-@use('App\Models\Preperson')
 
 <div
     x-data="{
@@ -40,15 +39,14 @@
         :title="'ID ' . $preperson->externalId"
         :activeTab="'personal-data'"
     >
+        <x-slot name="titleMarker">
+            <x-ehealth-marker scope="mixed" />
+        </x-slot>
         <x-slot name="headerActions">
-            @if (Auth::user()->can('createMedicalEvents', Preperson::class) && Auth::user()->can('create', Encounter::class))
-                <a
-                    href="{{ route('prepersons.encounters.create', [legalEntity(), 'preperson' => $preperson->id]) }}"
-                    class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
-                >
-                    @icon('plus', 'w-4 h-4')
+            @if (Auth::user()->can('createMedicalEvents', $preperson) && Auth::user()->can('create', Encounter::class))
+                <x-buttons.create :href="route('prepersons.encounters.create', [legalEntity(), 'preperson' => $preperson->id])">
                     {{ __('encounters.new') }}
-                </a>
+                </x-buttons.create>
 
                 <div x-data="{ open: false }" class="relative">
                     <button
@@ -94,16 +92,11 @@
 
             <livewire:preperson.preperson-merge :preperson="$preperson" />
 
-            <button
-                type="button"
+            <x-buttons.sync
                 wire:click="syncFromEHealth({{ $preperson->id }})"
                 wire:target="syncFromEHealth"
                 wire:loading.attr="disabled"
-                class="button-sync flex items-center gap-2 px-5 py-2 text-sm whitespace-nowrap shadow-sm"
-            >
-                @icon('refresh', 'w-4 h-4')
-                {{ __('forms.synchronise_with_eHealth') }}
-            </button>
+            />
         </x-slot>
 
         @include('livewire.preperson.parts.preperson-data')

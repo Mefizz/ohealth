@@ -38,6 +38,14 @@ return [
     'date' => 'Поле :attribute не є датою.',
     'date_equals' => 'Поле :attribute має містити дату :date.',
     'date_format' => 'Поле :attribute не відповідає формату :format.',
+    'date_format_letters' => [
+        'd' => 'ДД',
+        'm' => 'ММ',
+        'Y' => 'РРРР',
+        'H' => 'ГГ',
+        'i' => 'ХХ',
+        's' => 'СС',
+    ],
     'declined_if' => 'Поле :attribute має бути відхилено, якщо :other є :value.',
     'different' => 'Поля :attribute та :other повинні бути різними.',
     'digits' => 'Поле «:attribute» має містити рівно :digits цифр.',
@@ -48,6 +56,7 @@ return [
     'ends_with' => 'Поле :attribute повинно закінчуватися одним із наступних розширень: :values.',
     'file' => 'Поле :attribute має містити файл.',
     'filled' => "Поле :attribute є обов'язковим для заповнення.",
+    'enum' => 'Вибране для :attribute значення не коректне.',
     'exists' => 'Вибране для :attribute значення не коректне.',
     'extensions' => 'Файл у полі :attribute повинен мати одне з наступних розширень: :values.',
     'gt' => [
@@ -135,19 +144,19 @@ return [
         'yesterday' => 'вчора',
         'now' => 'зараз',
         'status' => [
-            'entered_in_error' => __('equipments.status.entered_in_error')
+            'entered_in_error' => __('equipments.status.entered_in_error'),
         ],
         'type' => [
-            'PHARMACY_DRUGS' => __('licenses.type.pharmacy_drugs')
+            'PHARMACY_DRUGS' => __('licenses.type.pharmacy_drugs'),
         ],
         'reasonContext' => [
             'reason' => [
                 'EMERGENCY_HOSPITALIZATION' => __('preperson.reasons.EMERGENCY_HOSPITALIZATION'),
                 'POLICE_HOSPITALIZATION' => __('preperson.reasons.POLICE_HOSPITALIZATION'),
                 'NEWBORN_WITHOUT_CERTIFICATE' => __('preperson.reasons.NEWBORN_WITHOUT_CERTIFICATE'),
-                'OTHER_HOSPITALIZATION' => __('preperson.reasons.OTHER_HOSPITALIZATION')
-            ]
-        ]
+                'OTHER_HOSPITALIZATION' => __('preperson.reasons.OTHER_HOSPITALIZATION'),
+            ],
+        ],
     ],
 
     /*
@@ -182,7 +191,7 @@ return [
             'edrpouDiffer' => 'ЄДРПОУ ключа електронного підпису відрізняється від вказаного',
             'drfouDiffer' => 'ІПН ключа електронного підпису відрізняється від вказаного',
             'kepTimeExpired' => 'Термін дії ключа електронного підпису закінчився',
-            'kepNotValid' => 'Завантажений ключ не може використовуватись для електронного підпису'
+            'kepNotValid' => 'Завантажений ключ не може використовуватись для електронного підпису',
         ],
         'name_fields' => [
             'only_ukrainian' => "Поле ':attribute' може містити тільки літери української абетки, пробіли, крапки, дефіси, слеші та апострофи.",
@@ -198,19 +207,22 @@ return [
             'settlement_must_be_picked' => 'Оберіть населений пункт зі списку, що з’являється під час введення — інакше адресу не вдасться звірити з реєстром.',
             'document_number_of' => 'серія/номер документа «:document»',
             'search_without_last_name_requires_document_or_tax_id' => 'Щоб шукати без прізвища, вкажіть РНОКПП або тип і номер документа.',
-            'confidant_person_required_for_children' => "Довірена особа є обов'язковою для дітей.",
-            'confidant_person_required_for_minor' => "Довірена особа є обов'язковою для неповнолітніх пацієнтів.",
-            'confidant_person_must_be_capable' => 'Довіреною особою не може бути особа, яка має документ, що підтверджує її дієздатність.',
+            'confidant_person_required_for_children' => "Законний представник є обов'язковим для дітей.",
+            'confidant_person_required_for_minor' => "Законний представник є обов'язковим для неповнолітнього пацієнта без документа, що підтверджує дієздатність.",
             'confidant_prohibited_for_legally_capable_person' => 'Пацієнт має документ, що підтверджує його дієздатність, тому додати йому законного представника неможливо.',
             'confidant_relationship_already_exists' => "Ця особа вже є чинним законним представником пацієнта. Щоб оновити документи, спершу розірвіть наявний зв'язок.",
-            'confidant_auth_method_must_be_third_person' => 'Для пацієнта з довіреною особою можна створити лише метод автентифікації через третю особу.',
-            'confidant_must_be_third_person_value' => 'Метод автентифікації через третю особу має вказувати саме на обрану довірену особу.',
-            'third_person_limit_exceeded' => 'Цю довірену особу вже призначено в системі понад :limit разів.',
-            'non_confidant_auth_method_invalid' => 'Без довіреної особи доступний лише метод автентифікації через СМС або через документи.',
+            'confidant_auth_method_must_be_third_person' => 'Для пацієнта із законним представником можна обрати лише автентифікацію через іншу особу.',
+            'confidant_must_be_third_person_value' => 'Автентифікація через іншу особу має вказувати саме на обраного законного представника.',
+            'third_person_limit_exceeded' => 'Цього законного представника вже призначено в системі понад :limit разів.',
+            'non_confidant_auth_method_invalid' => 'Без законного представника доступна лише автентифікація через СМС або через документи. Для недієздатного пацієнта додайте законного представника.',
+            'confidant_documents_relationship_required' => 'Додайте документ, що підтверджує законність представництва.',
+            'confidant_document_must_be_reentered' => "Документ №:position буде вилучено зі зв'язку, бо ЕСОЗ замінює всі документи тими, що передані в запиті. Щоб залишити документ, оновіть його, ввівши повні дані, або приберіть його із запиту.",
+            'third_person_value_required' => 'Оберіть законного представника для автентифікації через іншу особу.',
+            'third_person_alias_required' => 'Вкажіть роль законного представника для автентифікації через іншу особу.',
             'birth_documents_required' => 'Документи повинні містити один з наступних документів: СВІДОЦТВО ПРО НАРОДЖЕННЯ, ЗАКОРДОННЕ СВІДОЦТВО ПРО НАРОДЖЕННЯ.',
             'national_id_passport_mutual_exclusion' => 'Особа може мати лише один новий паспорт НАЦІОНАЛЬНИЙ_ID або старий ПАСПОРТ.',
             'document_type_not_allowed' => 'Тип поданого документа не допускається: :document_type.',
-            'document_type_not_allowed_for_person' => ':document_type не може бути подана для цієї особи.',
+            'document_type_not_allowed_for_person' => 'Документ «:document_type» не можна подати для пацієнта такого віку.',
             'registration_document_required' => 'Документ, що підтверджує особисті дані, повинен бути поданий.',
             'only_one_legal_capacity_document' => 'Необхідно подати лише один документ, що підтверджує правоздатність.',
             'invalid_document_types_for_age' => 'Не можна створити з таким типом документів, оберіть один із: :allowed_types',
@@ -225,12 +237,13 @@ return [
             'unzr_prohibited_for_foreign' => 'УНЗР не заповнюється, якщо подано документ іноземця.',
             'tax_id_prohibited_for_foreign' => 'РНОКПП не заповнюється, якщо подано документ іноземця без податкового номера.',
             'no_tax_id_true_requires_empty_tax_id' => 'Особа, яка відмовилась від РНОКПП, не може мати РНОКПП.',
+            'recorded_tax_id_unchangeable' => 'РНОКПП, уже внесений до запису пацієнта, змінити не можна.',
             'no_tax_id_false_requires_tax_id' => 'Без РНОКПП можуть бути лише особи, які від нього відмовились.',
             'tax_id_requires_no_tax_id_false' => 'Для особи з РНОКПП відмітку про його відсутність має бути знято.',
             'no_tax_id_cannot_be_null' => 'Для цього документа потрібно визначити наявність РНОКПП.',
             'no_tax_id_must_be_null_for_foreign' => 'Для документа іноземця без РНОКПП відмітку про відсутність РНОКПП не проставляють.',
             'only_foreign_documents_allowed' => 'Якщо подано документ іноземця, дозволені лише такі документи: :allowed_types. Приберіть: :invalid_types.',
-            'issuing_country_required_for_foreign' => 'Вкажіть країну видачі для документа іноземця.',
+            'issuing_country_required' => 'Вкажіть країну видачі документа.',
             'issuing_country_must_be_ua_for_type' => 'Країною видачі має бути Україна для документа «:document_type».',
             'issuing_country_not_ua_for_type' => 'Країною видачі не може бути Україна для документа «:document_type».',
             'names_min' => 'Потрібно додати щонайменше одне ім’я.',
@@ -242,6 +255,7 @@ return [
             'no_last_name_false_requires_last_name' => 'Заповніть прізвище або вимкніть «Пацієнт має прізвище».',
             'secret_format' => 'Кодове слово не може містити літери Ы, Ъ, Э, Ё та символи @ % & $ ^ # і має починатися з літери, цифри або символу № " ! * ( ) [ ] . _ -',
             'sms_already_resent' => 'SMS вже було повторно надіслано. Дозволено лише одне повторне надсилання.',
+            'otp_phone_number_required' => 'Вкажіть номер телефону для автентифікації через СМС.',
         ],
         'party' => [
             'working_experience_required' => "Вкажіть досвід роботи — це обов'язкове поле для відправки в eSOZ.",
@@ -281,39 +295,39 @@ return [
             'performer_class_forbidden' => 'Тип працівника :type не дозволяє проводити взаємодію обраного класу.',
             'performer_type_forbidden' => 'Тип працівника :type не дозволяє проводити взаємодію обраного типу.',
             'periodDate' => [
-                'before_episode_start' => 'Дата взаємодії не може бути раніше за дату початку епізоду (:date)'
+                'before_episode_start' => 'Дата взаємодії не може бути раніше за дату початку епізоду (:date)',
             ],
             'priorityCode' => [
-                'required_if' => "Пріоритет є обов'язковим для класу взаємодії 'Стаціонарна медична допомога'"
+                'required_if' => "Пріоритет є обов'язковим для класу взаємодії 'Стаціонарна медична допомога'",
             ],
             'reasons' => [
-                'required_if' => "Причини звернення є обов'язковими для класу взаємодії 'Первинна медична допомога'"
+                'required_if' => "Причини звернення є обов'язковими для класу взаємодії 'Первинна медична допомога'",
             ],
             'diagnoses' => [
-                'required_unless' => "Діагнози є обов'язковими"
+                'required_unless' => "Діагнози є обов'язковими",
             ],
             'divisionId' => [
                 'required_if' => "Місце надання послуг є обов'язковим для класу взаємодії 'Стаціонарна медична допомога'",
-                'prohibited' => "Місце надання послуг не може бути обраним, якщо тип візиту є 'За межами медичного закладу та місця постійного перебування пацієнта' або 'Візит за місцем постійного перебування пацієнта'."
+                'prohibited' => "Місце надання послуг не може бути обраним, якщо тип візиту є 'За межами медичного закладу та місця постійного перебування пацієнта' або 'Візит за місцем постійного перебування пацієнта'.",
             ],
             'hospitalization' => [
                 'admit_source_required_if' => "Джерело госпіталізації є обов'язковим для типу взаємодії 'Виписка'",
                 'destination_not_active' => 'Заклад, куди направляється пацієнт, не є активним',
                 'destination_required_if' => "Заклад, куди направляється пацієнт після виписки, є обов'язковим, якщо пацієнта переведено до іншого закладу",
                 'discharge_disposition_required_if' => "Куди вибув пацієнт після виписки є обов'язковим для типу взаємодії 'Виписка'",
-                'discharge_department_required_if' => "Відділення, з якого виписано пацієнта, є обов'язковим для типу взаємодії 'Виписка'"
+                'discharge_department_required_if' => "Відділення, з якого виписано пацієнта, є обов'язковим для типу взаємодії 'Виписка'",
             ],
             'actions' => [
                 'required_if' => "Дії є обов'язковими для класу взаємодії 'Первинна медична допомога'",
-                'prohibited_unless' => 'Дії заборонені для вашого класу взаємодії'
+                'prohibited_unless' => 'Дії заборонені для вашого класу взаємодії',
             ],
             'classCode' => [
                 'episode_type_forbidden' => 'Клас взаємодії :value заборонений для типу вашого епізоду',
                 'legal_entity_forbidden' => 'Клас взаємодії :value заборонений для типу вашого медичного закладу',
-                'no_writer_employee' => 'Ви не можете створювати взаємодії: у вас немає діючого запису працівника в цьому закладі'
+                'no_writer_employee' => 'Ви не можете створювати взаємодії: у вас немає діючого запису працівника в цьому закладі',
             ],
             'typeCode' => [
-                'class_forbidden' => 'Тип взаємодії :value заборонений для вашого класу взаємодії'
+                'class_forbidden' => 'Тип взаємодії :value заборонений для вашого класу взаємодії',
             ],
             'participant' => [
                 'concilium_min' => 'Для типу взаємодії «Консиліум» потрібно щонайменше двох учасників',
@@ -330,10 +344,10 @@ return [
                 'prohibited_concilium' => 'Для типу взаємодії «Консиліум» послуги не передаються',
                 'prohibited_phc' => 'Для первинної медичної допомоги послуги не передаються',
                 'service_not_found' => 'Вибраної послуги немає в довіднику послуг',
-                'invalid_amb_category' => 'Для амбулаторної взаємодії послуга має належати до категорії «консультування»'
+                'invalid_amb_category' => 'Для амбулаторної взаємодії послуга має належати до категорії «консультування»',
             ],
             'referralNumber' => [
-                'service_not_provided' => 'Направлення видане на послугу :service. Додайте її до дій, діагностичних звітів або процедур взаємодії.'
+                'service_not_provided' => 'Направлення видане на послугу :service. Додайте її до дій, діагностичних звітів або процедур взаємодії.',
             ],
             'observations' => [
                 'patient_identity_required' => 'Для альтернативної ідентифікації обов’язкові спостереження: :observations',
@@ -363,7 +377,7 @@ return [
         'owner_passport_mandatory_no_tax_id' => 'Потрібно вказати паспорт, ID-картку, посвідчення біженця або посвідку на постійне проживання, якщо відсутній РНОКПП',
         'wrong_tax_id' => 'РНОКПП не збігається з уже збереженим для цієї електронної пошти. Якщо це той самий працівник, додайте йому посаду. Якщо нова особа — вкажіть її власні email і РНОКПП.',
         'tax_id_already_used' => 'Працівник з таким РНОКПП уже є в цьому закладі. Відкрийте його картку та додайте посаду замість створення нового запису.',
-        'missed_tax_if' => 'Для даного працівника не вказаний його ІПН'
+        'missed_tax_if' => 'Для даного працівника не вказаний його ІПН',
     ],
 
     /*
@@ -392,7 +406,7 @@ return [
         'basedOn' => 'електронне направлення',
         'paperReferral' => 'паперове направлення',
         'reasonContext.reason' => 'причина створення неідентифікованого пацієнта',
-        'reasonContext.ambulanceCardNumber' => '№ картки виїзду швидкої медичної допомоги',
+        'reasonContext.ambulanceCardNumber' => '№ карти виїзду швидкої медичної допомоги',
         'reasonContext.policeReportId' => 'ідентифікатор заяви в поліцію',
         'reasonContext.policeReportDate' => 'дата подання заяви в поліцію',
         'reasonContext.childBirthTime' => 'час народження дитини',
@@ -413,6 +427,8 @@ return [
         'contact.phones.*.number' => 'Телефон',
         'contact.phones.*.type' => 'Тип Номера',
         'contact.email' => 'E-mail',
+        'availableTime.*.availableStartTime' => __('healthcare-services.available_time_attributes.start_time'),
+        'availableTime.*.availableEndTime' => __('healthcare-services.available_time_attributes.end_time'),
         'type' => 'Тип спеціальності',
         'owner' => [
             'firstName' => 'Ім’я',
@@ -425,8 +441,8 @@ return [
             'taxId' => 'РНОКПП',
             'documents' => [
                 'type' => 'Тип документа',
-                'number' => 'Серія/номер документа'
-            ]
+                'number' => 'Серія/номер документа',
+            ],
         ],
         'beneficiary' => 'Бенефіціар',
         // Party
@@ -513,13 +529,13 @@ return [
             'policeReportDate' => 'дата подання заяви в поліцію',
             'childBirthTime' => 'час народження дитини',
             'otherReason' => 'причини та обставини звернення пацієнта',
-            'ambulanceCardNumber' => '№ картки виїзду швидкої медичної допомоги',
+            'ambulanceCardNumber' => '№ карти виїзду швидкої медичної допомоги',
 
             'emergencyContact' => [
-                'firstName' => "ім'я",
-                'lastName' => 'прізвище',
-                'secondName' => 'по батькові'
-            ]
+                'firstName' => "ім'я контактної особи",
+                'lastName' => 'прізвище контактної особи',
+                'secondName' => 'по батькові контактної особи',
+            ],
         ],
         'person.preferredWayCommunication' => "бажаний спосіб зв'язку",
 
@@ -539,6 +555,7 @@ return [
 
         'person.phones.*.type' => 'тип телефону',
         'person.phones.*.number' => 'номер телефону',
+        'person.emergencyContact.phones' => 'телефони контактної особи',
         'person.emergencyContact.phones.*.type' => 'тип телефону',
         'person.emergencyContact.phones.*.number' => 'номер телефону',
         'person.authenticationMethods' => 'методи автентифікації',
@@ -549,7 +566,7 @@ return [
 
         'authenticationMethod.phoneNumber' => 'номер телефону',
         'authenticationMethod.value' => 'законний представник пацієнта',
-        'authenticationMethod.alias' => 'роль',
+        'authenticationMethod.alias' => 'назва методу автентифікації',
         'authenticationMethod.uuid' => 'метод автентифікації',
 
         'person.confidantPerson' => 'законний представник',
@@ -580,7 +597,7 @@ return [
             'street' => 'назва вулиці',
             'building' => 'будинок',
             'apartment' => 'квартира',
-            'zip' => 'поштовий індекс'
+            'zip' => 'поштовий індекс',
         ],
 
         'person.addresses' => 'адреса',
@@ -601,7 +618,7 @@ return [
             'number' => 'Серія/номер документа',
             'issuedBy' => 'Орган яким виданий документ',
             'issuedAt' => 'Дата видачі документа',
-            'expirationDate' => 'дійсний до'
+            'expirationDate' => 'дійсний до',
         ],
         'passportData' => [
             'firstName' => 'Ім’я',
@@ -614,8 +631,8 @@ return [
             'taxId' => 'РНОКПП',
             'documents' => [
                 'type' => 'Тип документа',
-                'number' => 'Серія/номер документа'
-            ]
+                'number' => 'Серія/номер документа',
+            ],
         ],
         'owner.phones.*.number' => 'телефон',
         'owner.phones.*.type' => 'Тип Номера',
@@ -664,15 +681,15 @@ return [
             'constraint' => [
                 'typeAndCondition' => "У місці надання послуг «:division» вже є послуга зі спеціальністю «:speciality» та умовами надання «:condition». Оберіть іншу спеціальність або умови надання.",
                 'categoryAndType' => "У місці надання послуг «:division» вже є послуга з категорією «:category» та типом «:type». Оберіть інший тип послуги.",
-                'categoryPharmacy' => "У місці надання послуг «:division» вже є послуга з категорією «:category». В одному місці надання послуг може бути лише одна така послуга."
-            ]
+                'categoryPharmacy' => "У місці надання послуг «:division» вже є послуга з категорією «:category». В одному місці надання послуг може бути лише одна така послуга.",
+            ],
         ],
 
         'employeeRole' => [
             'constraint' => [
                 'specialityMismatch' => 'Спеціалізація працівника не відповідає типу медичної послуги',
-                'duplicateActiveRole' => 'Для цього працівника і медичної послуги вже існує активна роль'
-            ]
+                'duplicateActiveRole' => 'Для цього працівника і медичної послуги вже існує активна роль',
+            ],
         ],
 
         'educations' => [
@@ -727,8 +744,8 @@ return [
             ],
             'divisions' => [
                 'name' => 'Назва Підрозділу',
-                'medicalService' => 'Медична послуга'
-            ]
+                'medicalService' => 'Медична послуга',
+            ],
 
         ],
 
@@ -757,6 +774,7 @@ return [
         'whatLicensed' => 'напрям діяльності, що ліцензовано',
 
         'uploadedDocuments.*' => 'для завантаження файлів',
+        'mergeDocuments.*' => 'для завантаження файлів',
         'verificationCode' => 'код підтвердження з СМС',
 
         'encounter' => [
@@ -775,13 +793,13 @@ return [
             'diagnoses.*.rank' => 'пріоритет діагнозу',
             'actions' => 'дії',
             'actions.*.code' => 'Код стану за ICPC-2 дії',
-            'actions.*.text' => 'коментар дії'
+            'actions.*.text' => 'коментар дії',
         ],
 
         'episode' => [
             'id' => 'існуючий епізод',
             'typeCode' => 'тип епізоду',
-            'name' => 'назва епізоду'
+            'name' => 'назва епізоду',
         ],
 
         'errors' => [
@@ -841,7 +859,7 @@ return [
         'employeeId' => 'ПІБ лікаря',
 
         // Equipment
-        'names.*.name' => 'назва медичного виробу',
+        'names.*.name' => 'назва медичного обладнання',
         'names.*.type' => 'тип назви',
         'serialNumber' => 'серійний №',
         'recorder' => 'працівник, що вносить дані',
@@ -874,5 +892,5 @@ return [
         'eventPeriodEnd' => 'дата закінчення непрацездатності',
         'treatmentViolation' => 'порушення режиму лікування',
         'treatmentViolationDate' => 'дата порушення режиму лікування',
-    ]
+    ],
 ];

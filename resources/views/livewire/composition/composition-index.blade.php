@@ -12,113 +12,107 @@
     <x-slot name="headerActions">
         <div class="flex flex-wrap gap-2">
             @can('viewAny', Composition::class)
-                <button
-                    type="button"
-                    wire:click="sync"
-                    wire:loading.attr="disabled"
-                    wire:target="sync,search"
-                    class="button-sync flex items-center gap-2 px-5 py-2 text-sm whitespace-nowrap"
-                >
-                    <span wire:loading.remove wire:target="sync">
-                        @icon('refresh', 'w-4 h-4')
-                    </span>
-                    <span wire:loading wire:target="sync" class="animate-spin">
-                        @icon('refresh', 'w-4 h-4')
-                    </span>
-                    {{ __('forms.synchronise_with_eHealth') }}
-                </button>
+                <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync,search" />
             @endcan
             @if ($this->canCreateMedicalEvents && Auth::user()->can('createNewborn', Composition::class))
                 <a
                     href="{{ $this->createNewbornUrl }}"
-                    class="button-primary-outline flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
+                    class="flex cursor-pointer items-center gap-1.5 text-sm font-medium text-blue-600 transition-colors hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
                 >
                     @icon('plus', 'w-4 h-4')
                     {{ __('compositions.actions.create_newborn') }}
                 </a>
             @endif
             @if ($this->canCreateMedicalEvents && Auth::user()->can('createTempDisability', Composition::class))
-                <a
-                    href="{{ $this->createTempDisabilityUrl }}"
-                    class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
-                >
-                    @icon('plus', 'w-4 h-4')
+                <x-buttons.create :href="$this->createTempDisabilityUrl">
                     {{ __('compositions.actions.create_temp_disability') }}
-                </a>
+                </x-buttons.create>
             @endif
         </div>
     </x-slot>
 
     <div class="breadcrumb-form shift-content p-4">
         <div class="mt-6 w-full">
-            <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
-                @icon('search-outline', 'w-4.5 h-4.5')
-                <p>{{ __('compositions.search_title') }}</p>
-            </div>
-
-            <div class="form-row-3 mb-6">
-                <div class="form-group group">
-                    <select wire:model="filterType" name="filterType" id="filterType" class="input-select peer w-full">
-                        <option value="">{{ __('forms.select') }} ...</option>
-                        @foreach ($this->types as $type)
-                            <option value="{{ $type['value'] }}">{{ $type['label'] }}</option>
-                        @endforeach
-                    </select>
-                    <label for="filterType" class="label"> {{ __('compositions.filter.type') }} </label>
+            <form wire:submit="search">
+                <div class="mb-4 flex items-center gap-1 font-semibold text-gray-900 dark:text-gray-100">
+                    @icon('search-outline', 'w-4.5 h-4.5')
+                    <p>{{ __('compositions.search_title') }}</p>
                 </div>
 
-                <div class="form-group group">
-                    <select
-                        wire:model="filterStatus"
-                        name="filterStatus"
-                        id="filterStatus"
-                        class="input-select peer w-full"
-                    >
-                        <option value="">{{ __('forms.select') }} ...</option>
-                        @foreach ($this->statuses as $status)
-                            <option value="{{ $status['value'] }}">{{ $status['label'] }}</option>
-                        @endforeach
-                    </select>
-                    <label for="filterStatus" class="label"> {{ __('compositions.filter.status') }} </label>
-                </div>
-
-                <div class="form-group group">
-                    <div class="relative">
-                        <input
-                            wire:model="filterEncounterId"
-                            type="text"
-                            name="filterEncounterId"
-                            id="filterEncounterId"
-                            class="input peer w-full"
-                            placeholder=" "
-                            autocomplete="off"
-                        />
-                        <label for="filterEncounterId" class="label"> {{ __('compositions.filter.encounter') }} </label>
-                        <button
-                            type="button"
-                            wire:click="$set('filterEncounterId', '')"
-                            class="absolute top-1/2 right-3 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                            x-show="$wire.filterEncounterId"
+                <div class="form-row-3 mb-6">
+                    <div class="form-group group">
+                        <select
+                            wire:model="filterType"
+                            name="filterType"
+                            id="filterType"
+                            class="input-select peer w-full @error('filterType') input-error @enderror"
                         >
-                            @icon('close', 'w-4 h-4')
-                        </button>
+                            <option value="">{{ __('forms.select') }} ...</option>
+                            @foreach ($this->types as $type)
+                                <option value="{{ $type['value'] }}">{{ $type['label'] }}</option>
+                            @endforeach
+                        </select>
+                        <label for="filterType" class="label"> {{ __('compositions.filter.type') }} </label>
+
+                        @error('filterType')
+                            <p class="text-error mt-1 text-xs">{{ $message }}</p>
+                        @enderror
+                    </div>
+
+                    <div class="form-group group">
+                        <select
+                            wire:model="filterStatus"
+                            name="filterStatus"
+                            id="filterStatus"
+                            class="input-select peer w-full @error('filterStatus') input-error @enderror"
+                        >
+                            <option value="">{{ __('forms.select') }} ...</option>
+                            @foreach ($this->statuses as $status)
+                                <option value="{{ $status['value'] }}">{{ $status['label'] }}</option>
+                            @endforeach
+                        </select>
+                        <label for="filterStatus" class="label"> {{ __('compositions.filter.status') }} </label>
+
+                        @error('filterStatus')
+                            <p class="text-error mt-1 text-xs">{{ $message }}</p>
+                        @enderror
+                    </div>
+
+                    <div class="form-group group">
+                        <div class="relative">
+                            <input
+                                wire:model="filterEncounterId"
+                                type="text"
+                                name="filterEncounterId"
+                                id="filterEncounterId"
+                                class="input peer w-full @error('filterEncounterId') input-error @enderror"
+                                placeholder=" "
+                                autocomplete="off"
+                            />
+                            <label for="filterEncounterId" class="label"> {{ __('compositions.filter.encounter') }} </label>
+                            <button
+                                type="button"
+                                wire:click="$set('filterEncounterId', '')"
+                                class="absolute top-1/2 right-3 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                                x-show="$wire.filterEncounterId"
+                            >
+                                @icon('close', 'w-4 h-4')
+                            </button>
+                        </div>
+
+                        @error('filterEncounterId')
+                            <p class="text-error mt-1 text-xs">{{ $message }}</p>
+                        @enderror
                     </div>
                 </div>
-            </div>
 
-            <div class="mb-9 flex flex-wrap gap-2">
-                <button
-                    type="button"
-                    wire:click="search"
-                    class="button-primary flex items-center gap-2 px-5 py-2.5 text-sm shadow-sm"
-                >
-                    @icon('search', 'w-4 h-4')
-                    <span>{{ __('forms.search') }}</span>
-                </button>
-                <button type="button" wire:click="resetFilters" class="button-primary-outline-red px-5 py-2.5 text-sm">
-                    {{ __('forms.reset_all_filters') }}
-                </button>
-            </div>
+                <div class="mb-9 flex flex-wrap gap-2">
+                    <x-buttons.search />
+                    <button type="button" wire:click="resetFilters" class="button-primary-outline-red px-5 py-2.5 text-sm">
+                        {{ __('forms.reset_all_filters') }}
+                    </button>
+                </div>
+            </form>
 
             <div class="space-y-4">
                 @forelse ($this->paginatedCompositions as $composition)

@@ -6,6 +6,7 @@ namespace App\Core;
 
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
+use App\Exceptions\EHealth\EHealthResponseException;
 use App\Jobs\CompleteSync;
 use App\Models\LegalEntity;
 use App\Models\User;
@@ -19,6 +20,7 @@ use Illuminate\Bus\BatchRepository;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\FailOnException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -99,7 +101,10 @@ abstract class EHealthJob implements ShouldQueue
         // Ensure the job has a user with an active session
         $this->user ??= $this->batch()->options['user'];
 
-        return $this->getAdditionalMiddleware();
+        return [
+            ...$this->getAdditionalMiddleware(),
+            new FailOnException(static fn (Throwable $e): bool => $e instanceof EHealthResponseException && $e->isCloudflareBlock()),
+        ];
     }
 
     public function __construct(
@@ -112,14 +117,34 @@ abstract class EHealthJob implements ShouldQueue
         $this->onQueue('sync');
     }
 
+    /**
+     * Display summary of workerProgress
+     *
+     * @param string $stage
+     * @return void
+     */
+    protected function workerProgress(string $stage): void
+    {
+        if (app()->runningConsoleCommand('queue:work', 'queue:listen')) {
+            echo '[sync] ' . static::BATCH_NAME . ': ' . $stage . PHP_EOL;
+        }
+    }
+
     public function handle(): void
     {
         // Detail jobs may omit the constructor flag, but the batch retains the first login context.
         $this->isFirstLogin = $this->isFirstLogin || ($this->batch()?->options['sync_entity'] ?? null) === '';
 
-        echo "Processing Job: " . static::BATCH_NAME . " Page: " . $this->page . ' is First Login: ' . ($this->isFirstLogin ? 'Yes' : 'No') . PHP_EOL;
-        echo "Start from user: " . ($this->user ? $this->user->id : 'No user found') . PHP_EOL;
-        echo "Legal Entity ID: " . ($this->legalEntity ? $this->legalEntity->id : 'No legal entity found') . PHP_EOL;
+        $this->workerProgress($this instanceof CompleteSync ? 'Finalizing synchronization' : "Processing page {$this->page}");
+
+        Log::debug('Processing sync job', [
+            'batch' => static::BATCH_NAME,
+            'batch_id' => $this->batchId,
+            'user_id' => $this->user?->id,
+            'legal_entity_id' => $this->legalEntity?->id,
+            'page' => $this->page,
+            'first_login' => $this->isFirstLogin,
+        ]);
 
         if (static::BATCH_NAME !== CompleteSync::BATCH_NAME) {
             $this->setEntityStatus(JobStatus::PROCESSING);
@@ -131,13 +156,18 @@ abstract class EHealthJob implements ShouldQueue
 
         $this->processResponse($response);
 
-        $rdata = $response?->json();
+        if (app()->runningConsoleCommand('queue:work', 'queue:listen')) {
+            $paging = $response?->getPaging();
 
-        echo "Response PAGE: " . (data_get($rdata, 'paging.page_number') ?? 'N/A') . " of " . (data_get($rdata, 'paging.total_pages') ?? 'N/A') . PHP_EOL;
+            if (isset($paging['page_number'], $paging['total_pages'])) {
+                $this->workerProgress(sprintf('Response page: %d of %d', $paging['page_number'], $paging['total_pages']));
+            }
+        }
 
         // Check if there are more pages to process
         if ($response?->isNotLast()) {
-            echo "Scheduling next page job: " . static::BATCH_NAME . " Page: " . $this->page . " Next Page: " . ($this->page + 1) . PHP_EOL;
+            $this->workerProgress('Scheduling next page: ' . ($this->page + 1));
+
             $this->batch()
                 ?->add(new static(legalEntity: $this->legalEntity, page: $this->page + 1, isFirstLogin: $this->isFirstLogin, nextEntity: $this->nextEntity, standalone: $this->standalone)
                     ->delay(now()->addSeconds(self::RATE_LIMIT_DELAY)));
@@ -148,16 +178,13 @@ abstract class EHealthJob implements ShouldQueue
         $nextJob = $this->getNextEntityJob();
 
         if ($nextJob !== null) {
-            echo "Scheduling next job: " . $nextJob::BATCH_NAME . " from " . static::BATCH_NAME.  PHP_EOL;
-
+            $this->workerProgress('Scheduling next job: ' . $nextJob::BATCH_NAME);
             $syncEntity = $this->batch()->options['sync_entity'] ?? null;
 
             if (
                 $syncEntity !== static::ENTITY
                 && ($nextJob::BATCH_NAME === CompleteSync::BATCH_NAME || $nextJob::ENTITY !== static::ENTITY)
             ) {
-                echo "Job COMPLETED: " . static::BATCH_NAME . PHP_EOL;
-
                 $this->setEntityStatus(JobStatus::COMPLETED);
             }
 
@@ -170,9 +197,18 @@ abstract class EHealthJob implements ShouldQueue
                 ->onQueue('sync')
                 ->dispatch();
         }
+
+        if (!($this instanceof CompleteSync)) {
+            $this->workerProgress('Completed');
+        }
     }
 
-    // Handle job failure
+    /**
+     * Handle job failure and keep a blocked synchronization available for resumption.
+     *
+     * @param  Throwable|null  $exception
+     * @return void
+     */
     public function failed(?Throwable $exception): void
     {
         // An exhausted job may fail before handle() or middleware(), including jobs queued before this fix.
@@ -180,6 +216,7 @@ abstract class EHealthJob implements ShouldQueue
 
         // It is need because if job is failed the middleware doesn't called
         $olduser = $this->user ?? ($this->batch()->options['user'] ?? null);
+        $blocked = $exception instanceof EHealthResponseException && $exception->isCloudflareBlock();
 
         Log::channel('e_health_errors')->error('Sync job failed: ', [
             'EXCEPTION' => $exception::class,
@@ -188,13 +225,24 @@ abstract class EHealthJob implements ShouldQueue
             'batch_id' => $this->batch()?->id,
             'batch_name' => static::BATCH_NAME,
             'user_id' => $olduser?->id,
+            ...($blocked ? $exception->responseLogContext() : []),
         ]);
 
-        echo "Job FAILED: " . static::BATCH_NAME . " Exception type: " . $exception::class . " Code: " . $exception->getCode() . " Error: " . $exception->getMessage() . PHP_EOL;
+        // Changing the user cannot resolve a Cloudflare block.
+        if ($blocked) {
+            $this->setEntityStatus(JobStatus::PAUSED);
+            $this->workerProgress('Paused due to Cloudflare block');
+
+            $olduser?->notify(new SyncNotification('legal_entity', 'paused', $exception->getMessage()));
+
+            return;
+        }
 
         // Set entity status based on error code
         if (!in_array($exception->getCode(), static::ERR_TO_RETRY, true)) {
             $this->setEntityStatus(JobStatus::FAILED);
+
+            $this->workerProgress('Failed');
 
             $olduser?->notify(new SyncNotification('legal_entity', 'failed'));
 
@@ -214,7 +262,8 @@ abstract class EHealthJob implements ShouldQueue
         $rejectedTokenHashes = array_values(array_unique($rejectedTokenHashes));
 
         $this->user = $this->getUserWithActiveSession($olduser, $revokedToken, $rejectedTokenHashes);
-        echo "Retrying with new user: " . ($this->user ? $this->user->id : 'No user found') . PHP_EOL;
+
+        $this->workerProgress($this->user ? "Retrying with new user" : "No user found for retrying");
 
         if ($this->user) {
             $this->token = $this->getToken();
@@ -242,6 +291,8 @@ abstract class EHealthJob implements ShouldQueue
             // For first login jobs, prefix the retry batch name with "FirstLoginSync_". For others, just use "retry_"
             $retryName = ($this->isFirstLogin ? self::BATCH_NAME . '_' : '') . 'retry_' . static::BATCH_NAME;
 
+            $this->workerProgress('Scheduling retry');
+
             Bus::batch([$retryJob])
                 ->name(name: $retryName)
                 ->withOption('legal_entity_id', $this->legalEntity->id)
@@ -260,7 +311,7 @@ abstract class EHealthJob implements ShouldQueue
                         // Clean up failed jobs from previous batch to avoid clutter
                         DB::table('failed_jobs')->whereIn('uuid', $failedJobUuids)->delete();
 
-                        echo "Cleaned up failed jobs from previous batch: " . implode(', ', $failedJobUuids) . PHP_EOL;
+                        Log::debug('Cleaned up failed jobs', ['count' => \count($failedJobUuids)]);
                     }
                 })->dispatch();
 
@@ -268,7 +319,7 @@ abstract class EHealthJob implements ShouldQueue
         } else {
             $this->setEntityStatus(JobStatus::PAUSED);
 
-            echo "Job PAUSED due to error code: " . $exception->getCode() . PHP_EOL;
+            $this->workerProgress('Paused');
 
             // Notifications should be last in the failed() method beacuse it stopped job working
             // TODO: find out why notification stopped job's working
@@ -437,7 +488,7 @@ abstract class EHealthJob implements ShouldQueue
                 || \in_array(hash('sha256', $token), $rejectedTokenHashes, true);
         });
 
-        echo "Found " . $users->count() . " users with active sessions for legal entity {$legalEntity->id}" . PHP_EOL;
+        Log::debug('Found users with active sessions', ['count' => $users->count()]);
 
         // $users here is a Collection of User models. Take the first user that has the required scope/permission,
         // or null when there is none

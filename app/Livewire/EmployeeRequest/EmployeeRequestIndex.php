@@ -6,6 +6,8 @@ namespace App\Livewire\EmployeeRequest;
 
 use App\Exceptions\EHealth\EHealthConnectionException;
 use Auth;
+use Exception;
+use Throwable;
 use App\Models\User;
 use App\Enums\JobStatus;
 use Illuminate\Bus\Batch;
@@ -39,6 +41,7 @@ class EmployeeRequestIndex extends EmployeeComponent
     protected const string DEPENDENT_BATCH_NAME = 'EmployeeRequestDetailsSync';
 
     public string $search = '';
+    public string $requestId = '';
     public string $status = '';
 
     /**
@@ -125,11 +128,6 @@ class EmployeeRequestIndex extends EmployeeComponent
         $this->syncStatus = $this->getSyncStatus();
     }
 
-    public function updatedSearch(): void
-    {
-        $this->resetPage();
-    }
-
     public function updatedStatus(): void
     {
         $this->resetPage();
@@ -186,8 +184,13 @@ class EmployeeRequestIndex extends EmployeeComponent
                 'type' => $type,
             ]);
 
+            $appliedEmployee = $localRequest->refresh()->employee;
+            if ($result['outcome'] === EmployeeRequestProcessor::OUTCOME_APPROVED && $appliedEmployee) {
+                $this->syncEmployeeData($appliedEmployee);
+            }
+
             unset($this->requests);
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             Log::error('[SyncOne] ERROR: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
             $this->dispatch('flashMessage', [
                 'message' => __('employees.sync.employee_request_failed', ['error' => $e->getMessage()]),
@@ -255,7 +258,7 @@ class EmployeeRequestIndex extends EmployeeComponent
             $this->dispatch('flashMessage', ['message' => 'Помилка API ЕСОЗ: ' . $e->getMessage(), 'type' => 'error']);
 
             return;
-        } catch (\Exception $e) {
+        } catch (Exception $e) {
             Log::error('Employee Request sync failed: Unexpected error.', ['error' => $e->getMessage()]);
             $this->dispatch('flashMessage', ['message' => 'Виникла помилка при ініціалізації синхронізації', 'type' => 'error']);
 
@@ -281,7 +284,7 @@ class EmployeeRequestIndex extends EmployeeComponent
                 ->withOption('token', Crypt::encryptString($token))
                 ->withOption('user', $user)
                 ->withOption('sync_entity', LegalEntity::ENTITY_EMPLOYEE_REQUEST)
-                ->catch(callback: function (Batch $batch, \Throwable $e) use ($user) {
+                ->catch(callback: function (Batch $batch, Throwable $e) use ($user) {
                     $message = __('employees.sync.failed');
                     Log::error('EmployeeRequest sync batch failed.', ['batch_id' => $batch->id, 'exception' => $e]);
                     $user->notify(new EmployeeRequestSyncCompleted($message, 'error'));
@@ -290,12 +293,13 @@ class EmployeeRequestIndex extends EmployeeComponent
                 ->name(self::BATCH_NAME)
                 ->dispatch();
         } else {
-            $batch = Bus::batch($this->getEmployeeRequestDetailsStartJob($this->legalEntity, null))
+            $employeeDetails = $this->getEmployeeDetailsStartJob($this->legalEntity, null);
+            $batch = Bus::batch($this->getEmployeeRequestDetailsStartJob($this->legalEntity, $employeeDetails) ?? $employeeDetails)
                 ->withOption('legal_entity_id', $this->legalEntity->id)
                 ->withOption('token', Crypt::encryptString($token))
                 ->withOption('user', $user)
                 ->withOption('sync_entity', LegalEntity::ENTITY_EMPLOYEE_REQUEST)
-                ->catch(callback: function (Batch $batch, \Throwable $e) use ($user) {
+                ->catch(callback: function (Batch $batch, Throwable $e) use ($user) {
                     $message = __('employees.sync.failed');
                     Log::error('Employee sync batch failed.', ['batch_id' => $batch->id, 'exception' => $e]);
                     $user->notify(new EmployeeRequestSyncCompleted($message, 'error'));
@@ -378,6 +382,7 @@ class EmployeeRequestIndex extends EmployeeComponent
             ->where('legal_entity_id', legalEntity()->id)
             ->whereHas('revision')
             ->when($this->search, fn ($query) => $query->searchByFullName($this->search))
+            ->when($this->requestId !== '', fn ($query) => $query->searchByRequestId($this->requestId))
             ->when($this->status !== '', function ($query) {
                 match ($this->status) {
                     RequestStatus::FILTER_DRAFT => $query->localDraft(),

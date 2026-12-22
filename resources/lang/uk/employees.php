@@ -3,6 +3,26 @@
 declare(strict_types=1);
 
 return [
+    'position_status' => 'Статус працівника',
+    'overall_verification_status' => 'Загальний статус верифікації',
+    'show_verification_details' => 'Переглянути деталі верифікації',
+    'add_position' => 'Додати посаду',
+    'update_personal_data' => 'Оновити персональні дані',
+    'work_period' => 'Період роботи',
+    'copy_position_id' => 'Скопіювати повний ID запису працівника',
+    'id_copied' => 'ID скопійовано',
+    'copy_id_manually' => 'Скопіюйте ID вручну',
+
+    'registry' => [
+        'title' => 'Реєстр заявок',
+        'details' => 'Дані заявки',
+        'employee_name' => 'ПІБ працівника',
+        'request_id' => 'ID заявки',
+        'copy_id' => 'Скопіювати повний ID заявки',
+        'created_at' => 'Дата та час створення',
+        'reset' => 'Скинути фільтри',
+    ],
+
     'employment_status' => [
         'approved' => 'Активний',
         'reorganized' => 'Реорганізований',
@@ -26,7 +46,6 @@ return [
     'doctor' => 'Лікар',
     'doctor_position' => 'Посада лікаря',
     'dismissalSuccess' => 'Працівника успішно деактивовано.',
-    'dismissalEhealthError' => 'Помилка під час деактивації працівника в eHealth.',
     'requestError' => 'Сталася помилка під час запиту: :error',
     'errors' => [
         'missing_allowance_employee_deactivate' => 'Ваші повноваження не дозволяють доступ до цього ресурсу. Відсутній дозвіл: employee:deactivate',
@@ -44,6 +63,7 @@ return [
         'view_denied' => 'У вас немає дозволу на перегляд цього працівника.',
         'update_denied' => 'У вас немає дозволу на редагування цього працівника.',
         'deactivate_denied' => 'У вас немає дозволу на деактивацію цього працівника.',
+        'deactivate_owner_denied' => 'Керівника закладу не можна деактивувати: посада закривається разом із закладом.',
         'dismiss_denied' => 'У вас немає дозволу на звільнення цього працівника.',
         'sync_missing_uuid' => 'Синхронізація неможлива: посада ще не має ідентифікатора в ЕСОЗ.',
         'owner_no_edit' => 'Редагування власника закладу заборонено.',

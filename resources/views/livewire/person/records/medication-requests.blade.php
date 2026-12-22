@@ -12,17 +12,15 @@
     <x-slot name="headerActions">
         <div class="flex w-full flex-wrap items-center gap-2">
             @if ($this->canCreateMedicalEvent(Encounter::class))
-                <a
-                    href="{{
+                <x-buttons.create
+                    :href="
                         $prepersonId
                         ? route('prepersons.encounters.create', [legalEntity(), 'preperson' => $prepersonId])
                         : route('persons.encounters.create', [legalEntity(), 'person' => $personId])
-                    }}"
-                    class="button-primary flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
+                    "
                 >
-                    @icon('plus', 'w-4 h-4')
                     {{ __('encounters.new') }}
-                </a>
+                </x-buttons.create>
             @endif
 
             @if ($personId)
@@ -32,16 +30,13 @@
                 />
             @endif
 
-            <button
-                type="button"
+            <x-buttons.sync
                 wire:click="synchronizeSignedPrescriptions"
                 wire:loading.attr="disabled"
                 wire:target="synchronizeSignedPrescriptions"
-                class="button-sync flex items-center gap-2 px-5 py-2 text-sm shadow-sm"
             >
-                @icon('refresh', 'w-4 h-4')
-                <span>{{ __('medication-requests.synchronize_signed_details') }}</span>
-            </button>
+                {{ __('medication-requests.synchronize_signed_details') }}
+            </x-buttons.sync>
         </div>
     </x-slot>
 
@@ -133,16 +128,11 @@
                             {{ __('forms.reset_all_filters') }}
                         </button>
                         @if (!$isSearchMode)
-                            <button
-                                type="button"
-                                class="button-minor flex items-center gap-2 px-5 py-2.5 text-sm"
+                            <x-buttons.additional-filters
                                 @click="showAdditionalParams = ! showAdditionalParams"
-                                :aria-expanded="showAdditionalParams"
+                                x-bind:aria-expanded="showAdditionalParams"
                                 aria-controls="prescriptionPeriodFilters"
-                            >
-                                @icon('adjustments', 'w-4 h-4')
-                                <span>{{ __('forms.additional_search_parameters') }}</span>
-                            </button>
+                            />
                         @else
                             <button
                                 type="button"

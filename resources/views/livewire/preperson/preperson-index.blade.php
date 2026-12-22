@@ -11,6 +11,8 @@
         showRegisterDeathModal: false,
         showRegisterDeathDateModal: false,
         deathPrepersonId: null,
+        showDeleteDraftModal: false,
+        deleteDraftId: null,
         editSnapshot: null,
         openEdit(id) {
             this.$wire.startEdit(id).then(() => {
@@ -35,74 +37,69 @@
         <x-slot name="navigation">
             <div class="mb-8 flex items-center justify-end gap-4">
                 @can('create', Preperson::class)
-                    <a
-                        href="{{ route('persons.create', [legalEntity(), 'type' => 'preperson']) }}"
-                        class="button-primary flex items-center gap-2"
-                    >
-                        @icon('plus', 'w-4 h-4')
+                    <x-buttons.create :href="route('persons.create', [legalEntity(), 'type' => 'preperson'])">
                         {{ __('preperson.label_single') }}
-                    </a>
+                    </x-buttons.create>
                 @endcan
             </div>
 
-            <div class="mb-8 flex items-center gap-1 font-semibold text-gray-900 dark:text-white">
-                @icon('search-outline', 'w-4.5 h-4.5')
-                <p>{{ __('patients.patient_search') }}</p>
-            </div>
-
-            <div class="form-row-3">
-                <div class="form-group group">
-                    <input
-                        wire:model="searchId"
-                        type="text"
-                        name="searchId"
-                        id="searchId"
-                        class="input peer"
-                        placeholder=" "
-                        autocomplete="off"
-                    />
-                    <label for="searchId" class="label">ID</label>
+            <form wire:submit="search">
+                <div class="mb-8 flex items-center gap-1 font-semibold text-gray-900 dark:text-white">
+                    @icon('search-outline', 'w-4.5 h-4.5')
+                    <p>{{ __('patients.patient_search') }}</p>
                 </div>
 
-                <div class="form-group group">
-                    <input
-                        wire:model="searchName"
-                        type="text"
-                        name="searchName"
-                        id="searchName"
-                        class="input peer"
-                        placeholder=" "
-                        autocomplete="off"
-                    />
-                    <label for="searchName" class="label">{{ __('patients.patient_full_name') }}</label>
-                </div>
-
-                <div class="form-group group">
-                    <div class="datepicker-wrapper">
+                <div class="form-row-3">
+                    <div class="form-group group">
                         <input
-                            wire:model="searchBirthDate"
-                            datepicker-max-date="{{ now()->format(config('app.date_format')) }}"
+                            wire:model="searchId"
                             type="text"
-                            name="searchBirthDate"
-                            id="searchBirthDate"
-                            class="datepicker-input with-leading-icon input peer"
+                            name="searchId"
+                            id="searchId"
+                            class="peer input"
                             placeholder=" "
                             autocomplete="off"
                         />
-                        <label for="searchBirthDate" class="wrapped-label"> {{ __('forms.birth_date') }} </label>
+                        <label for="searchId" class="label">ID</label>
+                    </div>
+
+                    <div class="form-group group">
+                        <input
+                            wire:model="searchName"
+                            type="text"
+                            name="searchName"
+                            id="searchName"
+                            class="peer input"
+                            placeholder=" "
+                            autocomplete="off"
+                        />
+                        <label for="searchName" class="label">{{ __('patients.patient_full_name') }}</label>
+                    </div>
+
+                    <div class="form-group group">
+                        <div class="datepicker-wrapper">
+                            <input
+                                wire:model="searchBirthDate"
+                                datepicker-max-date="{{ now()->format(config('app.date_format')) }}"
+                                type="text"
+                                name="searchBirthDate"
+                                id="searchBirthDate"
+                                class="datepicker-input with-leading-icon peer input"
+                                placeholder=" "
+                                autocomplete="off"
+                            />
+                            <label for="searchBirthDate" class="wrapped-label"> {{ __('forms.birth_date') }} </label>
+                        </div>
                     </div>
                 </div>
-            </div>
 
-            <div class="mt-6 mb-9 flex gap-2">
-                <button wire:click.prevent="search" class="button-primary flex items-center gap-2">
-                    @icon('search', 'w-4 h-4')
-                    <span>{{ __('forms.search') }}</span>
-                </button>
-                <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
-                    {{ __('forms.reset_all_filters') }}
-                </button>
-            </div>
+                <div class="mt-6 mb-9 flex gap-2">
+                    <x-buttons.search />
+                    <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
+                        {{ __('forms.reset_all_filters') }}
+                    </button>
+                </div>
+            </form>
         </x-slot>
     </x-header-navigation>
 
@@ -120,16 +117,16 @@
                         <span>{{ __('preperson.external_id') }}: {{ $preperson->externalId ?? '-' }}</span>
 
                         @if ($preperson->birthDate)
-                            <span class="flex items-center gap-1.5">
-                                @icon('calendar-outline', 'w-6 h-6 text-gray-800 dark:text-white')
+                            <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                                @icon('calendar-outline', 'w-6 h-6')
                                 <span>{{ __('forms.birth_date_abbreviated') }} {{ Carbon::parse($preperson->birthDate)->format(config('app.date_format')) }}</span>
                             </span>
                         @endif
 
                         @php($phone = data_get($preperson->emergencyContact, 'phones.0.number'))
                         @if ($phone)
-                            <span class="flex min-w-0 items-center gap-1.5">
-                                @icon('tabler-phone', 'w-6 h-6 text-gray-800 dark:text-white')
+                            <span class="flex min-w-0 items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                                @icon('tabler-phone', 'w-6 h-6')
                                 <a
                                     href="tel:{{ $phone }}"
                                     class="truncate text-base font-medium text-gray-900 hover:underline dark:text-gray-200"
@@ -139,8 +136,8 @@
                             </span>
                         @endif
 
-                        <span class="flex items-center gap-1.5">
-                            @icon($preperson->gender->icon(), 'w-6 h-6 text-gray-800 dark:text-white')
+                        <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
+                            @icon($preperson->gender->icon(), 'w-6 h-6')
                             <span>{{ $preperson->gender->label() }}</span>
                         </span>
                     </div>
@@ -164,7 +161,7 @@
                                 @icon('file-lines', 'w-4 h-4')
                                 <span class="text-sm">{{ __('patients.view_record') }}</span>
                             </a>
-                            @if (Auth::user()->can('createMedicalEvents', Preperson::class) && Auth::user()->can('create', Encounter::class))
+                            @if (Auth::user()->can('createMedicalEvents', $preperson) && Auth::user()->can('create', Encounter::class))
                                 <a
                                     href="{{ route('prepersons.encounters.create', [legalEntity(), $preperson->id]) }}"
                                     class="flex cursor-pointer items-center gap-1.5 font-medium text-blue-600 hover:text-blue-800"
@@ -173,7 +170,7 @@
                                     <span class="text-sm">{{ __('encounters.start') }}</span>
                                 </a>
                             @endif
-                            @if (Auth::user()->can('createMedicalEvents', Preperson::class) && Auth::user()->can('create', Episode::class))
+                            @if (Auth::user()->can('createMedicalEvents', $preperson) && Auth::user()->can('create', Episode::class))
                                 <a
                                     href="{{ route('prepersons.episodes.create', [legalEntity(), $preperson->id]) }}"
                                     class="flex cursor-pointer items-center gap-1.5 font-medium text-blue-600 hover:text-blue-800"
@@ -268,7 +265,7 @@
                                                     @can('delete', $preperson)
                                                         <button
                                                             type="button"
-                                                            wire:click="deleteDraft({{ $preperson->id }})"
+                                                            @click="openDropdown = false; deleteDraftId = {{ $preperson->id }}; showDeleteDraftModal = true"
                                                             class="dropdown-button !flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20"
                                                         >
                                                             @icon('trash', 'w-4 h-4')
@@ -309,6 +306,7 @@
 
     @include('livewire.preperson.modals.register-death')
     @include('livewire.preperson.modals.register-death-date')
+    @include('livewire.preperson.modals.delete-draft')
 
     <livewire:components.x-message :key="now()->timestamp" />
 </div>

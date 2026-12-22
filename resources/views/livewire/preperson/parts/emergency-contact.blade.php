@@ -1,7 +1,7 @@
 <fieldset
     class="fieldset"
     x-data="{ showContactPerson: {{ ($showContactPersonOpen ?? false) ? 'true' : 'false' }} }"
-    x-effect="if (reason === 'NEWBORN_WITHOUT_CERTIFICATE') showContactPerson = true"
+    x-effect="if (reason === 'NEWBORN_WITHOUT_CERTIFICATE') showContactPerson = true;"
 >
     <legend class="legend flex items-baseline gap-2">
         <input
@@ -9,11 +9,15 @@
             class="default-checkbox mb-2"
             x-model="showContactPerson"
             :disabled="reason === 'NEWBORN_WITHOUT_CERTIFICATE'"
-            @change="if (! $event.target.checked) $wire.set('form.person.emergencyContact', { phones: [{ type: null, number: null }] }, false)"
+            @change="
+                if (! $event.target.checked)
+                    $wire.set('form.person.emergencyContact', { phones: [{ type: null, number: null }] }, false);
+            "
             id="showContactPerson"
         />
         <label for="showContactPerson" class="cursor-pointer select-none">
-            {{ __('preperson.emergency_contact') }}
+            <span x-show="reason === 'NEWBORN_WITHOUT_CERTIFICATE'">{{ __('preperson.emergency_contact') }}</span>
+            <span x-show="reason !== 'NEWBORN_WITHOUT_CERTIFICATE'">{{ __('preperson.contact_person') }}</span>
         </label>
     </legend>
 
@@ -26,13 +30,13 @@
                             wire:model="form.person.emergencyContact.firstName"
                             type="text"
                             name="emergencyContactFirstName"
-                            id="emergencyContactFirstName"
+                            id="prepersonEmergencyContactFirstName"
                             class="input peer @error('form.person.emergencyContact.firstName') input-error @enderror"
                             placeholder=" "
                             :required="showContactPerson"
                             autocomplete="off"
                         />
-                        <label for="emergencyContactFirstName" class="label">
+                        <label for="prepersonEmergencyContactFirstName" class="label">
                             {{ __('forms.first_name') }}
                         </label>
                         <button
@@ -44,7 +48,9 @@
                             @icon('close', 'w-4 h-4')
                         </button>
                     </div>
-                    @error('form.person.emergencyContact.firstName') <p class="text-error">{{ $message }}</p> @enderror
+                    @error('form.person.emergencyContact.firstName')
+                        <p class="text-error">{{ $message }}</p>
+                    @enderror
                 </div>
 
                 <div class="form-group group">
@@ -53,13 +59,13 @@
                             wire:model="form.person.emergencyContact.lastName"
                             type="text"
                             name="emergencyContactLastName"
-                            id="emergencyContactLastName"
+                            id="prepersonEmergencyContactLastName"
                             class="input peer @error('form.person.emergencyContact.lastName') input-error @enderror"
                             placeholder=" "
                             :required="showContactPerson"
                             autocomplete="off"
                         />
-                        <label for="emergencyContactLastName" class="label">
+                        <label for="prepersonEmergencyContactLastName" class="label">
                             {{ __('forms.last_name') }}
                         </label>
                         <button
@@ -71,7 +77,9 @@
                             @icon('close', 'w-4 h-4')
                         </button>
                     </div>
-                    @error('form.person.emergencyContact.lastName') <p class="text-error">{{ $message }}</p> @enderror
+                    @error('form.person.emergencyContact.lastName')
+                        <p class="text-error">{{ $message }}</p>
+                    @enderror
                 </div>
 
                 <div class="form-group group">
@@ -80,12 +88,12 @@
                             wire:model="form.person.emergencyContact.secondName"
                             type="text"
                             name="emergencyContactSecondName"
-                            id="emergencyContactSecondName"
+                            id="prepersonEmergencyContactSecondName"
                             class="input peer @error('form.person.emergencyContact.secondName') input-error @enderror"
                             placeholder=" "
                             autocomplete="off"
                         />
-                        <label for="emergencyContactSecondName" class="label">
+                        <label for="prepersonEmergencyContactSecondName" class="label">
                             {{ __('forms.second_name') }}
                         </label>
                         <button
@@ -97,7 +105,9 @@
                             @icon('close', 'w-4 h-4')
                         </button>
                     </div>
-                    @error('form.person.emergencyContact.secondName') <p class="text-error">{{ $message }}</p> @enderror
+                    @error('form.person.emergencyContact.secondName')
+                        <p class="text-error">{{ $message }}</p>
+                    @enderror
                 </div>
             </div>
 
@@ -111,15 +121,14 @@
                         :required="showContactPerson"
                     >
                         <option value="" selected>{{ __('forms.select') }} *</option>
-                        @foreach($this->dictionaries['PHONE_TYPE'] as $key => $phoneType)
+                        @foreach ($this->dictionaries['PHONE_TYPE'] as $key => $phoneType)
                             <option value="{{ $key }}">{{ $phoneType }}</option>
                         @endforeach
                     </select>
-                    <label for="emergencyContactPhoneType" class="label">
-                        {{ __('forms.phone_type') }}
-                    </label>
-                    @error('form.person.emergencyContact.phones.0.type') <p
-                        class="text-error">{{ $message }}</p> @enderror
+                    <label for="emergencyContactPhoneType" class="label"> {{ __('forms.phone_type') }} </label>
+                    @error('form.person.emergencyContact.phones.0.type')
+                        <p class="text-error">{{ $message }}</p>
+                    @enderror
                 </div>
 
                 <div class="form-group group">
@@ -134,12 +143,10 @@
                             placeholder=" "
                             :required="showContactPerson"
                         />
-                        <label for="emergencyContactPhone" class="wrapped-label">
-                            {{ __('forms.phone') }}
-                        </label>
+                        <label for="emergencyContactPhone" class="wrapped-label"> {{ __('forms.phone') }} </label>
                     </div>
                     @error('form.person.emergencyContact.phones.0.number')
-                    <p class="text-error">{{ $message }}</p>
+                        <p class="text-error">{{ $message }}</p>
                     @enderror
                 </div>
             </div>

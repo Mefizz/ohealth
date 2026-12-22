@@ -6,6 +6,9 @@
 >
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
     <x-header-navigation class="breadcrumb-form">
+        <x-slot name="titleMarker">
+            <x-ehealth-marker scope="mixed" />
+        </x-slot>
         <x-slot name="title">
             {{ __('care-plan.prescriptions') }} — {{ __('care-plan.care_plan') }} №{{ $carePlan->requisition ?? $carePlan->id }}
         </x-slot>
@@ -14,7 +17,7 @@
     @php
         $activitySubmissionPending = in_array($submissionStates[$activity->uuid]['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true);
         $activitySubmissionProcessed = ($submissionStates[$activity->uuid]['status'] ?? null) === JobStatus::PROCESSED->value;
-        $hasPendingSubmission = collect($submissionStates)->contains(fn ($state) => in_array($state['status'], [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true));
+        $hasPendingSubmission = collect($submissionStates)->contains(fn($state) => in_array($state['status'], [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true));
         $resolvedKind = $activity->resolvedKind();
         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
     @endphp
@@ -49,21 +52,7 @@
 
         <div class="flex flex-wrap items-center justify-start gap-3">
             @if (filled($activity->uuid) || filled($carePlan->uuid))
-                <button
-                    type="button"
-                    class="button-sync flex items-center gap-2"
-                    wire:click="sync"
-                    wire:loading.attr="disabled"
-                    wire:target="sync"
-                >
-                    <span wire:loading.remove wire:target="sync">
-                        @icon('refresh', 'w-4 h-4')
-                    </span>
-                    <span wire:loading wire:target="sync" class="animate-spin">
-                        @icon('refresh', 'w-4 h-4')
-                    </span>
-                    <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-                </button>
+                <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
             @endif
 
             @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper($activityStatus), ['NEW', 'DRAFT']))
@@ -118,9 +107,9 @@
         </div>
 
         @include('livewire.care-plan.parts.activity.detail-card', [
-                                                    'dictionaries' => $dictionaries,
-                                                    'activityProductLabel' => $activityProductLabel,
-                                                ])
+            'dictionaries' => $dictionaries,
+            'activityProductLabel' => $activityProductLabel,
+        ])
 
         @if ($resolvedKind === 'medication_request')
             @include('livewire.care-plan.parts.activity.prescriptions-list')

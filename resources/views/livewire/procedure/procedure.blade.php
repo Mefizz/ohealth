@@ -5,6 +5,9 @@
 
 <section class="section-form">
     <x-header-navigation class="breadcrumb-form">
+        <x-slot name="titleMarker">
+            <x-ehealth-marker />
+        </x-slot>
         <x-slot name="title">{{ __('procedures.plural') }} - {{ $patientFullName }}</x-slot>
     </x-header-navigation>
 
@@ -171,6 +174,7 @@
                 zIndex="50"
             >
                 <livewire:dictionary.service-catalog
+                    lazy
                     :legal-entity="legalEntity()"
                     :selection-mode="true"
                     selection-event="procedure-service-selected"
@@ -279,3 +283,12 @@
         }
     }
 </script>
+
+{{-- The services reach the page once through an @script instead of travelling with the component state --}}
+@unless (Livewire::isLivewireRequest())
+    @script
+        <script>
+            Alpine.store('custom/services', @json(dictionary()->services()->flattened()));
+        </script>
+    @endscript
+@endunless

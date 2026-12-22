@@ -80,18 +80,32 @@ trait StatusTrait
     }
 
     /**
-     * Load child equipment registered with the given parent equipment for display to the user.
+     * Load the name and inventory number of child equipment registered with the given parent equipment for display to
+     * the user. Local drafts are left out, as they are not registered yet.
      *
      * @param  string  $uuid
      * @return void
      */
     public function loadChildEquipments(string $uuid): void
     {
-        $this->childEquipments = Equipment::whereUuid($uuid)->firstOrFail()
-            ->children()
-            ->with('names')
-            ->get()
-            ->toArray();
+        $equipment = Equipment::whereUuid($uuid)->firstOrFail();
+
+        if (Auth::user()->cannot('view', $equipment)) {
+            $this->childEquipments = [];
+            Session::flash('error', __('equipments.policy.view_any'));
+
+            return;
+        }
+
+        $this->childEquipments = $equipment->children()
+            ->whereNotNull('uuid')
+            ->with('names:equipment_id,name')
+            ->get(['id', 'inventory_number'])
+            ->map(static fn(Equipment $child): array => [
+                'name' => $child->names->first()?->name,
+                'inventoryNumber' => $child->inventoryNumber,
+            ])
+            ->all();
     }
 
     public function updateAvailabilityStatus(string $uuid): void
@@ -154,9 +168,14 @@ trait StatusTrait
                     if ($value === Status::INACTIVE->value && $equipment->availabilityStatus === AvailabilityStatus::AVAILABLE) {
                         $fail(__('validation.attributes.statusIncorrect'));
                     }
-                }
+                },
             ],
-            'errorReason' => ['nullable', 'required_if:status,' . Status::ENTERED_IN_ERROR->value, 'string']
+            'errorReason' => [
+                'nullable',
+                'required_if:status,' . Status::ENTERED_IN_ERROR->value,
+                'string',
+                new InDictionary('equipment_status_reasons'),
+            ],
         ];
     }
 
@@ -171,8 +190,8 @@ trait StatusTrait
                     if ($value === $equipment->availabilityStatus->value) {
                         $fail(__('equipments.validation.availability_status_unchanged'));
                     }
-                }
-            ]
+                },
+            ],
         ];
     }
 }

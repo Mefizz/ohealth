@@ -1,9 +1,8 @@
-import { initFlowbite } from 'flowbite';
+import { DatepickerEngine as Datepicker, initFlowbite } from 'flowbite';
 import './index';
 import { bindReferralDateRange } from './referral-date-range';
 
-import Datepicker from 'flowbite-datepicker/Datepicker';
-import uk from '../../node_modules/flowbite-datepicker/js/i18n/locales/uk.js';
+import uk from 'flowbite/lib/esm/components/datepicker/engine/i18n/locales/uk.js';
 
 // Date input mask DD.MM.YYYY
 const dateMaskInputs = new WeakSet();
@@ -242,6 +241,8 @@ function initializeDateInputs() {
                 }));
             }
 
+            const valueBeforeInit = datepickerEl.value;
+
             // Mark only after a successful construct — a bad min/max date used to throw,
             // leave the flag set, and skip both the picker and the dd.mm.yyyy mask forever.
             try {
@@ -261,9 +262,15 @@ function initializeDateInputs() {
                     showOnFocus: true
                 });
             } catch (error) {
-                console.warn('Datepicker init failed, falling back to mask only', error);
+                if (import.meta.env.DEV) console.warn('Datepicker init failed, falling back to mask only', error);
                 attachDateMask(datepickerEl);
                 return;
+            }
+
+            // The picker silently empties a date outside min/max while wire:model keeps it,
+            // so show the kept value: its validation error stays readable and the user can correct or clear it
+            if (valueBeforeInit && !datepickerEl.value) {
+                datepickerEl.value = valueBeforeInit;
             }
 
             datepickerEl._datepicker_initialized = true;
@@ -780,11 +787,13 @@ function initUkDateRangePickers(root = document) {
 document.addEventListener("DOMContentLoaded", () => {
     initUkTimepickers();
     initUkDateRangePickers();
-    const tpObserver = new MutationObserver(() => {
+
+    const pickerObserver = new MutationObserver(() => {
         initUkTimepickers();
         initUkDateRangePickers();
     });
-    tpObserver.observe(document.body, { childList: true, subtree: true });
+
+    pickerObserver.observe(document.documentElement, { childList: true, subtree: true });
 });
 
 document.addEventListener("livewire:navigated", () => {

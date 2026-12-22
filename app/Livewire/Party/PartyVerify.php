@@ -5,16 +5,19 @@ declare(strict_types=1);
 namespace App\Livewire\Party;
 
 use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Party\DracsDeathVerificationReason;
+use App\Enums\Party\VerificationStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
-use App\Services\Party\PartyVerificationCache;
-use App\Traits\ProcessesPartyVerificationResponses;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -23,9 +26,19 @@ use Throwable;
 class PartyVerify extends Component
 {
     use AuthorizesRequests;
-    use ProcessesPartyVerificationResponses;
 
-    public Party $party;
+    /**
+     * Local party, null when the person is known only to eHealth.
+     */
+    #[Locked]
+    public ?Party $party = null;
+
+    #[Locked]
+    public string $partyUuid = '';
+
+    #[Locked]
+    public string $partyName = '';
+
     public LegalEntity $legalEntity;
 
     #[Locked]
@@ -36,32 +49,58 @@ class PartyVerify extends Component
     #[Locked]
     public bool $showUpdateModal = false;
 
-    public bool $isSyncing = false;
-
     /**
      * Always VERIFIED for DRACS death updates (API allows only this status).
      */
-    public string $status = 'VERIFIED';
+    public string $status = VerificationStatus::VERIFIED->value;
 
     public string $reason = '';
 
     public string $comment = '';
     public string $backUrl = '';
 
-    public function mount(LegalEntity $legalEntity, Party $party): void
+    /**
+     * Labels of the party verification status and status reason dictionaries keyed by dictionary name.
+     *
+     * @var array<string, array<string, string>>
+     */
+    public array $dictionaries = [];
+
+    /**
+     * Opens the verification details of a local party or of a party identified by the eHealth uuid.
+     *
+     * @param  LegalEntity  $legalEntity
+     * @param  Party|null  $party
+     * @param  string  $partyUuid  Used when there is no local party.
+     * @return void
+     */
+    public function mount(LegalEntity $legalEntity, ?Party $party = null, string $partyUuid = ''): void
     {
         $this->legalEntity = $legalEntity;
         $this->party = $party;
-        $this->loadVerificationDetails();
-        $this->status = 'VERIFIED';
+        $this->partyUuid = $party?->uuid ?? $partyUuid;
 
-        $previous = url()->previous();
-        $current = request()->url();
+        $namedParty = $party ?? $this->remoteParty();
 
-        if ($previous !== $current && str_contains($previous, '/party-verification')) {
-            $this->backUrl = $previous;
+        if ($namedParty) {
+            $this->partyName = $namedParty->fullName;
+            $this->dictionaries = dictionary()->basics()
+                ->getMultipleFormatted([VerificationStatus::DICTIONARY, VerificationStatus::REASONS_DICTIONARY], onlyActive: false)
+                ->toArray();
+            $this->loadVerificationDetails();
+            $this->status = VerificationStatus::VERIFIED->value;
+
+            $previous = url()->previous();
+            $current = request()->url();
+
+            if ($previous !== $current && (str_contains($previous, '/party-verification') || str_contains($previous, '/employee'))) {
+                $this->backUrl = $previous;
+            } else {
+                $this->backUrl = route('party.verification.index', ['legalEntity' => $legalEntity->id]);
+            }
         } else {
-            $this->backUrl = route('party.verification.index', ['legalEntity' => $legalEntity->id]);
+            Session::flash('error', __('party_verification.messages.load_failed'));
+            $this->redirectRoute('party.verification.index', ['legalEntity' => $legalEntity->id]);
         }
     }
 
@@ -81,106 +120,63 @@ class PartyVerify extends Component
     {
         $deathStatus = data_get($this->verificationDetails, 'details.dracs_death.verification_status');
 
-        return $deathStatus === 'NOT_VERIFIED';
+        return $deathStatus === VerificationStatus::NOT_VERIFIED->value;
     }
 
     /**
-     * Loads and filters verification details for the party from the eHealth API.
+     * Requests the party among the positions of the current legal entity; responds with 404 when there are none.
+     *
+     * @return Party|null Unsaved party with the name from Get Employees list; null when the request or its response validation fails.
+     */
+    protected function remoteParty(): ?Party
+    {
+        try {
+            $employees = EHealth::employee()
+                ->getMany(['legal_entity_id' => $this->legalEntity->uuid, 'party_id' => $this->partyUuid])
+                ->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException $exception) {
+            Log::error('Party request for the verification details failed.', [
+                'party_uuid' => $this->partyUuid,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        abort_if($employees === [], 404);
+
+        return new Party($employees[0]['party']);
+    }
+
+    /**
+     * Loads the validated verification details of the party from the eHealth API.
      *
      * @return void
      */
     public function loadVerificationDetails(): void
     {
         try {
-            $response = EHealth::party()->getDetails($this->party->uuid);
-            $data = is_array($response) ? $response : $response->json();
-
-            $allowedStreams = ['drfo', 'dracs_death', 'dms_passport'];
-
-            if (!empty($data['data']['details']) && is_array($data['data']['details'])) {
-                $data['data']['details'] = array_filter(
-                    $data['data']['details'],
-                    static fn ($key) => in_array($key, $allowedStreams, true),
-                    ARRAY_FILTER_USE_KEY
-                );
-            } elseif (!empty($data['details']) && is_array($data['details'])) {
-                $data['details'] = array_filter(
-                    $data['details'],
-                    static fn ($key) => in_array($key, $allowedStreams, true),
-                    ARRAY_FILTER_USE_KEY
-                );
-            }
-
-            $this->verificationDetails = $data['data'] ?? $data;
-
-        } catch (\Throwable $e) {
+            $response = EHealth::party()->getDetails($this->partyUuid);
+            $this->showVerificationDetails($response);
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException $exception) {
+            Log::error('Party verification details request failed.', [
+                'party_uuid' => $this->partyUuid,
+                'error' => $exception->getMessage(),
+            ]);
             $this->verificationDetails = [];
         }
     }
 
     /**
-     * Force-sync one party verification via GET /api/parties/{uuid}/verification.
-     * Same pattern as EmployeeRequestIndex::syncOne / PartyVerify::updateStatus:
-     * perform eHealth call, persist, then reload UI via loadVerificationDetails().
+     * Validates the verification details response and shows it.
+     *
+     * @param  EHealthResponse  $response
+     * @return void
+     * @throws ValidationException
      */
-    public function syncOne(): void
+    protected function showVerificationDetails(EHealthResponse $response): void
     {
-        $this->authorize('syncVerification', Party::class);
-
-        if ($this->isSyncing) {
-            return;
-        }
-
-        if (!$this->party->uuid) {
-            $this->dispatch('flashMessage', [
-                'message' => __('party_verification.messages.sync_one_missing_uuid'),
-                'type' => 'error',
-            ]);
-
-            return;
-        }
-
-        $this->isSyncing = true;
-
-        try {
-            Log::info('[PartyVerify SyncOne] Started', [
-                'party_uuid' => $this->party->uuid,
-                'legal_entity_id' => $this->legalEntity->id,
-            ]);
-
-            $response = EHealth::party()->getDetails($this->party->uuid);
-
-            $this->processPartyVerificationDetail($this->party->uuid, $response, $this->legalEntity);
-
-            $payload = $response->json();
-            $data = is_array($payload['data'] ?? null) ? $payload['data'] : $payload;
-
-            if (is_array($data)) {
-                PartyVerificationCache::put($this->party->uuid, $data);
-            }
-
-            $this->loadVerificationDetails();
-            $this->party->refresh();
-
-            $this->dispatch('flashMessage', [
-                'message' => __('party_verification.messages.sync_one_success'),
-                'type' => 'success',
-            ]);
-        } catch (Throwable $e) {
-            Log::error('[PartyVerify SyncOne] ERROR: ' . $e->getMessage(), [
-                'party_uuid' => $this->party->uuid,
-                'trace' => $e->getTraceAsString(),
-            ]);
-
-            $this->dispatch('flashMessage', [
-                'message' => __('party_verification.messages.sync_one_failed', [
-                    'error' => $e->getMessage(),
-                ]),
-                'type' => 'error',
-            ]);
-        } finally {
-            $this->isSyncing = false;
-        }
+        $this->verificationDetails = $response->validate();
     }
 
     public function checkAndOpenModal(): void
@@ -194,7 +190,7 @@ class PartyVerify extends Component
             return;
         }
 
-        $this->status = 'VERIFIED';
+        $this->status = VerificationStatus::VERIFIED->value;
         $this->verificationStream = 'dracs_death';
         $this->reason = '';
         $this->comment = '';
@@ -206,15 +202,21 @@ class PartyVerify extends Component
     {
         $this->showUpdateModal = false;
         $this->reset(['reason', 'comment']);
-        $this->status = 'VERIFIED';
+        $this->status = VerificationStatus::VERIFIED->value;
         $this->resetErrorBag();
     }
 
+    /**
+     * Updates the DRACS death verification status in eHealth.
+     * A party without a local record must still have a position in the legal entity.
+     *
+     * @return void
+     */
     public function updateStatus(): void
     {
-        $this->authorize('updateVerification', $this->party);
+        $this->authorize('updateVerification', [Party::class, $this->party]);
 
-        $this->status = 'VERIFIED';
+        $this->status = VerificationStatus::VERIFIED->value;
         $this->verificationStream = 'dracs_death';
 
         $normalizedReason = DracsDeathVerificationReason::tryFromLegacy($this->reason);
@@ -224,7 +226,7 @@ class PartyVerify extends Component
 
         $this->validate([
             'verificationStream' => 'required|string|in:dracs_death',
-            'status' => 'required|string|in:VERIFIED',
+            'status' => ['required', 'string', Rule::in([VerificationStatus::VERIFIED->value])],
             'reason' => ['required', 'string', Rule::enum(DracsDeathVerificationReason::class)],
             'comment' => 'nullable|string|max:3000',
         ]);
@@ -238,27 +240,36 @@ class PartyVerify extends Component
             return;
         }
 
+        if (!$this->party && !$this->remoteParty()) {
+            $this->dispatch('flashMessage', [
+                'message' => __('party_verification.messages.update_failed'),
+                'type' => 'error',
+            ]);
+
+            return;
+        }
+
         try {
             $payload = [
                 'dracs_death' => array_filter([
-                    'verification_status' => 'VERIFIED',
+                    'verification_status' => VerificationStatus::VERIFIED->value,
                     'verification_reason' => $this->reason,
                     'verification_comment' => filled($this->comment) ? $this->comment : null,
-                ]),
+                ], static fn (?string $value): bool => $value !== null),
             ];
 
             Log::channel('e_health_errors')->info('[PARTY UPDATE PAYLOAD]', [
-                'party_uuid' => $this->party->uuid,
+                'party_uuid' => $this->partyUuid,
                 'payload' => $payload,
             ]);
 
-            EHealth::party()->update($this->party->uuid, $payload);
+            EHealth::party()->update($this->partyUuid, $payload);
 
             $this->loadVerificationDetails();
 
             $overallStatus = data_get($this->verificationDetails, 'verification_status');
             if ($overallStatus) {
-                $this->party->update(['verification_status' => $overallStatus]);
+                Party::whereUuid($this->partyUuid)->update(['verification_status' => $overallStatus]);
             }
 
             $this->closeUpdateModal();
@@ -268,9 +279,23 @@ class PartyVerify extends Component
                 'type' => 'success',
             ]);
 
+        } catch (EHealthConnectionException $e) {
+            Log::error('[PARTY UPDATE CONNECTION ERROR]', [
+                'party_uuid' => $this->partyUuid,
+                'message' => $e->getMessage(),
+            ]);
+
+            $this->dispatch('flashMessage', [
+                'message' => __('messages.connection_exception'),
+                'type' => 'error',
+                'persistent' => true,
+            ]);
+
+            $this->dispatch('status-updated-close-modal');
+
         } catch (EHealthValidationException $e) {
             Log::error('[PARTY UPDATE VALIDATION ERROR]', [
-                'party_uuid' => $this->party->uuid,
+                'party_uuid' => $this->partyUuid,
                 'message' => $e->getMessage(),
                 'details' => $e->getDetails(),
                 'enum_values' => data_get($e->getDetails(), 'error.invalid.0.rules.0.params.values'),
@@ -288,7 +313,7 @@ class PartyVerify extends Component
 
         } catch (EHealthResponseException $e) {
             Log::error('[PARTY UPDATE ERROR]', [
-                'party_uuid' => $this->party->uuid,
+                'party_uuid' => $this->partyUuid,
                 'message' => $e->getMessage(),
                 'details' => $e->getDetails(),
             ]);
@@ -305,9 +330,9 @@ class PartyVerify extends Component
 
             $this->dispatch('status-updated-close-modal');
 
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('[PARTY UPDATE SYSTEM ERROR]', [
-                'party_uuid' => $this->party->uuid,
+                'party_uuid' => $this->partyUuid,
                 'message' => $e->getMessage(),
             ]);
 

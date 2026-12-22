@@ -17,7 +17,6 @@ DOMAIN_PATHS=(
   tests/Feature/Auth/DashboardRoleRedirectTest.php
   tests/Feature/Console/FirstRunScopesTest.php
   tests/Feature/Console/ScopeCacheInvalidationTest.php
-  tests/Feature/Equipment/EquipmentSyncPolicyContextTest.php
   tests/Feature/LegalEntity/LegalEntityDetailsReloadTest.php
   tests/Unit/Models/CodingSerializationTest.php
   tests/Unit/Models/EmployeeDisplayLabelsTest.php
@@ -38,7 +37,6 @@ DOMAIN_PATHS=(
   tests/Unit/Repositories/CarePlanActivityRepositoryTest.php
   tests/Unit/Repositories/RepositoryCarePlanTest.php
   tests/Unit/Repositories/MedicalEvents/MedicationRequestRepositoryFhirRefsTest.php
-  tests/Unit/Services/Party
   tests/Unit/Services/MedicalEvents/CarePlanActivityLifecycleServiceTest.php
   tests/Unit/Services/MedicalEvents/CarePlanLifecycleServiceTest.php
   tests/Unit/Services/MedicalEvents/EHealthJobResolverTest.php
@@ -55,6 +53,7 @@ DOMAIN_PATHS=(
   tests/Unit/Services/MedicalEvents/DeviceRequestMapperTest.php
   tests/Unit/Services/MedicalEvents/DeviceRequestPrescribingTest.php
   tests/Unit/Services/MedicalEvents/EncounterReferralDisplayTest.php
+  tests/Unit/Services/Dictionary/BasicDictionaryVersionTest.php
   tests/Unit/eHealth/Api/Patient/MedicationRequestRejectPayloadTest.php
   tests/Unit/eHealth/Api/ConfigurationQueryTest.php
   tests/Feature/Employee
@@ -66,6 +65,7 @@ DOMAIN_PATHS=(
   tests/Feature/Encounter/EncounterReferralStateTest.php
   tests/Feature/Encounter/EncounterDocumentPagesTest.php
   tests/Feature/Encounter/EncounterTransferDivisionLookupTest.php
+  tests/Feature/Condition/ConditionCodeWordingTest.php
   tests/Feature/MedicationRequest
   tests/Feature/DeviceRequest
   tests/Feature/MedicationRequestTest.php
@@ -87,6 +87,7 @@ DOMAIN_PATHS=(
   tests/Feature/Services/MedicalEvents/MedicationRequestFhirStorageTest.php
   tests/Feature/HealthcareService
   tests/Feature/EmployeeRole
+  tests/Feature/Equipment
 )
 
 # Composition is a later module in the review stack; run its regressions once that slice is present.

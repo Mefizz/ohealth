@@ -17,7 +17,6 @@ use App\Livewire\Person\Traits\SearchesConfidantPerson;
 use App\Models\Person\Person;
 use App\Models\Person\PersonRequest;
 use App\Models\Relations\Address;
-use App\Notifications\NhsVerificationNeededNotification;
 use App\Repositories\Repository;
 use App\Traits\Addresses\BaseAddress;
 use App\Traits\FormTrait;
@@ -45,6 +44,11 @@ class PersonComponent extends Component
     use WithFileUploads;
 
     private const int SMS_RESEND_LIMIT = 1;
+
+    /**
+     * How long the resend is remembered for a person request: longer than anyone works with the request.
+     */
+    private const int SMS_RESEND_DECAY_SECONDS = 86_400;
 
     /**
      * Addresses of the person, exactly one of which has to be the address of residence.
@@ -85,10 +89,12 @@ class PersonComponent extends Component
     public int $formKey = 1;
 
     /**
-     * List of founded confidant person.
+     * Persons the search for a confidant person found. A person is checked and chosen by what the registry returned,
+     * so the list cannot be changed in the browser.
      *
      * @var array
      */
+    #[Locked]
     public array $confidantPerson = [];
 
     /**
@@ -114,10 +120,11 @@ class PersonComponent extends Component
     public string $leafletContent;
 
     /**
-     * ID selected confidant person.
+     * ID of the chosen confidant person, set only once the person passed the checks.
      *
      * @var string|null
      */
+    #[Locked]
     public ?string $selectedConfidantPersonId = null;
 
     /**
@@ -232,42 +239,20 @@ class PersonComponent extends Component
     }
 
     /**
-     * Choose a confidant person from the provided list.
+     * Choose a confidant person from the persons the search found.
      *
-     * @param  array  $personData
+     * @param  string  $personId
      * @return void
      */
-    public function chooseConfidantPerson(array $personData): void
+    public function chooseConfidantPerson(string $personId): void
     {
-        // Drop whatever the previously inspected person left behind, so that a rejection never shows next
-        // to the person the user is looking at now
-        $this->invalidPersonId = null;
-        $this->invalidPersonReason = null;
-        $this->selectedConfidantPersonId = null;
+        $personData = $this->chooseFromSearchResults($personId, requiresVerification: true);
 
-        try {
-            $this->invalidPersonReason = $this->form->confidantRejectionReason($personData);
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error when checking the chosen person as a confidant');
-
+        if ($personData === null) {
             return;
         }
 
-        if ($this->invalidPersonReason !== null) {
-            $this->invalidPersonId = $personData['id'];
-
-            return;
-        }
-
-        $this->selectedConfidantPersonId = $personData['id'];
         $this->form->person['confidantPerson']['personId'] = $personData['id'];
-
-        // Show data about person that will be confidant
-        $person = Person::whereUuid($personData['id'])->with(['documents', 'phones'])->first();
-        $personData['documents'] = $person?->documents->toArray() ?? [];
-        $personData['phones'] = $person?->phones->toArray() ?? [];
-        $this->newConfidantPerson = $personData;
-
         $this->form->person['authenticationMethods'][0]['value'] = $personData['id'];
     }
 
@@ -364,6 +349,8 @@ class PersonComponent extends Component
             $response = EHealth::personRequest()->create($this->withoutSettlementTypes($validated));
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error when creating a person request');
+            // Return the user to the form, where the data rejected by eHealth is corrected
+            $this->showInformationMessageModal = false;
 
             return;
         }
@@ -401,7 +388,10 @@ class PersonComponent extends Component
         $this->viewState = 'new';
 
         if ($this->form->needsNhsVerification()) {
-            Auth::user()->notify(new NhsVerificationNeededNotification());
+            Session::flash(
+                'warning',
+                __('patient-verifications.warning_title') . ' ' . __('patient-verifications.warning_message'),
+            );
         }
     }
 
@@ -441,6 +431,7 @@ class PersonComponent extends Component
 
         try {
             $validated['person']['status'] = Status::DRAFT;
+            $validated['person']['addresses'] = array_values($validated['person']['addresses']);
             if ($this instanceof PersonRequestEdit) {
                 Repository::personRequest()->updateDraft(
                     $this->form->person['id'],
@@ -488,12 +479,14 @@ class PersonComponent extends Component
     /**
      * Give every address a slot of its own in the suggestion lists. The address component binds them by
      * position, and a slot that does not exist yet leaves the registry search of that address unbound.
+     * Initialize its exact search flag independently as well.
      *
      * @return void
      */
     public function dehydrate(): void
     {
         foreach (array_keys($this->addresses) as $index) {
+            $this->exactSettlementMatches[$index] ??= false;
             $this->districts[$index] ??= [];
             $this->settlements[$index] ??= [];
             $this->streets[$index] ??= [];
@@ -512,44 +505,24 @@ class PersonComponent extends Component
 
     /**
      * Remove the address at the given position, leaving at least one in the form.
+     * Keep the remaining positions so their browser bindings continue to point to the same address.
      *
      * @param  int  $index
      * @return void
      */
     public function removeAddress(int $index): void
     {
-        if (count($this->addresses) <= 1) {
+        if (\count($this->addresses) <= 1) {
             return;
         }
 
-        unset($this->addresses[$index]);
-
-        $this->addresses = array_values($this->addresses);
-
-        $this->districts = $this->shiftSuggestions($this->districts, $index);
-        $this->settlements = $this->shiftSuggestions($this->settlements, $index);
-        $this->streets = $this->shiftSuggestions($this->streets, $index);
-    }
-
-    /**
-     * Drop the suggestion slot of the removed address and pull the ones behind it down, so that every slot
-     * keeps matching the position of its address.
-     *
-     * @param  array  $lists
-     * @param  int  $index
-     * @return array
-     */
-    private function shiftSuggestions(array $lists, int $index): array
-    {
-        unset($lists[$index]);
-
-        $shifted = [];
-
-        foreach ($lists as $position => $list) {
-            $shifted[$position > $index ? $position - 1 : $position] = $list;
-        }
-
-        return $shifted;
+        unset(
+            $this->addresses[$index],
+            $this->exactSettlementMatches[$index],
+            $this->districts[$index],
+            $this->settlements[$index],
+            $this->streets[$index],
+        );
     }
 
     /**
@@ -635,10 +608,9 @@ class PersonComponent extends Component
             return;
         }
 
-        if ($this->selectedConfidantPersonId || !empty($this->form->uploadedDocuments)) {
-            if (!$this->uploadDocuments()) {
-                return;
-            }
+        // Every document eHealth asked for has to be uploaded before the request is approved
+        if (!$this->uploadDocuments()) {
+            return;
         }
 
         try {
@@ -685,9 +657,9 @@ class PersonComponent extends Component
             return;
         }
 
-        $rateLimitKey = 'resend-sms-session:' . Auth::id() . ':' . $this->form->person['id'];
+        $rateLimitKey = 'resend-person-request-sms:' . $this->form->person['id'];
 
-        // Check if SMS has already been resent in this session (single resend rule)
+        // The SMS may be re-sent only once per person request, whoever re-sends it
         if (RateLimiter::tooManyAttempts($rateLimitKey, self::SMS_RESEND_LIMIT)) {
             Session::flash('error', __('validation.custom.person.sms_already_resent'));
 
@@ -702,8 +674,7 @@ class PersonComponent extends Component
             return;
         }
 
-        // Mark SMS as sent for this session (no expiration - persists until cache clear)
-        RateLimiter::hit($rateLimitKey);
+        RateLimiter::hit($rateLimitKey, self::SMS_RESEND_DECAY_SECONDS);
 
         Session::flash('success', __('patients.messages.sms_sent_successfully'));
     }
@@ -910,13 +881,72 @@ class PersonComponent extends Component
     }
 
     /**
+     * Pick the person request up where it was left: a new one waits for the patient's confirmation, an approved one
+     * for the signature. The status is read from eHealth first, as the request may have been signed, rejected or
+     * cancelled there since it was last stored here.
+     *
+     * @param  PersonRequest  $personRequest
+     * @return void
+     */
+    protected function continuePersonRequest(PersonRequest $personRequest): void
+    {
+        try {
+            $response = EHealth::personRequest()->getById($personRequest->uuid);
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error when getting person request by ID');
+            $this->redirectRoute('persons.index', [legalEntity()], navigate: true);
+
+            return;
+        }
+
+        $personRequestData = $response->getData();
+
+        try {
+            Repository::personRequest()->updateStatusByUuid($personRequestData);
+        } catch (Throwable $exception) {
+            $this->handleDatabaseErrors($exception, 'Failed to update person request status');
+
+            return;
+        }
+
+        $status = Status::from($personRequestData['status']);
+
+        if (!in_array($status, [Status::NEW, Status::APPROVED], true)) {
+            Session::flash('error', __('patients.messages.person_request_cannot_be_continued', [
+                'status' => $status->label(),
+            ]));
+            $this->redirectRoute('persons.index', [legalEntity()], navigate: true);
+
+            return;
+        }
+
+        $urgent = $response->getUrgent();
+
+        $this->form->person['id'] = $personRequest->uuid;
+        // eHealth does not return the settlement type, only the addresses stored with the request keep it
+        $this->addresses = Arr::toCamelCase($personRequest->addresses->toArray()) ?: $this->addresses;
+        $this->uploadedDocuments = $urgent['documents'] ?? [];
+        $this->authenticationMethodCurrent = $urgent['authentication_method_current'] ?? [];
+        $this->viewState = 'new';
+
+        if ($status === Status::APPROVED) {
+            $this->leafletContent = $personRequestData['content'];
+            $this->showLeafletModal = true;
+        }
+    }
+
+    /**
      * eHealth rejects settlement_type in person-request creation, though it is stored locally after signing.
+     * Send addresses as a list while the form keeps stable positions for its browser bindings.
      *
      * @param  array  $personData
      * @return array
      */
     protected function withoutSettlementTypes(array $personData): array
     {
+        if (isset($personData['person']['addresses'])) {
+            $personData['person']['addresses'] = array_values($personData['person']['addresses']);
+        }
         foreach (array_keys($personData['person']['addresses'] ?? []) as $index) {
             unset($personData['person']['addresses'][$index]['settlementType']);
             unset($personData['person']['addresses'][$index]['settlement_type']);
@@ -927,15 +957,18 @@ class PersonComponent extends Component
 
     /**
      * Person-request responses have no settlement_type, so retain the value selected in the form.
+     * Match the response positions to the address list sent to eHealth.
      *
      * @param  array  $personData
      * @return array
      */
     protected function withSettlementTypes(array $personData): array
     {
+        $addresses = array_values($this->addresses);
+
         foreach (array_keys($personData['person']['addresses'] ?? []) as $index) {
             $personData['person']['addresses'][$index]['settlement_type']
-                = $this->addresses[$index]['settlementType'] ?? null;
+                = $addresses[$index]['settlementType'] ?? null;
         }
 
         return $personData;

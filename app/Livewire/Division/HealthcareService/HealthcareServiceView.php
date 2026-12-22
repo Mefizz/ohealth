@@ -13,10 +13,12 @@ use App\Livewire\Division\HealthcareService\Traits\ChangesStatus;
 use App\Models\Division;
 use App\Models\HealthcareService;
 use App\Models\LegalEntity;
+use App\Models\License;
 use App\Repositories\Repository;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\View\View;
+use Livewire\Attributes\Computed;
 use Throwable;
 
 class HealthcareServiceView extends HealthcareServiceComponent
@@ -26,12 +28,27 @@ class HealthcareServiceView extends HealthcareServiceComponent
     public function mount(LegalEntity $legalEntity, Division $division, HealthcareService $healthcareService): void
     {
         $this->isDisabled = true;
-        $this->baseMount($legalEntity, $division);
+        $this->baseMount($legalEntity, $division, $healthcareService->ehealthInsertedAt);
 
         $this->healthcareServiceId = $healthcareService->id;
 
         $healthcareService->loadMissing(['category.coding', 'type.coding']);
         $this->form->fill(objectMapper()->map($healthcareService, FormData::class));
+    }
+
+    /**
+     * License of the service to name on the page, whether or not it is still active.
+     *
+     * @return License|null
+     */
+    #[Computed]
+    public function license(): ?License
+    {
+        if ($this->form->licenseId === null) {
+            return null;
+        }
+
+        return legalEntity()->licenses()->whereUuid($this->form->licenseId)->first(['uuid', 'type']);
     }
 
     /**

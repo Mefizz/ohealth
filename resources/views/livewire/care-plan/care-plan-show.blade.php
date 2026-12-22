@@ -15,12 +15,16 @@
     :uuid="$carePlan->person?->uuid ?? null"
     :patientFullName="$carePlan->person?->full_name ?? ''"
     :hideNavigation="true"
+    :title="__('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)"
     :breadcrumbs="[
         ['label' => __('general.home') ?? 'Головна', 'url' => route('dashboard', [legalEntity()])],
         ['label' => $carePlan->person?->full_name ?? __('care-plan.patient') ?? 'Пацієнт', 'url' => route('persons.care-plans', [legalEntity(), $carePlan->person_id])],
         ['label' => __('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)]
     ]"
 >
+    <x-slot name="titleMarker">
+        <x-ehealth-marker scope="mixed" />
+    </x-slot>
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
 
     <x-slot name="headerActions"></x-slot>
@@ -115,34 +119,14 @@
 
                 <div class="flex flex-col gap-2 pb-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
                     @if (filled($carePlan->uuid))
-                        <button
-                            type="button"
-                            class="button-sync flex items-center justify-center gap-2 whitespace-nowrap"
-                            wire:click="sync"
-                            wire:loading.attr="disabled"
-                            wire:target="sync"
-                        >
-                            <span wire:loading.remove wire:target="sync">
-                                @icon('refresh', 'w-4 h-4')
-                            </span>
-                            <span wire:loading wire:target="sync" class="animate-spin">
-                                @icon('refresh', 'w-4 h-4')
-                            </span>
-                            <span>{{ __('forms.synchronise_with_eHealth') }}</span>
-                        </button>
+                        <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
                     @endif
 
-                    @if ($this->canManageActivities && in_array(strtolower((string)$status), [CarePlanStatus::ACTIVE->value, 'new', 'pending']))
+                    @if ($this->canManageActivities && in_array(strtolower((string) $status), [CarePlanStatus::ACTIVE->value, 'new', 'pending']))
                         <div class="relative">
-                            <button
-                                type="button"
-                                @click="openDropdown = ! openDropdown"
-                                @click.away="openDropdown = false"
-                                class="button-primary flex items-center justify-center gap-2"
-                            >
-                                @icon('plus', 'w-4 h-4')
-                                <span>{{ __('care-plan.new_prescription') }}</span>
-                            </button>
+                            <x-buttons.create @click="openDropdown = ! openDropdown" @click.away="openDropdown = false">
+                                {{ __('care-plan.new_prescription') }}
+                            </x-buttons.create>
 
                             <div
                                 x-show="openDropdown"
@@ -202,7 +186,7 @@
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer"
+                                    class="peer input"
                                     value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
                                     readonly
                                 />
@@ -211,7 +195,7 @@
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer"
+                                    class="peer input"
                                     value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
                                     readonly
                                 />
@@ -230,17 +214,19 @@
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer"
+                                    class="peer input"
                                     value="{{ $carePlan->person?->full_name ?? '-' }}"
                                     readonly
                                 />
-                                <label class="label"> {{ __('care-plan.patient') ?? 'Пацієнт' }} </label>
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
+                                    {{ __('care-plan.patient') ?? 'Пацієнт' }}
+                                </label>
                             </div>
 
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer"
+                                    class="peer input"
                                     value="{{ $carePlan->medical_number ?? ($carePlan->encounter_id ? (string)$carePlan->encounter_id : '-') }}"
                                     readonly
                                 />
@@ -261,11 +247,13 @@
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer font-mono text-sm"
+                                    class="peer input font-mono text-sm"
                                     value="{{ $carePlan->uuid ?? '-' }}"
                                     readonly
                                 />
-                                <label class="label"> {{ __('care-plan.ehealth_id') }} </label>
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
+                                    {{ __('care-plan.ehealth_id') }}
+                                </label>
                             </div>
 
                             <div class="form-group group flex items-center">
@@ -274,19 +262,25 @@
                                         {{ CarePlanStatus::labelFor($status) }}
                                     </span>
                                 </div>
-                                <label class="label"> {{ __('care-plan.status_in_ehealth') }} </label>
+                                <label class="label" title="{{ ($statusEnum !== CarePlanStatus::DRAFT) ? __('ehealth-marking.label') : '' }}">
+                                    {{ __('care-plan.status_in_ehealth') }}
+                                </label>
                             </div>
                         </div>
 
                         <div class="form-row-2 mt-5">
                             <div class="form-group group">
-                                <input type="text" class="input peer" value="{{ $categoryLabel ?: '-' }}" readonly />
-                                <label class="label"> {{ __('care-plan.category') }} </label>
+                                <input type="text" class="peer input" value="{{ $categoryLabel ?: '-' }}" readonly />
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
+                                    {{ __('care-plan.category') }}
+                                </label>
                             </div>
 
                             <div class="form-group group">
-                                <input type="text" class="input peer" value="{{ $carePlan->title }}" readonly />
-                                <label class="label"> {{ __('care-plan.name_care_plan') }} </label>
+                                <input type="text" class="peer input" value="{{ $carePlan->title }}" readonly />
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
+                                    {{ __('care-plan.name_care_plan') }}
+                                </label>
                             </div>
                         </div>
 
@@ -294,11 +288,13 @@
                             <div class="form-group group">
                                 <input
                                     type="text"
-                                    class="input peer"
+                                    class="peer input"
                                     value="{{ __('care-plan.assignment') ?? $intent }}"
                                     readonly
                                 />
-                                <label class="label"> {{ __('care-plan.intention') }} </label>
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
+                                    {{ __('care-plan.intention') }}
+                                </label>
                             </div>
 
                             @php
@@ -313,8 +309,8 @@
                             @endphp
 
                             <div class="form-group group">
-                                <input type="text" class="input peer" value="{{ $tosLabel }}" readonly />
-                                <label class="label">
+                                <input type="text" class="peer input" value="{{ $tosLabel }}" readonly />
+                                <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('forms.providing_condition') ?? __('care-plan.terms_of_service') }}
                                 </label>
                             </div>
@@ -325,11 +321,13 @@
                                 <div class="datepicker-wrapper">
                                     <input
                                         type="text"
-                                        class="datepicker-input with-leading-icon input peer"
+                                        class="datepicker-input with-leading-icon peer input"
                                         value="{{ $carePlan->period_start?->format(config('app.date_format') ?? 'd.m.Y') ?? '-' }}"
                                         readonly
                                     />
-                                    <label class="wrapped-label"> {{ __('care-plan.period_start_date') }} </label>
+                                    <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
+                                        {{ __('care-plan.period_start_date') }}
+                                    </label>
                                 </div>
                             </div>
 
@@ -337,11 +335,13 @@
                                 <div class="datepicker-wrapper">
                                     <input
                                         type="text"
-                                        class="datepicker-input with-leading-icon input peer"
+                                        class="datepicker-input with-leading-icon peer input"
                                         value="{{ $carePlan->period_end ? $carePlan->period_end->format(config('app.date_format') ?? 'd.m.Y') : __('care-plan.no_end_date') }}"
                                         readonly
                                     />
-                                    <label class="wrapped-label"> {{ __('care-plan.period_end_date') }} </label>
+                                    <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
+                                        {{ __('care-plan.period_end_date') }}
+                                    </label>
                                 </div>
                             </div>
                         </div>
@@ -493,7 +493,7 @@
                         :record-id="$carePlan->id"
                         :record-status-label="CarePlanStatus::labelFor($carePlan->status)"
                         :edit-url="$this->canSignPlan && auth()->user()->can('update', $carePlan) ? route('care-plans.edit', [legalEntity(), $carePlan->id]) : null"
-                        :key="'plan-submission-'.$carePlan->id.'-'.($planSubmission['status'] ?? 'draft')"
+                        :key="'plan-submission-' . $carePlan->id . '-' . ($planSubmission['status'] ?? 'draft')"
                     />
                 </div>
 
@@ -514,7 +514,7 @@
                 @endif
                 @if ($carePlan->status !== CarePlanStatus::DRAFT->value && ($planSubmission['status'] ?? null) !== JobStatus::PENDING->value)
                     <div class="mb-6">
-                        @livewire('care-plan.care-plan-approvals', ['carePlan' => $carePlan], key('care-plan-approvals-'.$carePlan->id.'-'.$carePlan->status))
+                        @livewire('care-plan.care-plan-approvals', ['carePlan' => $carePlan], key('care-plan-approvals-' . $carePlan->id . '-' . $carePlan->status))
                     </div>
                 @endif
 
@@ -625,9 +625,7 @@
                                         {{ $activity->quantity ?? '-' }}
                                     @endif
                                 </td>
-                                <td>
-                                    {{ $activity->scheduled_period_start?->format('d.m.Y') }}
-                                </td>
+                                <td>{{ $activity->scheduled_period_start?->format('d.m.Y') }}</td>
                                 <td>
                                     @php
                                         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
@@ -640,9 +638,7 @@
                                             : ($activityStatusEnum?->color()
                                                 ?? (in_array(strtoupper($activityStatus), ['NEW', 'DRAFT']) ? 'badge-yellow' : 'badge-green'));
                                     @endphp
-                                    <span class="{{ $activityBadgeColor }}">
-                                        {{ $activityStatusDisplay }}
-                                    </span>
+                                    <span class="{{ $activityBadgeColor }}"> {{ $activityStatusDisplay }} </span>
                                 </td>
                                 <td class="text-right">
                                     <div
@@ -854,12 +850,12 @@
             <x-slot name="title">{{ __('care-plan.activation_prompt_title') }}</x-slot>
             <x-slot name="content">{{ __('care-plan.activation_prompt_content') }}</x-slot>
             <x-slot name="footer">
-                <x-secondary-button wire:click="dismissPlanActivation">
+                <button type="button" class="button-minor" wire:click="dismissPlanActivation">
                     {{ __('care-plan.activation_later') }}
-                </x-secondary-button>
-                <x-button wire:click="acceptPlanActivation" wire:loading.attr="disabled" class="ml-3">
+                </button>
+                <button type="button" class="ml-3" wire:click="acceptPlanActivation" wire:loading.attr="disabled">
                     {{ __('care-plan.activation_accept') }}
-                </x-button>
+                </button>
             </x-slot>
         </x-confirmation-modal>
 
@@ -881,18 +877,24 @@
             <x-slot name="content">{{ __('care-plan.confirm_delete_activity') }}</x-slot>
 
             <x-slot name="footer">
-                <x-secondary-button wire:click="cancelDeleteActivity" wire:loading.attr="disabled">
+                <button
+                    type="button"
+                    class="button-minor"
+                    wire:click="cancelDeleteActivity"
+                    wire:loading.attr="disabled"
+                >
                     {{ __('forms.cancel') }}
-                </x-secondary-button>
+                </button>
 
                 @if ($activityToDelete)
-                    <x-danger-button
-                        class="ms-3"
+                    <button
+                        type="button"
+                        class="button-danger ms-3"
                         wire:click="deleteActivity({{ $activityToDelete }})"
                         wire:loading.attr="disabled"
                     >
                         {{ __('forms.delete') }}
-                    </x-danger-button>
+                    </button>
                 @endif
             </x-slot>
         </x-confirmation-modal>

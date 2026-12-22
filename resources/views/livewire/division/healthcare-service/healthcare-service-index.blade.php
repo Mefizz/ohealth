@@ -17,23 +17,13 @@
         @endcan
 
         @can('sync', HealthcareService::class)
-            <button
-                type="button"
-                wire:click="sync"
-                class="{{ $this->isSync ? 'button-sync-disabled' : 'button-sync' }} flex items-center gap-2 whitespace-nowrap"
-                @disabled($this->isSync)
-            >
-                @icon('refresh', 'w-4 h-4')
-                <span>
-                    {{ $this->isSyncResumable ? __('forms.sync_retry') : __('forms.synchronise_with_eHealth') }}
-                </span>
-            </button>
+            <x-buttons.sync wire:click="sync" :disabled="$this->isSync" :retry="$this->isSyncResumable" />
         @endcan
     </x-header-navigation>
 
     {{-- Filters --}}
     <div class="shift-content mt-12 flex flex-wrap items-end justify-between pl-2.5">
-        <div class="ml-3.5 flex max-w-7xl grow flex-col gap-4">
+        <form wire:submit="search" class="ml-3.5 flex max-w-7xl grow flex-col gap-4">
             <div class="form-row-3 items-end">
                 <x-forms.combobox
                     :options="$specialityTypes"
@@ -84,10 +74,7 @@
 
             <div class="mb-9 flex gap-2">
                 @can('viewAny', HealthcareService::class)
-                    <button type="button" wire:click="search" class="button-primary flex items-center gap-2">
-                        @icon('search', 'w-4 h-4')
-                        <span> {{ __('forms.search') }} </span>
-                    </button>
+                    <x-buttons.search />
                     <button
                         type="button"
                         wire:click="resetFilters"
@@ -98,7 +85,7 @@
                     </button>
                 @endcan
             </div>
-        </div>
+        </form>
     </div>
 
     <div class="shift-content mt-8 min-w-0 pl-3.5">
@@ -121,19 +108,21 @@
                     @foreach ($healthcareServices as $service)
                         @php
                             // A search shows the data eHealth returned, while the actions work on the stored record and its division
-                            $localService = $this->isSearching ? $this->localHealthcareServices->get($service->uuid) : $service;
-                            $division = $this->isSearching ? $this->divisionsByUuid->get($service->divisionUuid) : $service->division;
-                            $status = $this->isSearching ? HealthcareServiceStatus::from($service->status) : $service->status;
+                            $localService = $this->isEHealthSearch ? $this->localHealthcareServices->get($service->uuid) : $service;
+                            $division = $this->isEHealthSearch ? $this->divisionsByUuid->get($service->divisionUuid) : $service->division;
+                            $status = $this->isEHealthSearch ? HealthcareServiceStatus::from($service->status) : $service->status;
                             // An action on a service that isn't stored yet stores it first, which is a synchronization of it
                             $showActions = $localService
                                 ? auth()->user()->canAny(['view', 'update', 'activate', 'deactivate', 'edit', 'delete'], $localService)
-                                : auth()->user()->can('sync', HealthcareService::class);
+                                : auth()->user()->can('syncByUuid', HealthcareService::class);
                         @endphp
 
                         {{-- A draft has no uuid, and a service found in eHealth has no local id --}}
                         <tr wire:key="healthcare-service-{{ $service->uuid ?? $service->id }}">
-                            <td class="index-table-td-primary">{{ $service->uuid ?? '—' }}</td>
-                            <td>{{ $this->dictionaryLabels['SPECIALITY_TYPE'][$service->specialityType] ?? '—' }}</td>
+                            <td class="index-table-td-primary">{{ $service->uuid ?? '-' }}</td>
+                            <td>
+                                {{ dictionary()->basics()->descriptionAt('SPECIALITY_TYPE', $service->specialityType, $service->ehealthInsertedAt) ?? '-' }}
+                            </td>
                             <td>
                                 @if ($division)
                                     {{ $division->name }}
@@ -141,17 +130,17 @@
                                         {{ $division->status->label() }}
                                     </span>
                                 @else
-                                    —
+                                    -
                                 @endif
                             </td>
                             <td>
-                                {{ $this->dictionaryLabels['PROVIDING_CONDITION'][$service->providingCondition] ?? '—' }}
+                                {{ dictionary()->basics()->descriptionAt('PROVIDING_CONDITION', $service->providingCondition, $service->ehealthInsertedAt) ?? '-' }}
                             </td>
                             <td>
-                                {{ $this->dictionaryLabels['HEALTHCARE_SERVICE_CATEGORIES'][$service->categoryCode] ?? '—' }}
+                                {{ dictionary()->basics()->descriptionAt('HEALTHCARE_SERVICE_CATEGORIES', $service->categoryCode, $service->ehealthInsertedAt) ?? '-' }}
                             </td>
                             <td>
-                                {{ $this->dictionaryLabels['HEALTHCARE_SERVICE_PHARMACY_DRUGS_TYPES'][$service->typeCode] ?? '—' }}
+                                {{ dictionary()->basics()->descriptionAt('HEALTHCARE_SERVICE_PHARMACY_DRUGS_TYPES', $service->typeCode, $service->ehealthInsertedAt) ?? '-' }}
                             </td>
                             <td>
                                 @if (filled($service->licenseStatus))
@@ -159,7 +148,7 @@
                                         {{ Status::tryFrom($service->licenseStatus)?->label() ?? $service->licenseStatus }}
                                     </span>
                                 @else
-                                    —
+                                    -
                                 @endif
                             </td>
                             <td>
@@ -249,7 +238,10 @@
                                                 @can('delete', $localService)
                                                     <button
                                                         type="button"
-                                                        @click="$wire.delete({{ $localService->getKey() }})"
+                                                        @click="
+                                                            serviceId = {{ $localService->getKey() }};
+                                                            actionType = 'delete';
+                                                        "
                                                         class="dropdown-item dropdown-delete border-t border-gray-200 text-red-600! dark:border-gray-600 dark:text-red-400!"
                                                     >
                                                         @icon('delete', 'size-5')

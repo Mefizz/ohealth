@@ -18,17 +18,12 @@
 
     <x-slot name="headerActions">
         @can('search', ServiceRequestRequest::class)
-            <button
-                type="button"
+            <x-buttons.sync
                 wire:click="sync"
                 wire:loading.attr="disabled"
                 wire:target="sync"
-                @disabled($syncBatchId !== null)
-                class="button-sync"
-            >
-                @icon('refresh', 'w-4 h-4')
-                {{ __('forms.synchronise_with_eHealth') }}
-            </button>
+                :disabled="$syncBatchId !== null"
+            />
         @endcan
         @can('viewAny', DeviceRequestRequest::class)
             <a
@@ -114,13 +109,7 @@
 
                 <div class="mb-9 flex flex-wrap items-center justify-between gap-4">
                     <div class="flex flex-wrap gap-2">
-                        <button
-                            type="submit"
-                            class="button-primary flex items-center gap-2 px-5 py-2.5 text-sm shadow-sm"
-                        >
-                            @icon('search', 'w-4 h-4')
-                            <span>{{ __('forms.search') }}</span>
-                        </button>
+                        <x-buttons.search />
                         <button
                             wire:click.prevent="resetFilters"
                             type="button"
@@ -446,7 +435,7 @@
                                     </div>
                                     <div>
                                         @include('livewire.person.records.parts.referral-identifier', [
-                                            'identifierLabel' => __('forms.ehealth_id').' (UUID)',
+                                            'identifierLabel' => __('forms.ehealth_id') . ' (UUID)',
                                             'identifierValue' => $referral['uuid'],
                                         ])
                                     </div>

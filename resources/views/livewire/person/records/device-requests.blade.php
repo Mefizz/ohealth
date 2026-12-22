@@ -58,15 +58,7 @@
             </div>
             <div class="mb-8 flex flex-wrap items-center justify-between gap-4">
                 <div class="flex flex-wrap gap-2">
-                    <button
-                        type="submit"
-                        class="button-primary flex items-center gap-2"
-                        @click="selectedRecords = []"
-                        @disabled(!$canReadRequests)
-                    >
-                        @icon('search', 'w-4 h-4')
-                        {{ __('forms.search') }}
-                    </button>
+                    <x-buttons.search @click="selectedRecords = []" :disabled="!$canReadRequests" />
                     <button
                         type="button"
                         class="button-primary-outline-red"
@@ -75,16 +67,11 @@
                     >
                         {{ __('forms.reset_all_filters') }}
                     </button>
-                    <button
-                        type="button"
-                        class="button-minor flex items-center gap-2"
+                    <x-buttons.additional-filters
                         @click="showFilters = ! showFilters"
-                        :aria-expanded="showFilters"
+                        x-bind:aria-expanded="showFilters"
                         aria-controls="deviceRequestExtraFilters"
-                    >
-                        @icon('adjustments', 'w-4 h-4')
-                        {{ __('forms.additional_search_parameters') }}
-                    </button>
+                    />
                 </div>
             </div>
             <div id="deviceRequestExtraFilters" class="form-row-3 mb-8" x-show="showFilters" x-cloak>
@@ -110,7 +97,7 @@
                         >
                             @icon('close', 'w-4 h-4')
                         </button>
-                        @error('filters.parameters.'.$filter)
+                        @error('filters.parameters.' . $filter)
                             <p class="text-error">{{ $message }}</p>
                         @enderror
                     </div>

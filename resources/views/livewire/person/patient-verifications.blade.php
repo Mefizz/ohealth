@@ -23,103 +23,79 @@
                     @endcan
 
                     @can('create', PersonRequest::class)
-                        <a
-                            href="{{ route('persons.create', [legalEntity()]) }}"
-                            class="button-primary flex items-center gap-2"
-                        >
-                            @icon('plus', 'w-4 h-4')
-                            <span>{{ __('patients.add_patient') }}</span>
-                        </a>
+                        <x-buttons.create :href="route('persons.create', [legalEntity()])">
+                            {{ __('patients.add_patient') }}
+                        </x-buttons.create>
                     @endcan
                 </div>
 
-                <div class="mb-8 flex items-center gap-1 font-semibold text-gray-900 dark:text-white">
-                    @icon('search-outline', 'w-4.5 h-4.5')
-                    <p>{{ __('patients.patient_search') }}</p>
-                </div>
-
-                <div class="form-row-4 mb-4">
-                    <div class="form-group">
-                        <select wire:model="filterEmployeeId" id="filterEmployeeId" class="input-select peer">
-                            <option value="" selected>{{ __('forms.select') }}</option>
-                            @foreach ($employees as $employee)
-                                <option value="{{ $employee['uuid'] }}">
-                                    {{ $employee['name'] }} — {{ $this->dictionaries['POSITION'][$employee['position']] ?? $employee['position'] }}
-                                </option>
-                            @endforeach
-                        </select>
-                        <label for="filterEmployeeId" class="label"> {{ __('forms.employee_id') }} </label>
-                        @error('filterEmployeeId')
-                            <p class="text-error">{{ $message }}</p>
-                        @enderror
+                <form wire:submit="search">
+                    <div class="mb-8 flex items-center gap-1 font-semibold text-gray-900 dark:text-white">
+                        @icon('search-outline', 'w-4.5 h-4.5')
+                        <p>{{ __('patients.patient_search') }}</p>
                     </div>
 
-                    <div class="form-group">
-                        <select
-                            wire:model="filterVerificationStatus"
-                            id="filterVerificationStatus"
-                            class="input-select peer"
-                        >
-                            <option value="" selected>{{ __('forms.select') }}</option>
-                            @foreach ($this->dictionaries['PERSON_VERIFICATION_STATUSES'] as $code => $label)
-                                <option value="{{ $code }}">{{ $label }}</option>
-                            @endforeach
-                        </select>
-                        <label for="filterVerificationStatus" class="label">
-                            {{ __('patients.verification_status') }}
-                        </label>
-                        @error('filterVerificationStatus')
-                            <p class="text-error">{{ $message }}</p>
-                        @enderror
+                    <div class="form-row-3">
+                        <div class="form-group">
+                            <select wire:model="filterEmployeeId" id="filterEmployeeId" class="input-select peer">
+                                <option value="" selected>{{ __('forms.select') }}</option>
+                                @foreach ($this->employees as $employee)
+                                    <option value="{{ $employee['uuid'] }}">
+                                        {{ $employee['name'] }} — {{ $this->dictionaries['POSITION'][$employee['position']] ?? $employee['position'] }}
+                                    </option>
+                                @endforeach
+                            </select>
+                            <label for="filterEmployeeId" class="label"> {{ __('forms.employee_id') }} </label>
+                            @error('filterEmployeeId')
+                                <p class="text-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="form-group">
+                            <select wire:model="filterStatus" id="filterStatus" class="input-select peer">
+                                <option value="" selected>{{ __('forms.select') }}</option>
+                                @foreach ($this->dictionaries['PERSON_STATUSES'] as $code => $label)
+                                    <option value="{{ $code }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                            <label for="filterStatus" class="label"> {{ __('forms.status.label') }} </label>
+                            @error('filterStatus')
+                                <p class="text-error">{{ $message }}</p>
+                            @enderror
+                        </div>
+
+                        <div class="form-group">
+                            <select
+                                wire:model="filterDracsDeathStatus"
+                                id="filterDracsDeathStatus"
+                                class="input-select peer"
+                            >
+                                <option value="" selected>{{ __('forms.select') }}</option>
+                                @foreach ($this->dictionaries['PERSON_VERIFICATION_STATUSES'] as $code => $label)
+                                    <option value="{{ $code }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                            <label for="filterDracsDeathStatus" class="label">
+                                {{ __('patient-verifications.dracs_death_status') }}
+                            </label>
+                            @error('filterDracsDeathStatus')
+                                <p class="text-error">{{ $message }}</p>
+                            @enderror
+                        </div>
                     </div>
 
-                    <div class="form-group">
-                        <select wire:model="filterStatus" id="filterStatus" class="input-select peer">
-                            <option value="" selected>{{ __('forms.select') }}</option>
-                            @foreach ($this->dictionaries['PERSON_STATUSES'] as $code => $label)
-                                <option value="{{ $code }}">{{ $label }}</option>
-                            @endforeach
-                        </select>
-                        <label for="filterStatus" class="label"> {{ __('forms.status.label') }} </label>
-                        @error('filterStatus')
-                            <p class="text-error">{{ $message }}</p>
-                        @enderror
+                    <div class="mt-6 mb-9 flex gap-2">
+                        <x-buttons.search />
+                        <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
+                            {{ __('forms.reset_all_filters') }}
+                        </button>
                     </div>
-
-                    <div class="form-group">
-                        <select
-                            wire:model="filterDracsDeathStatus"
-                            id="filterDracsDeathStatus"
-                            class="input-select peer"
-                        >
-                            <option value="" selected>{{ __('forms.select') }}</option>
-                            @foreach ($this->dictionaries['PERSON_VERIFICATION_STATUSES'] as $code => $label)
-                                <option value="{{ $code }}">{{ $label }}</option>
-                            @endforeach
-                        </select>
-                        <label for="filterDracsDeathStatus" class="label">
-                            {{ __('patient-verifications.dracs_death_status') }}
-                        </label>
-                        @error('filterDracsDeathStatus')
-                            <p class="text-error">{{ $message }}</p>
-                        @enderror
-                    </div>
-                </div>
-
-                <div class="mt-6 mb-9 flex gap-2">
-                    <button type="button" wire:click.prevent="search" class="button-primary flex items-center gap-2">
-                        @icon('search', 'w-4 h-4')
-                        <span>{{ __('forms.search') }}</span>
-                    </button>
-                    <button type="button" wire:click="resetFilters" class="button-primary-outline-red">
-                        {{ __('forms.reset_all_filters') }}
-                    </button>
-                </div>
+                </form>
             </x-slot>
         </x-header-navigation>
 
         <div class="mb-16 space-y-6 pl-3.5">
-            @if ($isSearching)
+            @if ($isEHealthSearch)
                 @forelse ($this->paginatedVerifications as $verification)
                     @php($person = $this->personsByUuid->get($verification['personId']))
                     <fieldset
@@ -140,13 +116,13 @@
                         <div class="mt-2 flex flex-wrap items-center justify-between gap-4 pb-4">
                             <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-500">
                                 <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
-                                    @icon('calendar-outline', 'w-5 h-5 text-gray-800 dark:text-white')
+                                    @icon('calendar-outline', 'w-5 h-5')
                                     <span>{{ __('forms.birth_date_abbreviated') }} {{ $person?->birthDate ?: __('contracts.not_specified') }}</span>
                                 </span>
 
                                 @if ($person?->phones->isNotEmpty())
                                     <span class="flex min-w-0 items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
-                                        @icon('tabler-phone', 'w-5 h-5 text-gray-800 dark:text-white')
+                                        @icon('tabler-phone', 'w-5 h-5')
                                         <a
                                             href="tel:{{ $person->phones->first()->number }}"
                                             class="truncate hover:underline"
@@ -154,15 +130,16 @@
                                     </span>
                                 @endif
 
-                                @if ($person?->gender)
+                                @php($gender = Gender::tryFrom($person?->gender ?? ''))
+                                @if ($gender)
                                     <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
-                                        @icon('men', 'w-5 h-5 text-gray-800 dark:text-white')
-                                        <span>{{ Gender::tryFrom($person->gender)?->label() }}</span>
+                                        @icon($gender->icon(), 'w-5 h-5')
+                                        <span>{{ $gender->label() }}</span>
                                     </span>
                                 @endif
 
                                 <span class="flex items-center gap-1.5 font-medium text-gray-700 dark:text-gray-300">
-                                    @icon('file-lines', 'w-5 h-5 text-gray-800 dark:text-white')
+                                    @icon('file-lines', 'w-5 h-5')
                                     <span>{{ __('forms.ehealth_id') }}: {{ $verification['personId'] }}</span>
                                 </span>
                             </div>

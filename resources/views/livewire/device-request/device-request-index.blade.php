@@ -12,13 +12,9 @@
     <x-slot name="headerActions">
         @if ($person)
             @can('create', DeviceRequestRequest::class)
-                <a
-                    class="button-primary flex items-center gap-2"
-                    href="{{ route('persons.device-requests.create', ['legalEntity' => $legalEntity, 'person' => $person]) }}"
-                >
-                    @icon('plus', 'w-4 h-4')
+                <x-buttons.create :href="route('persons.device-requests.create', ['legalEntity' => $legalEntity, 'person' => $person])">
                     {{ __('device-requests.labels.create') }}
-                </a>
+                </x-buttons.create>
             @endcan
         @endif
     </x-slot>
@@ -170,7 +166,7 @@
                         <div class="form-group group">
                             <input
                                 id="device-request-filter-{{ $key }}"
-                                class="input peer"
+                                class="peer input"
                                 wire:model="filters.parameters.{{ $key }}"
                                 placeholder=" "
                                 autocomplete="off"
@@ -206,7 +202,7 @@
                             <div class="form-group group">
                                 <input
                                     id="device-request-filter-{{ $key }}"
-                                    class="input peer"
+                                    class="peer input"
                                     wire:model="filters.parameters.{{ $key }}"
                                     placeholder=" "
                                     autocomplete="off"
@@ -224,7 +220,7 @@
                                     <input
                                         id="device-request-filter-{{ $key }}-{{ $bound }}"
                                         type="datetime-local"
-                                        class="input peer"
+                                        class="peer input"
                                         wire:model="filters.parameters.{{ $key }}_{{ $bound }}"
                                     />
                                     <label for="device-request-filter-{{ $key }}-{{ $bound }}" class="label">
@@ -284,17 +280,14 @@
                                 </span>
                             </td>
                             <td>
-                                {{ data_get($record, 'quantity.value', '-') }} {{ data_get($record, 'quantity.unit', data_get($record, 'quantity.code')) }}
+                                {{ data_get($record, 'quantity.value', '-') }}
+                                @if (data_get($record, 'quantity.code'))
+                                    {{ dictionary()->basics()->byName('device_unit', false)->asCodeDescription()->get($record['quantity']['code']) }}
+                                @endif
                             </td>
-                            <td>
-                                {{ data_get($record, 'program.display_value', '-') }}
-                            </td>
-                            <td>
-                                {{ data_get($record, 'requester.display_value', '-') }}
-                            </td>
-                            <td>
-                                {{ data_get($record, 'requester_legal_entity.display_value', '-') }}
-                            </td>
+                            <td>{{ data_get($record, 'program.display_value', '-') }}</td>
+                            <td>{{ data_get($record, 'requester.display_value', '-') }}</td>
+                            <td>{{ data_get($record, 'requester_legal_entity.display_value', '-') }}</td>
                             <td class="index-table-td-actions">
                                 <button
                                     type="button"
@@ -339,6 +332,7 @@
             @if ($selected)
                 <section class="fieldset-card space-y-6 p-4 md:p-6">
                     <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                        <x-ehealth-marker scope="mixed" />
                         {{ __('device-requests.labels.request') }} {{ $selected['requisition'] ?? '' }}
                     </h2>
                     @include('livewire.device-request.record-details', ['record' => $selected])

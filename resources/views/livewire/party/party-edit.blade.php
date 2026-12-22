@@ -1,17 +1,10 @@
 @use(App\Models\Employee\Employee)
 @use(App\Models\Employee\EmployeeRequest)
-@use('App\Enums\User\Role')
 
 <div>
     @php
         $currentUser = auth()->user();
-        $isElevated = $currentUser->hasAllowedRole([Role::ADMIN, Role::HR, Role::OWNER, Role::PHARMACY_OWNER])
-            || $currentUser->hasRole([
-                Role::ADMIN->value,
-                Role::HR->value,
-                Role::OWNER->value,
-                Role::PHARMACY_OWNER->value,
-            ]);
+        $isElevated = $currentUser->hasElevatedEmployeeRole();
 
         $permissions = [
             'employee_view' => $currentUser->can('employee:details') || $isElevated,
@@ -60,7 +53,7 @@
                         <thead class="thead-input">
                         <tr>
                             <th class="th-input">{{ __('forms.position') }}</th>
-                            <th class="th-input">{{ __('forms.role') }}</th>
+                            <th class="th-input">{{ __('forms.employee_type') }}</th>
                             <th class="th-input">{{ __('forms.division') }}</th>
                             <th class="th-input">{{ __('forms.status.label') }}</th>
                             <th class="th-input text-center">{{ __('forms.actions') }}</th>

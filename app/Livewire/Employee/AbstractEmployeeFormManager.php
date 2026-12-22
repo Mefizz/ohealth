@@ -89,6 +89,7 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
         try {
             $this->authorizeEmployeeFormAction();
             $this->restoreLockedPersonalData();
+            $this->restoreImmutableData();
             $this->applyEmployeeTypeBusinessRules();
             // The validation call is now dynamic
             $this->form->validate($this->form->rulesForSave($this));
@@ -120,6 +121,7 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
         try {
             $this->authorizeEmployeeFormAction();
             $this->restoreLockedPersonalData();
+            $this->restoreImmutableData();
             $this->applyEmployeeTypeBusinessRules();
             $this->form->validate($this->form->rulesForSave($this));
             $this->validatePartyDataConsistency();
@@ -166,6 +168,7 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
         try {
             $this->authorizeEmployeeFormAction();
             $this->restoreLockedPersonalData();
+            $this->restoreImmutableData();
             // 1. Validate the form
             $this->applyEmployeeTypeBusinessRules();
             $this->form->validate($this->form->rulesForSave($this));
@@ -626,6 +629,39 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
             // Blocks: position, employee_type, start_date
             // Allows: division_id
             $this->isCorePositionDataLocked = true;
+
+            $this->isPrimarySpecialityLocked = $this->updatedPosition()?->primarySpeciality() !== null;
+        }
+    }
+
+    /**
+     * Stored position that the form updates; null for a new position.
+     *
+     * @return Employee|null
+     */
+    protected function updatedPosition(): ?Employee
+    {
+        if ($this->employee instanceof Employee) {
+            return $this->employee;
+        }
+
+        return $this->employeeRequest instanceof EmployeeRequest
+            ? Repository::employee()->employeeForRequest($this->employeeRequest)
+            : null;
+    }
+
+    /**
+     * Replaces the submitted immutable values (TV 3.23.1.7.1) with the stored ones before validation, so that the
+     * draft, the request preview and the signed data match.
+     *
+     * @return void
+     */
+    protected function restoreImmutableData(): void
+    {
+        $employee = $this->updatedPosition();
+
+        if ($employee) {
+            $this->form->restoreImmutableData($employee);
         }
     }
 
@@ -719,7 +755,8 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
 
     /**
      * Locks the personal data and documents shown in the form, which replace the submitted ones on save.
-     * The e-mail may be entered when the shown data has none.
+     * The e-mail may be entered when the shown data has none. A document without an issuer blocks the save and cannot be
+     * corrected here, so the form warns about it when it opens.
      *
      * @return void
      */
@@ -729,6 +766,10 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
         $this->lockedPersonalData = ['party' => $this->form->party, 'documents' => $this->form->documents];
         $this->canEnterEmail = blank($this->form->party['email'] ?? null);
         $this->lockedEmail = $this->canEnterEmail ? null : $this->form->party['email'];
+
+        if (collect($this->form->documents)->contains(fn (array $document): bool => blank($document['issuedBy'] ?? null))) {
+            session()->flash('warning', __('employees.document_issuer_locked'));
+        }
     }
 
     /**

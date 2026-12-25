@@ -155,16 +155,19 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     }
 
     /**
-     * Specialities of the employee the patient can be transferred to, none when the patient is not transferred.
+     * Specialities of the employee the patient is transferred to, or the specialities allowed for hospitalization;
+     * none for the other categories.
      *
      * @return array<string, string>
      */
     #[Computed]
     public function specialities(): array
     {
-        return $this->form->performer === ''
-            ? []
-            : dictionary()->basics()->byName('SPECIALITY_TYPE')->asCodeDescription()->all();
+        return match (true) {
+            $this->form->performer !== '' => dictionary()->basics()->byName('SPECIALITY_TYPE')->asCodeDescription()->all(),
+            $this->form->isHospitalization() => $this->form->hospitalizationSpecialityOptions(),
+            default => [],
+        };
     }
 
     /**
@@ -259,6 +262,7 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
 
         $this->form->patientUuid = $this->uuid;
         $this->form->encounterUuid = $encounter->uuid;
+        $this->form->episodeUuid = (string) $encounter->episode?->value;
 
         $this->loadRequester($encounter);
         $this->loadAuthMethods();
@@ -383,12 +387,15 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     }
 
     /**
-     * Validate the form and store the draft, flashing the reason when it is not stored.
+     * Fill the resources the performer gets access to, validate the form and store the draft,
+     * flashing the reason when it is not stored.
      *
      * @return ServiceRequestRequest|null
      */
     protected function storeDraft(): ?ServiceRequestRequest
     {
+        $this->form->fillPermittedResources();
+
         if ($this->validateForm($this->rulesForStoring()) === null) {
             return null;
         }

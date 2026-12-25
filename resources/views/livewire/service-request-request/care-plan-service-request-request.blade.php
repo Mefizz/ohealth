@@ -132,8 +132,8 @@
                             <div class="flex gap-2">
                                 <input
                                     type="number"
-                                    step="any"
-                                    min="0.01"
+                                    step="1"
+                                    min="1"
                                     class="input peer w-full"
                                     wire:model="form.quantity"
                                 />
@@ -154,7 +154,7 @@
                         <div class="form-group group">
                             <label class="label">Категорія направлення*</label>
                             @if ($categories !== [])
-                                <select class="input-select peer" wire:model="form.category">
+                                <select class="input-select peer" wire:model.live="form.category">
                                     <option value="">{{ __('forms.select') }}</option>
                                     @foreach ($categories as $categoryCode => $categoryLabel)
                                         <option value="{{ $categoryCode }}">{{ $categoryLabel }}</option>
@@ -184,6 +184,20 @@
                             <x-input-error for="form.priority" />
                         </div>
                     </div>
+
+                    @if ($form->isHospitalization())
+                        <div class="form-group group mb-4">
+                            <label class="label">{{ __('encounters.referral_performer_speciality') }}*</label>
+                            <select class="input-select peer w-full" wire:model="form.performerType">
+                                <option value="">{{ __('forms.select') }}</option>
+                                @foreach ($form->hospitalizationSpecialityOptions() as $code => $label)
+                                    <option value="{{ $code }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                            <p class="mt-1 text-xs text-gray-500">{{ __('referrals.hospitalization_speciality_help') }}</p>
+                            <x-input-error for="form.performerType" />
+                        </div>
+                    @endif
 
                     @if ($form->programId !== '')
                         <div class="form-group group mb-4">

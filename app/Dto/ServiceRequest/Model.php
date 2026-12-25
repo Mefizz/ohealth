@@ -185,6 +185,7 @@ class Model
 
     /** @var list<ReferenceModel> */
     #[Map(source: '[permitted_resources]', if: new SourceClass(ServiceRequestDetails::class), transform: [ReferenceModel::class, 'mapMany'])]
+    #[Map(source: 'permittedResources', if: new SourceClass(ServiceRequestDraftForm::class), transform: [ReferenceModel::class, 'resources'])]
     public array $permittedReferences = [];
 
     /** @var list<ReferenceModel> */
@@ -283,7 +284,8 @@ class Model
     }
 
     /**
-     * Speciality of the performer as a codeable concept, null unless the patient is transferred to another legal entity.
+     * Speciality of the performer as a codeable concept, null unless the patient is transferred to another legal entity
+     * or referred to hospitalization, or when no speciality is selected.
      *
      * @param  string  $performerType
      * @param  ServiceRequestDraftForm  $form
@@ -291,7 +293,7 @@ class Model
      */
     public static function performerType(string $performerType, ServiceRequestDraftForm $form): ?CodeableConceptModel
     {
-        return $form->isTransferOfCare() && $performerType !== ''
+        return ($form->isTransferOfCare() || $form->isHospitalization()) && $performerType !== ''
             ? CodeableConceptModel::map(['coding' => [['system' => 'SPECIALITY_TYPE', 'code' => $performerType]]])
             : null;
     }

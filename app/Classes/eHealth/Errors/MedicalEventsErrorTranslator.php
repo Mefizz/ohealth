@@ -156,6 +156,7 @@ final class MedicalEventsErrorTranslator extends BaseErrorTranslator
             'Service request is used by another legal entity' => __('medical-events.api_errors.service_request_used_by_another_legal_entity'),
             "Signed content doesn't match with previously created service request" => __('medical-events.api_errors.service_request_signed_content_mismatch'),
             'Permitted resources are not allowed for laboratory category of service request' => __('medical-events.api_errors.permitted_resources_not_allowed_for_laboratory'),
+            'PerformerType={code} is forbidden for category hospitalization' => __('medical-events.api_errors.performer_type_forbidden_for_hospitalization'),
             'Failed to generate requisition number' => __('medical-events.api_errors.requisition_number_generation_failed'),
             'Employee does not related to user' => __('medical-events.api_errors.employee_not_related_to_user'),
             'You can assign service request only to your legal entity' => __('medical-events.api_errors.service_request_assign_own_legal_entity_only'),

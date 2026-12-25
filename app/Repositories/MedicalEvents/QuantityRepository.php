@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\MedicalEvents;
 
+use App\Dto\Quantity\Model as QuantityData;
 use App\Models\MedicalEvents\Sql\Quantity;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
@@ -54,13 +55,20 @@ class QuantityRepository extends BaseRepository
      * Update the quantity, or create one when there was none before.
      *
      * @param  Quantity|null  $quantity
-     * @param  array|null  $data
+     * @param  QuantityData|array|null  $data
      * @return Quantity|null Null when no quantity data is given
      */
-    public function sync(?Quantity $quantity, ?array $data): ?Quantity
+    public function sync(?Quantity $quantity, QuantityData|array|null $data): ?Quantity
     {
         if (empty($data)) {
             return null;
+        }
+
+        if ($data instanceof QuantityData) {
+            $quantity = objectMapper()->map($data, $quantity ?? new Quantity());
+            $quantity->save();
+
+            return $quantity;
         }
 
         // Every field is set, so an optional one missing from the new data is cleared instead of kept

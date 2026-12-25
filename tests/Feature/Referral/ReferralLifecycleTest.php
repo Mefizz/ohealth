@@ -6,8 +6,10 @@ namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
+use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Services\MedicalEvents\ReferralRequestLifecycleService;
@@ -21,18 +23,23 @@ use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Http\Client\Response as ClientResponse;
 use Illuminate\Support\Str;
 use Mockery;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\TestCase;
 use Livewire\Livewire;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
+use App\Livewire\ServiceRequest\ServiceRequestCancellation;
+use App\Livewire\ServiceRequest\ServiceRequestMemo;
+use App\Livewire\ServiceRequestRequest\ServiceRequestRequestSubmission;
 
 class ReferralLifecycleTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use CreatesFhirRequestIdentifiers;
     use DatabaseTransactions;
     use CreatesFhirCarePlans;
@@ -56,7 +63,10 @@ class ReferralLifecycleTest extends TestCase
             $this->assertSame($division, data_get($payload, 'service_request.location_reference.identifier.value'));
 
             return true;
-        }))->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => []]))));
+        }))->andReturn(new EHealthResponse(
+            new Response(200, [], json_encode(['data' => []], JSON_THROW_ON_ERROR)),
+            static fn (): ProgramQualificationGetMany => new ProgramQualificationGetMany()
+        ));
         $this->instance(ServiceRequestApi::class, $api);
 
         $uuid = app(ReferralRequestLifecycleService::class)->prepareEncounterDraftForSigning($this->encounter, [
@@ -239,13 +249,23 @@ class ReferralLifecycleTest extends TestCase
         $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
     }
 
+    /**
+     * Refusal of eHealth to return a service request it does not have.
+     *
+     * @return EHealthResponseException
+     */
+    private function referralNotFound(): EHealthResponseException
+    {
+        return new EHealthResponseException(new ClientResponse(
+            new Response(404, [], json_encode(['error' => ['message' => 'Service request is not found']], JSON_THROW_ON_ERROR))
+        ));
+    }
+
     private function mockReferralMissingInEHealth(ServiceRequestApi $mockServiceApi, string $personUuid, string $requestUuid): void
     {
-        $missingResponse = Mockery::mock(EHealthResponse::class);
-        $missingResponse->shouldReceive('getData', 'validate')->andReturn([]);
         $mockServiceApi->shouldReceive('getById')
             ->with($personUuid, $requestUuid)
-            ->andReturn($missingResponse);
+            ->andThrow($this->referralNotFound());
     }
 
     public function test_can_persist_referral_requests_locally(): void
@@ -606,196 +626,21 @@ class ReferralLifecycleTest extends TestCase
 
         // Mock ServiceRequest API
         $serviceCreateResponse = Mockery::mock(EHealthResponse::class);
-        $serviceCreateResponse->shouldReceive('getData', 'validate')->andReturn([
+        $serviceCreateResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $serviceRequestId,
-            'status' => 'NEW',
-            'request_number' => 'SR-11112222'
-        ]);
+            'status' => 'active',
+            'requisition' => 'SR-11112222'
+        ]));
         $serviceCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
         $mockServiceApi->shouldReceive('createSigned')->once()->andReturn($serviceCreateResponse);
-
-        $serviceSignResponse = Mockery::mock(EHealthResponse::class);
-        $serviceSignResponse->shouldReceive('getData', 'validate')->andReturn([
-            'id' => (string) Str::uuid(),
-            'status' => 'active',
-            'request_number' => 'SR-11112222'
-        ]);
-        $serviceSignResponse->shouldReceive('getStatusCode')->andReturn(200);
 
         // Assert ServiceRequest API
         $resServiceCreate = app(ServiceRequestApi::class)->createSigned($this->person->uuid, []);
         $this->assertEquals(201, $resServiceCreate->getStatusCode());
-        $this->assertEquals('NEW', $resServiceCreate->getData()['status']);
+        $this->assertSame('active', $resServiceCreate->validate()->get('status'));
     }
 
-    public function test_livewire_component_actions(): void
-    {
-        $carePlan = $this->serviceActivity->carePlan;
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $this->instance(ServiceRequestApi::class, $mockServiceApi);
-
-        $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData', 'validate')->andReturn([
-            'data' => [
-                ['status' => 'VALID'],
-            ],
-        ]);
-        $mockServiceApi->shouldReceive('prequalify')->once()->andReturn($prequalifyResponse);
-
-        $component = Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->assertSet('showReferralDrawer', false)
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('showReferralDrawer', true)
-            ->assertSet('referralForm.code', $this->serviceActivity->product_reference)
-            ->assertSet('referralForm.quantity', 1.0)
-            ->set('referralForm.quantity', 3.0)
-            ->set('referralForm.category', 'procedure')
-            ->call('validateReferral')
-            ->assertSet('showReferralDrawer', false)
-            ->assertSet('showSignatureModal', true);
-
-        $draftUuid = $component->get('referralRequestIdToSign');
-        $this->assertNotEmpty($draftUuid);
-
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $draftUuid,
-            'status' => 'draft',
-            'quantity' => 3.0,
-            'based_on_id' => $this->fhirIdentifierId((string) $this->serviceActivity->uuid),
-        ]);
-        $referral = ServiceRequestRequest::where('uuid', $draftUuid)->firstOrFail();
-        $this->assertSame($this->serviceActivity->uuid, $referral->basedOn->value);
-    }
-
-    public function test_referral_period_preserves_activity_time_and_kyiv_calendar_day(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $this->travelTo(\Carbon\Carbon::parse('2026-10-23T11:55:00+03:00'));
-        $repository = app(\App\Repositories\CarePlanActivityRepository::class);
-        $resource = $repository->getResource($this->serviceActivity);
-        $resource['detail']['scheduledPeriod'] = ['start' => '2026-10-23T21:30:00Z', 'end' => '2026-11-02T21:59:59Z'];
-        $repository->storeResource($resource, $this->serviceActivity->carePlan, $this->serviceActivity->id);
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $this->serviceActivity->carePlan,
-            'activity' => $this->serviceActivity->fresh(),
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('referralForm.started_at', '24.10.2026')
-            ->assertSet('referralForm.start_time', '00:30')
-            ->assertSet('referralForm.ended_at', '02.11.2026')
-            ->assertSet('referralForm.end_time', '23:59');
-    }
-
-    public function test_referral_period_rejects_past_start_despite_future_end_before_signing(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $this->travelTo(\Carbon\Carbon::parse('2026-10-23T11:55:00+03:00'));
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $this->serviceActivity->carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->set('referralForm.started_at', '23.10.2026')
-            ->set('referralForm.start_time', '11:00')
-            ->set('referralForm.ended_at', '02.11.2026')
-            ->set('referralForm.end_time', '23:59')
-            ->call('validateReferral')
-            ->assertHasErrors(['referralForm.start_time'])
-            ->assertSee(__('errors.ehealth.messages.occurrence_start_in_past'))
-            ->assertSet('showReferralDrawer', true)
-            ->assertSet('showSignatureModal', false)
-            ->assertSet('referralRequestIdToSign', null);
-    }
-
-    public function test_referral_period_rejects_end_time_before_start_on_same_day(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $this->travelTo(\Carbon\Carbon::parse('2026-10-23T11:55:00+03:00'));
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $this->serviceActivity->carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->set('referralForm.started_at', '23.10.2026')
-            ->set('referralForm.start_time', '13:00')
-            ->set('referralForm.ended_at', '23.10.2026')
-            ->set('referralForm.end_time', '12:00')
-            ->call('validateReferral')
-            ->assertHasErrors(['referralForm.ended_at'])
-            ->assertSet('showReferralDrawer', true)
-            ->assertSet('showSignatureModal', false);
-    }
-
-    public function test_referral_period_retry_updates_same_draft_without_consuming_quantity_twice(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $this->travelTo(\Carbon\Carbon::parse('2026-10-23T11:55:00+03:00'));
-        app(\App\Repositories\CarePlanActivityRepository::class)->update($this->serviceActivity, ['program' => null, 'quantity' => 1.0]);
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-        $draftUuid = (string) Str::uuid();
-        $this->createCanonicalReferral([
-            'uuid' => $draftUuid, 'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id, 'status' => 'draft',
-            'service_id' => '59300-00', 'quantity' => 1.0,
-            'intent' => 'order', 'category' => 'procedure', 'priority' => 'routine',
-            ...$this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid),
-            'started_at' => '2026-10-22T21:00:00Z', 'ended_at' => '2026-11-01T22:00:00Z',
-            'note' => 'Keep this draft note',
-        ]);
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $this->mockReferralMissingInEHealth($api, $this->person->uuid, $draftUuid);
-        $api->shouldNotReceive('prequalify');
-        $api->shouldNotReceive('createSigned');
-        $this->instance(ServiceRequestApi::class, $api);
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $this->serviceActivity->carePlan,
-            'activity' => $this->serviceActivity->fresh(),
-        ])
-            ->assertSee('23.10.2026 00:00')
-            ->assertSee('02.11.2026 00:00')
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('showReferralDrawer', true)
-            ->assertSet('showSignatureModal', false)
-            ->assertSet('referralForm.started_at', '23.10.2026')
-            ->assertSet('referralForm.start_time', '00:00')
-            ->assertSet('referralForm.ended_at', '02.11.2026')
-            ->assertSet('referralForm.end_time', '00:00')
-            ->assertSet('referralForm.note', 'Keep this draft note')
-            ->set('referralForm.start_time', '12:30')
-            ->set('referralForm.end_time', '23:59')
-            ->call('validateReferral')
-            ->assertHasNoErrors()
-            ->assertSet('referralRequestIdToSign', $draftUuid)
-            ->assertSet('showReferralDrawer', false)
-            ->assertSet('showSignatureModal', true);
-
-        $drafts = ServiceRequestRequest::query()
-            ->whereHas('basedOn', fn ($query) => $query->whereValue($this->serviceActivity->uuid))->get();
-        $this->assertCount(1, $drafts);
-        $resource = Repository::serviceRequest()->getResource($drafts->sole());
-        $this->assertSame('2026-10-23T09:30:00Z', $resource['occurrencePeriod']['start']);
-        $this->assertSame('2026-11-02T21:59:00Z', $resource['occurrencePeriod']['end']);
-        $this->assertSame('Keep this draft note', $resource['note']);
-    }
-
-    public function test_referral_period_expired_while_waiting_for_signature_returns_to_form(): void
+    public function test_referral_period_expired_while_waiting_for_signature_is_not_signed(): void
     {
         config(['app.timezone' => 'Europe/Kyiv']);
         $this->travelTo(\Carbon\Carbon::parse('2026-10-23T11:55:00+03:00'));
@@ -816,49 +661,15 @@ class ReferralLifecycleTest extends TestCase
         $this->instance(ServiceRequestApi::class, $api);
         app(SignatureProvider::class)->shouldNotReceive('signData');
 
-        $component = Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $this->serviceActivity->carePlan,
-            'activity' => $this->serviceActivity,
-        ])->call('openSignatureModal', 'sign_servicerequest', null, $draftUuid);
+        $component = Livewire::test(ServiceRequestRequestSubmission::class, ['personId' => $this->person->id])
+            ->call('openSigning', $draftUuid)
+            ->assertSet('showSignatureModal', true);
         $this->travelTo(\Carbon\Carbon::parse('2026-10-23T12:01:00+03:00'));
         $component->set('form.knedp', 'acsk_test')
             ->call('sign', base64_encode('key-container'), '12345678')
             ->assertSet('showSignatureModal', false)
-            ->assertSet('showReferralDrawer', true)
-            ->assertSet('referralRequestIdToSign', $draftUuid)
-            ->assertHasErrors(['referralForm.start_time'])
             ->assertSee(__('errors.ehealth.messages.occurrence_start_in_past'));
-    }
-
-    public function test_livewire_skips_prequalify_when_activity_has_no_program(): void
-    {
-        app(\App\Repositories\CarePlanActivityRepository::class)->update($this->serviceActivity, ['program' => null]);
-        $carePlan = $this->serviceActivity->carePlan;
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $this->instance(ServiceRequestApi::class, $mockServiceApi);
-
-        $mockServiceApi->shouldReceive('prequalify')->never();
-
-        $component = Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity->fresh(),
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->call('validateReferral');
-
-        $draftUuid = $component->get('referralRequestIdToSign');
-        $this->assertNotEmpty($draftUuid);
-
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $draftUuid,
-            'status' => 'draft',
-            'based_on_id' => $this->fhirIdentifierId((string) $this->serviceActivity->uuid),
-        ]);
-        $referral = ServiceRequestRequest::where('uuid', $draftUuid)->firstOrFail();
-        $this->assertSame($this->serviceActivity->uuid, $referral->basedOn->value);
+        $this->assertSame('draft', ServiceRequestRequest::whereUuid($draftUuid)->sole()->status);
     }
 
     public function test_create_care_plan_device_draft_skips_prequalify_without_program(): void
@@ -964,11 +775,8 @@ class ReferralLifecycleTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
-    public function test_livewire_resend_referral_sms(): void
+    public function test_activity_page_offers_the_actions_of_an_active_service_request(): void
     {
-        config(['cipher.api.domain' => 'https://cipher.invalid']);
-        Cache::put('knedp_certificate_authority', [], 60);
-        $carePlan = $this->serviceActivity->carePlan;
         $this->actingAs($this->user);
 
         $uuid = (string) Str::uuid();
@@ -979,99 +787,23 @@ class ReferralLifecycleTest extends TestCase
             'status' => 'active',
             'service_id' => '59300-00',
             'quantity' => 1.0,
-            'intent' => 'order',
             'based_on_id' => Identifier::firstOrCreate(['value' => $this->serviceActivity->uuid])->id,
             'context_id' => Identifier::firstOrCreate(['value' => $this->encounter->uuid])->id,
-            'priority' => 'routine',
-            'request_number' => 'SR-888888',
+            'request_number' => 'SR-999999',
         ]);
-
-        $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $resendResponse = Mockery::mock(EHealthResponse::class);
-        $resendResponse->shouldReceive('successful')->andReturn(true);
-        $resendResponse->shouldReceive('getData', 'validate')->andReturn(['status' => 'ok']);
-        $mockServiceApi->shouldReceive('resendSms')->once()->with($this->person->uuid, $uuid)->andReturn($resendResponse);
-        $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
         Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
+            'carePlan' => $this->serviceActivity->carePlan,
             'activity' => $this->serviceActivity,
         ])
-            ->call('resendReferralSms', $uuid, 'service_request')
-            ->assertSee(__('care-plan.referral_sms_resent'))
-            ->assertNotDispatched('flashMessage');
-
-        // The resend itself is the assertion: the mock above expects exactly one call.
+            ->assertSeeLivewire(ServiceRequestCancellation::class)
+            ->assertSeeLivewire(ServiceRequestMemo::class)
+            ->assertSeeHtml("print-service-request', { uuid: '$uuid' }")
+            ->assertSeeHtml("resend-service-request-sms', { uuid: '$uuid' }");
     }
 
-    public function test_livewire_referral_cancellation(): void
+    public function test_signed_care_plan_referral_keeps_its_activity_and_encounter(): void
     {
-        $carePlan = $this->serviceActivity->carePlan;
-        $this->actingAs($this->user);
-
-        // Create a mock ServiceRequestRequest in the DB
-        $uuid = (string) Str::uuid();
-        $serviceRequest = ServiceRequestRequest::create([
-            'uuid' => $uuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'active',
-            'service_id' => '59300-00',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            'based_on_id' => Identifier::firstOrCreate(['value' => $this->serviceActivity->uuid])->id,
-            'context_id' => Identifier::firstOrCreate(['value' => $this->encounter->uuid])->id,
-            'priority' => 'routine',
-            'request_number' => 'SR-999999'
-        ]);
-
-        // Mock eHealth ServiceRequest cancel API
-        $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $snapshot = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
-        $snapshot['id'] = $uuid;
-        $snapshotResponse = Mockery::mock(EHealthResponse::class);
-        $snapshotResponse->shouldReceive('getData', 'validate')->andReturn(\App\Core\Arr::toSnakeCase($snapshot));
-        $mockServiceApi->shouldReceive('getById')->once()->with($this->person->uuid, $uuid, [], true)->andReturn($snapshotResponse);
-        $cancelResponse = Mockery::mock(EHealthResponse::class);
-        $cancelResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $cancelResponse->shouldReceive('successful')->andReturn(true);
-        $cancelResponse->shouldReceive('getData', 'validate')->andReturn(['status' => 'entered-in-error']);
-        $mockServiceApi->shouldReceive('cancel')->once()->andReturn($cancelResponse);
-        $this->instance(ServiceRequestApi::class, $mockServiceApi);
-
-        // Mock the signature provider
-        $mockSignatureService = Mockery::mock(SignatureProvider::class);
-        $this->instance(SignatureProvider::class, $mockSignatureService);
-        $mockSignatureService->shouldReceive('signData')->andReturn('mock-base64-signature');
-        $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
-
-        // Livewire test
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('cancelReferral', $uuid, 'service_request')
-            ->assertSet('showSignatureModal', true)
-            ->assertSet('referralRequestIdToSign', $uuid)
-            ->assertSet('actionType', 'cancel_referral')
-            ->set('statusReason', 'entered-in-error')
-            ->set('referralExplanatoryLetter', 'Synthetic cancellation reason')
-            ->set('form.knedp', 'acsk_test')
-            ->call('sign', base64_encode('key-container'), '12345678')
-            ->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.referral_cancel_success'))
-            ->assertNotDispatched('flashMessage');
-
-        // Assert database updated
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $uuid,
-            'status' => 'entered-in-error'
-        ]);
-    }
-
-    public function test_sign_referral_does_not_require_status_reason(): void
-    {
-        $carePlan = $this->serviceActivity->carePlan;
         $this->actingAs($this->user);
         $this->mockActivityRegisteredInEHealth();
 
@@ -1095,12 +827,12 @@ class ReferralLifecycleTest extends TestCase
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $createResponse->shouldReceive('getData', 'validate')->andReturn([
+        $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $signedUuid,
             'status' => 'active',
-            'request_number' => 'SR-12345678',
-        ]);
-        $this->mockReferralMissingInEHealth($mockServiceApi, $this->person->uuid, $draftUuid);
+            'requisition' => 'SR-12345678',
+        ]));
+        $mockServiceApi->shouldNotReceive('getById');
         $mockServiceApi->shouldReceive('createSigned')->once()->andReturn($createResponse);
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
@@ -1109,19 +841,15 @@ class ReferralLifecycleTest extends TestCase
         $mockSignatureService->shouldReceive('signData')->andReturn('mock-base64-signature');
         $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
 
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('showReferralDrawer', true)
-            ->call('openSignatureModal', 'sign_servicerequest', null, $draftUuid)
+        Livewire::test(ServiceRequestRequestSubmission::class, ['personId' => $this->person->id])
+            ->call('openSigning', $draftUuid)
             ->assertSet('showSignatureModal', true)
-            ->assertSet('actionType', 'sign_servicerequest')
             ->set('form.knedp', 'acsk_test')
             ->call('sign', base64_encode('key-container'), '12345678')
-            ->assertHasNoErrors(['statusReason'])
-            ->assertSet('showSignatureModal', false);
+            ->assertHasNoErrors()
+            ->assertSet('showSignatureModal', false)
+            ->assertDispatched('service-request-updated')
+            ->assertSee(__('referrals.submission_created', ['number' => 'SR-12345678']));
 
         $this->assertNull(session('error'), (string) session('error'));
         $this->assertDatabaseHas('service_request_requests', [
@@ -1141,7 +869,6 @@ class ReferralLifecycleTest extends TestCase
 
     public function test_sign_referral_syncs_when_ehealth_reports_already_exists(): void
     {
-        $carePlan = $this->serviceActivity->carePlan;
         $this->actingAs($this->user);
         $this->mockActivityRegisteredInEHealth();
 
@@ -1163,13 +890,11 @@ class ReferralLifecycleTest extends TestCase
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
-        $missingResponse = Mockery::mock(EHealthResponse::class);
-        $missingResponse->shouldReceive('getData', 'validate')->andReturn([]);
         $getResponse = Mockery::mock(EHealthResponse::class);
-        $getResponse->shouldReceive('getData', 'validate')->andReturn([
+        $getResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
             'id' => $draftUuid,
             'status' => 'active',
-            'request_number' => 'SR-EXISTING-99',
+            'requisition' => 'SR-EXISTING-99',
             'code' => [
                 'identifier' => ['value' => '59300-00'],
             ],
@@ -1178,10 +903,10 @@ class ReferralLifecycleTest extends TestCase
                 'start' => '2026-06-01T00:00:00Z',
                 'end' => '2026-09-01T00:00:00Z',
             ],
-        ]);
-        $mockServiceApi->shouldReceive('getById')
+        ]));
+        $mockServiceApi->shouldReceive('getById')->once()
             ->with($this->person->uuid, $draftUuid)
-            ->andReturn($missingResponse, $getResponse);
+            ->andReturn($getResponse);
 
         $mockServiceApi->shouldReceive('createSigned')->once()->andThrow(new EHealthValidationException([
             'error' => [
@@ -1202,16 +927,12 @@ class ReferralLifecycleTest extends TestCase
         $mockSignatureService->shouldReceive('signData')->andReturn('mock-base64-signature');
         $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
 
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('showReferralDrawer', true)
-            ->call('openSignatureModal', 'sign_servicerequest', null, $draftUuid)
+        Livewire::test(ServiceRequestRequestSubmission::class, ['personId' => $this->person->id])
+            ->call('openSigning', $draftUuid)
             ->set('form.knedp', 'acsk_test')
             ->call('sign', base64_encode('key-container'), '12345678')
-            ->assertSet('showSignatureModal', false);
+            ->assertSet('showSignatureModal', false)
+            ->assertDispatched('service-request-updated');
 
         $this->assertNull(session('error'), (string) session('error'));
         $this->assertDatabaseHas('service_request_requests', [
@@ -1219,58 +940,6 @@ class ReferralLifecycleTest extends TestCase
             'status' => 'active',
             'request_number' => 'SR-EXISTING-99',
             'employee_id' => $this->employee->id,
-        ]);
-    }
-
-    public function test_init_referral_form_syncs_draft_when_already_active_in_ehealth(): void
-    {
-        $carePlan = $this->serviceActivity->carePlan;
-        $this->actingAs($this->user);
-        $this->mockActivityRegisteredInEHealth();
-
-        $draftUuid = (string) Str::uuid();
-        ServiceRequestRequest::create([
-            'uuid' => $draftUuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'draft',
-            'service_id' => '59300-00',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            ...$this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid),
-            'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ]);
-
-        $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $this->instance(ServiceRequestApi::class, $mockServiceApi);
-
-        $getResponse = Mockery::mock(EHealthResponse::class);
-        $remote = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
-        $remote['id'] = $draftUuid;
-        $remote['requisition'] = 'SR-SYNC-ON-OPEN';
-        $remote['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
-        $remote['requesterLegalEntity']['identifier']['value'] = $this->employee->legalEntity->uuid;
-        $remote['basedOn'][0]['identifier']['value'] = $carePlan->uuid;
-        $remote['basedOn'][1]['identifier']['value'] = $this->serviceActivity->uuid;
-        $getResponse->shouldReceive('getData', 'validate')->andReturn(\App\Core\Arr::toSnakeCase($remote));
-        $mockServiceApi->shouldReceive('getById')
-            ->with($this->person->uuid, $draftUuid)
-            ->andReturn($getResponse);
-        $mockServiceApi->shouldNotReceive('createSigned');
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('initReferralForm', $this->serviceActivity->id)
-            ->assertSet('showSignatureModal', false);
-
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $draftUuid,
-            'status' => 'active',
-            'request_number' => 'SR-SYNC-ON-OPEN',
         ]);
     }
 
@@ -1313,73 +982,12 @@ class ReferralLifecycleTest extends TestCase
         $this->assertSame('service_request', $referral['kind']);
     }
 
-    public function test_load_referral_printout_form_returns_html(): void
-    {
-        $carePlan = $this->serviceActivity->carePlan;
-        $this->actingAs($this->user);
-
-        $referralUuid = (string) Str::uuid();
-        ServiceRequestRequest::create([
-            'uuid' => $referralUuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'active',
-            'request_number' => 'SR-PRINT-001',
-            'service_id' => '59300-00',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            ...$this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid),
-            'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ]);
-
-        $component = Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->serviceActivity,
-        ])
-            ->call('loadReferralPrintoutForm', $referralUuid);
-
-        $html = $component->get('printableContent');
-
-        $this->assertIsString($html);
-        $this->assertStringContainsString('SR-PRINT-001', $html);
-        $this->assertStringContainsString('ІНФОРМАЦІЙНА ДОВІДКА НАПРАВЛЕННЯ', $html);
-        $this->assertStringContainsString(__('care-plan.referral_printout_type_service'), $html);
-        $this->assertStringContainsString(__('care-plan.referral_status.active'), $html);
-        $this->assertStringNotContainsString('ServiceRequest', $html);
-        $this->assertStringNotContainsString('>active<', $html);
-    }
-
     public function test_referral_print_markup_does_not_embed_html_head_that_breaks_icons(): void
     {
         $blade = file_get_contents(resource_path('views/livewire/care-plan/parts/activity/referrals-list.blade.php'));
 
         $this->assertIsString($blade);
         $this->assertStringNotContainsString('</head>', $blade);
-    }
-
-    public function test_init_referral_form_blocks_medication_activity(): void
-    {
-        $carePlan = $this->serviceActivity->carePlan;
-        $medicationActivity = $this->createFhirCarePlanActivity([
-            'uuid' => (string) Str::uuid(),
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'scheduled',
-            'kind' => 'medication_request',
-            'product_reference' => '02b5e4de-22ec-429d-81f2-8faf44bd8c92',
-            'quantity' => 1.0,
-        ]);
-
-        $this->actingAs($this->user);
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $medicationActivity,
-        ])
-            ->call('initReferralForm', $medicationActivity->id)
-            ->assertSet('showReferralDrawer', false);
     }
 
     public function test_sign_device_activity_does_not_run_device_request_prequalify(): void
@@ -1451,7 +1059,12 @@ class ReferralLifecycleTest extends TestCase
             }
         }
         $data += ['quantity_system' => 'SERVICE_UNIT', 'quantity_code' => 'PIECE', 'context_type' => 'encounter'];
-        $id = app(ReferralRequestLifecycleService::class)->saveServiceRequest($data, $data['person_id'])->id;
+        $id = app(ReferralRequestLifecycleService::class)->saveServiceRequest($data, $data['person_id'], [
+            'person_uuid' => $this->person->uuid,
+            'encounter_uuid' => $data['context_uuid'] ?? null,
+            'employee_uuid' => $this->employee->uuid,
+            'legal_entity_uuid' => legalEntity()->uuid,
+        ])->id;
 
         return ServiceRequestRequest::findOrFail($id);
     }

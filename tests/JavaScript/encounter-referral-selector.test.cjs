@@ -3,89 +3,72 @@ const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const view = fs.readFileSync(path.join(__dirname, '../../resources/views/livewire/encounter-package/parts/referral.blade.php'), 'utf8');
-const expression = view.match(/wire:key="encounter-electronic-referral-selector"\s+x-data="([\s\S]*?)"\s+x-init=/)[1];
+const view = fs.readFileSync(path.join(__dirname, '../../resources/views/livewire/service-request/service-request-selection.blade.php'), 'utf8');
+const expression = view.match(/x-data="([\s\S]*?)"\s+x-intersect/)[1];
 
-function selector(selected = true) {
+const first = { id: 'a', requisition: '0000-1111-2222-3333' };
+const second = { id: 'b', requisition: '9999-1111-2222-3333' };
+
+function selector(outcome = 'selectedId') {
     const calls = [];
     const wire = {
-        entangle: (name) => name === 'availableReferrals' ? [] : '',
-        $set: (...args) => calls.push(['set', ...args]),
-        async selectElectronicReferralByNumber(number) {
-            calls.push(['number', number]);
-            return selected;
+        number: '',
+        options: [first, second],
+        selectedId: null,
+        pendingId: null,
+        async search() {
+            calls.push(['search', wire.number]);
+            wire[outcome] = first.id;
         },
-        async selectElectronicReferral(uuid) {
-            calls.push(['uuid', uuid]);
-            return selected;
+        async select(uuid) {
+            calls.push(['select', uuid]);
+            wire.selectedId = uuid;
+            wire.number = wire.options.find(({ id }) => id === uuid).requisition;
         },
     };
+
     return { state: new Function('$wire', `return (${expression});`)(wire), calls, wire };
 }
 
-test('pasted number is normalized and selected without a dropdown click', async () => {
+test('pasted number is normalized and searched without a dropdown click', async () => {
     const { state, calls } = selector();
     await state.updateNumber(' 0000111122223333\n', true);
-    assert.deepEqual(calls.filter(([action]) => action === 'number'), [['number', '0000-1111-2222-3333']]);
-    assert.equal(state.referralNumber, '0000-1111-2222-3333');
-    assert.equal(state.selectedNumber, state.referralNumber);
-    assert.equal(state.showReferrals, false);
-    assert.equal(state.preparing, false);
+    assert.deepEqual(calls, [['search', '0000-1111-2222-3333']]);
+    assert.equal(state.isSelected, true);
+    assert.equal(state.isOpen, false);
 });
 
-test('partial typing filters locally; confirming searches once', async () => {
+test('partial typing filters locally; a selected number is not searched again', async () => {
     const { state, calls } = selector();
-    state.referrals = [{ id: 'a', requisition: '0000-1111-2222-3333' }, { id: 'b', requisition: '9999-1111-2222-3333' }];
     state.updateNumber('0000');
-    assert.deepEqual(state.filteredReferrals.map(({ id }) => id), ['a']);
-    assert.equal(calls.some(([action]) => action === 'number'), false);
-    await state.resolveNumber();
-    await state.resolveNumber();
-    assert.equal(calls.filter(([action]) => action === 'number').length, 1);
+    assert.deepEqual(state.filteredOptions.map(({ id }) => id), ['a']);
+    assert.equal(calls.length, 0);
+    await state.updateNumber('0000111122223333');
+    await state.search();
+    assert.equal(calls.length, 1);
 });
 
 test('ambiguous or failed search preserves the number and opens choices', async () => {
-    const { state } = selector(false);
+    const { state, wire } = selector('unused');
     await state.updateNumber('0000-1111-2222-3333', true);
-    assert.equal(state.referralNumber, '0000-1111-2222-3333');
-    assert.equal(state.selectedNumber, '');
-    assert.equal(state.showReferrals, true);
+    assert.equal(wire.number, '0000-1111-2222-3333');
+    assert.equal(state.isSelected, false);
+    assert.equal(state.isOpen, true);
 });
 
-test('dropdown selects the UUID while retaining the human number', async () => {
-    const { state, calls } = selector();
-    await state.selectReferral({ id: 'resource-uuid', requisition: '0000-1111-2222-3333' });
-    assert.deepEqual(calls, [['uuid', 'resource-uuid']]);
-    assert.equal(state.selectedNumber, '0000-1111-2222-3333');
+test('dropdown selects the UUID and another number drops the selection', async () => {
+    const { state, calls, wire } = selector();
+    await state.select(second);
+    assert.deepEqual(calls, [['select', 'b']]);
+    assert.equal(state.isSelected, true);
     state.updateNumber('');
-    assert.equal(state.selectedNumber, '');
-    assert.equal(state.referralNumber, '');
+    assert.equal(state.isSelected, false);
+    assert.equal(wire.number, '');
 });
 
-test('a pending request blocks duplicate submissions and releases loading after a failure', async () => {
-    const { state, wire } = selector();
-    let reject;
-    wire.selectElectronicReferralByNumber = () => new Promise((resolve, failure) => { reject = failure; });
-    state.referralNumber = '0000-1111-2222-3333';
-    const pending = state.resolveNumber();
-    assert.equal(state.preparing, true);
-    await state.resolveNumber();
-    reject(new Error('connection lost'));
-    await assert.rejects(pending, /connection lost/);
-    assert.equal(state.preparing, false);
-    assert.equal(state.referralNumber, '0000-1111-2222-3333');
-});
-
-test('an accepted asynchronous operation polls its result without submitting Use again', async () => {
-    const { state, calls, wire } = selector('pending');
-    wire.checkElectronicReferralPreparation = async () => true;
+test('an accepted asynchronous operation closes the choices without selecting', async () => {
+    const { state } = selector('pendingId');
     await state.updateNumber('0000111122223333', true);
-    state.destroy();
-    assert.equal(state.pending, true);
-    assert.equal(state.selectedNumber, '');
-    await state.resolveNumber();
-    assert.equal(calls.filter(([action]) => action === 'number').length, 1);
-    await state.checkPreparation();
-    assert.equal(state.pending, false);
-    assert.equal(state.selectedNumber, '0000-1111-2222-3333');
+    assert.equal(state.isSelected, false);
+    assert.equal(state.isOpen, false);
 });

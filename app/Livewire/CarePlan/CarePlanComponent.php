@@ -136,46 +136,11 @@ abstract class CarePlanComponent extends Component
     #[Locked]
     public array $activePrescriptions = [];
 
-    // Outgoing Referral State Variables
-    public bool $showReferralDrawer = false;
-    public array $referralForm = [];
-
-    #[Locked]
-    public ?array $referralSelectedActivity = null;
-
-    #[Locked]
-    public float $referralRemainingQty = 0.0;
-
-    #[Locked]
-    public bool $referralShowRemainingQtyWarning = false;
-
-    #[Locked]
-    public string $referralWarningMessage = '';
-
     #[Locked]
     public ?string $referralRequestIdToSign = null;
 
     #[Locked]
     public array $activeReferrals = [];
-
-    #[Locked]
-    public string $referralServiceCategory = '';
-
-    #[Locked]
-    public string $referralServiceType = 'service';
-
-    #[Locked]
-    public array $referralCategoryOptions = [];
-
-    /** Package step for device eRx (packaging_count); 0 when unknown / service referral. */
-    #[Locked]
-    public int $referralDevicePackageQty = 0;
-
-    /** @var list<array{uuid: string, label: string, raw: string}> */
-    #[Locked]
-    public array $referralAuthMethods = [];
-
-    public string $referralExplanatoryLetter = '';
 
     // Search and selection parameters
     public string $searchQuery = '';
@@ -554,20 +519,12 @@ abstract class CarePlanComponent extends Component
             'sign_activity',
             'sign_plan',
             'sign_eprescription',
-            'sign_servicerequest',
             'sign_devicerequest',
-            'recall_referral',
         ], true);
 
-        $rules = [
+        return [
             'statusReason' => $statusReasonOptional ? 'nullable|string' : 'required|string',
         ];
-
-        if ($this->actionType === 'recall_referral') {
-            $rules['referralExplanatoryLetter'] = 'required|string|min:3';
-        }
-
-        return $rules;
     }
 
     /**
@@ -580,11 +537,6 @@ abstract class CarePlanComponent extends Component
 
     public function getStatusReasonsProperty(): array
     {
-        if (in_array($this->actionType, ['cancel_referral', 'recall_referral'], true)) {
-            $operation = $this->actionType === 'recall_referral' ? 'recall' : 'cancel';
-
-            return $this->dictionaries['service_request_'.$operation.'_reasons'] ?? [];
-        }
         if ($this->actionType === 'complete') {
             return $this->dictionaries['care_plan_complete_reasons'] ?? [];
         }
@@ -681,31 +633,16 @@ abstract class CarePlanComponent extends Component
             }
         }
 
-        if (in_array($actionType, ['cancel_referral', 'recall_referral'], true)) {
-            $operation = $actionType === 'recall_referral' ? 'recall' : 'cancel';
-            try {
-                $this->dictionaries['service_request_'.$operation.'_reasons'] = dictionary()->basics()->byName('eHealth/service_request_'.$operation.'_reasons')->asCodeDescription()->all();
-            } catch (\Throwable $exception) {
-                Log::warning('Referral status reasons could not be loaded', ['exceptionType' => $exception::class]);
-                Session::flash('error', __('Не вдалося завантажити довідник причин зміни направлення.'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-        }
         $this->actionType = $actionType;
         $this->activityToSign = $activityId;
         if ($requestUuid !== null && $requestUuid !== '') {
             if (in_array($actionType, ['cancel_prescription', 'sign_eprescription', 'reject_prescription'], true)) {
                 $this->ePrescriptionRequestIdToSign = $requestUuid;
-            } elseif (in_array($actionType, ['cancel_referral', 'recall_referral', 'sign_servicerequest', 'sign_devicerequest'], true)) {
+            } elseif ($actionType === 'sign_devicerequest') {
                 $this->referralRequestIdToSign = $requestUuid;
             }
         }
         $this->statusReason = ''; // Reset reason
-        if ($actionType !== 'recall_referral') {
-            $this->referralExplanatoryLetter = '';
-        }
         $this->outcomeCode = ''; // Reset outcome
         $this->outcomeReferences = []; // Reset references
         $this->showSignatureModal = true;

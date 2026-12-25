@@ -4,166 +4,228 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api;
 
-use App\Core\Arr;
-
-use App\Classes\eHealth\EHealthRequest as Request;
+use App\Classes\eHealth\Api\Patient\PatientApiBase;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\EHealthResponse;
+use App\Classes\eHealth\ValidationRuleBuilder;
+use App\Enums\CarePlanActivityKind;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\Response;
 
-class CarePlanActivity extends Request
+class CarePlanActivity extends PatientApiBase
 {
-    protected const string URL = '/api/care_plans';
-
     /**
-     * Create a new Care Plan Activity in eHealth.
+     * Create an activity of the care plan from its signed content.
      *
      * @param  string  $patientId
      * @param  string  $carePlanId
-     * @param  array  $payload
+     * @param  array{signed_data: string, signed_data_encoding: string}  $payload
      * @return PromiseInterface|EHealthResponse
      * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/medical-events/tag/care-plan/POST/api/patients/%7Bpatient_id%7D/care_plans/%7Bcare_plan_id%7D/activities
      */
     public function create(string $patientId, string $carePlanId, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(\App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
+        $this->setValidator($this->validateSubmission(...));
 
-        return $this->post("/api/patients/{$patientId}/care_plans/{$carePlanId}/activities", $payload);
+        return $this->post(self::URL . "/$patientId/care_plans/$carePlanId/activities", $payload);
     }
 
     /**
-     * Cancel a Care Plan Activity (API-007-006-0005).
-     * Requires Digital Signature (DS). Request body is signed_data only; the signed PKCS#7
-     * content must be the activity from DB with $.detail.status_reason set.
+     * Cancel an activity. The signed content is the activity as eHealth keeps it with the status reason added.
      *
-     * @param  string  $personId
+     * @param  string  $patientId
+     * @param  string  $carePlanId
+     * @param  string  $activityId
+     * @param  array{signed_data: string, signed_data_encoding: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function cancel(string $patientId, string $carePlanId, string $activityId, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateSubmission(...));
+
+        return $this->patch(self::URL . "/$patientId/care_plans/$carePlanId/activities/$activityId/actions/cancel", $payload);
+    }
+
+    /**
+     * Complete an activity with its outcome. The request is not signed.
+     *
+     * @param  string  $patientId
      * @param  string  $carePlanId
      * @param  string  $activityId
      * @param  array  $payload
      * @return PromiseInterface|EHealthResponse
      * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function cancel(string $personId, string $carePlanId, string $activityId, array $payload): PromiseInterface|EHealthResponse
+    public function complete(string $patientId, string $carePlanId, string $activityId, array $payload): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(\App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
+        $this->setValidator($this->validateSubmission(...));
 
-        return $this->patch("/api/patients/$personId/care_plans/$carePlanId/activities/$activityId/actions/cancel", $payload);
+        return $this->patch(self::URL . "/$patientId/care_plans/$carePlanId/activities/$activityId/actions/complete", $payload);
     }
 
     /**
-     * Complete a Care Plan Activity.
-     * Note: This does NOT require a Digital Signature (DS).
-     * The payload must contain 'outcome_codeable_concept'.
+     * Get a page of the activities of the care plan.
      *
-     * @param  string  $personId
-     * @param  string  $carePlanId
-     * @param  string  $activityId
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
-     */
-    public function complete(string $personId, string $carePlanId, string $activityId, array $payload): PromiseInterface|EHealthResponse
-    {
-        $this->setValidator(\App\Classes\eHealth\Api\Job::validateSubmissionResponse(...));
-
-        return $this->patch("/api/patients/$personId/care_plans/$carePlanId/activities/$activityId/actions/complete", $payload);
-    }
-
-    /**
-     * Fetch a summary of Care Plan Activities.
-     *
-     * @param  string  $personId
+     * @param  string  $patientId
      * @param  string  $carePlanId
      * @param  array  $query
      * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function getSummary(string $personId, string $carePlanId, array $query = []): PromiseInterface|EHealthResponse
+    public function getSummary(string $patientId, string $carePlanId, array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setValidator($this->validateMany(...));
 
-        return $this->get("/api/patients/$personId/care_plans/$carePlanId/activities", $query);
+        return $this->get(self::URL . "/$patientId/care_plans/$carePlanId/activities", $query);
     }
 
     /**
-     * Fetch details of a single Care Plan Activity.
+     * Get an activity of the care plan by its ID.
      *
-     * @param  string  $personId
+     * @param  string  $patientId
      * @param  string  $carePlanId
      * @param  string  $activityId
      * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function getDetails(string $personId, string $carePlanId, string $activityId, bool $preserveApiKeys = false): PromiseInterface|EHealthResponse
+    public function getDetails(string $patientId, string $carePlanId, string $activityId): PromiseInterface|EHealthResponse
     {
-        $this->setValidator(fn (EHealthResponse $response): array => $this->validateDetails($response, $preserveApiKeys));
+        $this->setValidator($this->validateResponse(...));
 
-        return $this->get("/api/patients/$personId/care_plans/$carePlanId/activities/$activityId");
+        return $this->get(self::URL . "/$patientId/care_plans/$carePlanId/activities/$activityId");
     }
 
-    protected function validateDetails(EHealthResponse $response, bool $preserveApiKeys = false): array
+    /**
+     * Validate the activity, which eHealth returns by id and for a request it processes at once.
+     *
+     * @param  EHealthResponse  $response
+     * @return CarePlanActivityDetails
+     * @throws ValidationException
+     */
+    protected function validateResponse(EHealthResponse $response): CarePlanActivityDetails
     {
-        $native = $response->getData();
-        if (array_is_list($native) && count($native) === 1) {
-            $native = $native[0];
-        }
-        $data = Arr::toCamelCase($native);
-        if (isset($data['author']['identifier'])) {
-            $data['author'] = [$data['author']];
-        }
-        if (isset($data['status']) && !isset($data['detail']['status'])) {
-            $data['detail']['status'] = $data['status'];
-        }
+        return new CarePlanActivityDetails($this->validateActivity($response->getData()));
+    }
 
-        $validator = Validator::make($data, [
-            'id' => 'required|uuid',
-            'detail.status' => 'required|string',
-            'detail.kind' => 'required|string',
-        ]);
+    /**
+     * Validate the list of activities.
+     *
+     * @param  EHealthResponse  $response
+     * @return CarePlanActivityGetMany
+     * @throws ValidationException
+     */
+    protected function validateMany(EHealthResponse $response): CarePlanActivityGetMany
+    {
+        return new CarePlanActivityGetMany(array_map($this->validateActivity(...), $response->getData()));
+    }
+
+    /**
+     * Validate the response to a request that creates, cancels or completes an activity. eHealth either processes
+     * the request at once and returns the activity (201), or returns the job processing it (202).
+     *
+     * @param  EHealthResponse  $response
+     * @return CarePlanActivityDetails|array
+     * @throws ValidationException
+     */
+    protected function validateSubmission(EHealthResponse $response): CarePlanActivityDetails|array
+    {
+        return $response->getStatusCode() === Response::HTTP_CREATED
+            ? $this->validateResponse($response)
+            : $this->validateSubmittedJob($response);
+    }
+
+    /**
+     * Validate an activity against the documented fields.
+     *
+     * @param  array  $activity
+     * @return array
+     * @throws ValidationException
+     */
+    protected function validateActivity(array $activity): array
+    {
+        $validator = Validator::make($activity, $this->validationRules());
 
         if ($validator->fails()) {
             Log::channel('e_health_errors')->error(
-                'CarePlanActivity details validation failed: ' . implode(', ', $validator->errors()->all())
+                'Care plan activity validation failed: ' . implode(', ', $validator->errors()->all())
             );
-            throw new \Illuminate\Validation\ValidationException($validator);
         }
 
-        // Signed snapshots retain the API's keys; both forms pass the same validator.
-        return $preserveApiKeys ? $native : $data;
+        return $validator->validate();
     }
 
-    protected function validateMany(EHealthResponse $response): array
+    /**
+     * List of validation rules for the activity.
+     *
+     * @return array
+     */
+    protected function validationRules(): array
     {
-        $transformedData = [];
-        $items = $response->getData();
-        if (isset($items['data']) && is_array($items['data'])) {
-            $items = $items['data'];
-        }
-        if (is_array($items)) {
-            foreach ($items as $item) {
-                if (is_array($item)) {
-                    $transformedData[] = Arr::toCamelCase($item);
-                }
-            }
-        }
-
-        $validator = Validator::make($transformedData, [
-            '*' => 'array',
-            '*.id' => 'required|uuid',
-            '*.status' => 'nullable|string',
-            '*.kind' => 'nullable|string',
-        ]);
-
-        if ($validator->fails()) {
-            Log::channel('e_health_errors')->error(
-                'CarePlanActivity many validation failed: ' . implode(', ', $validator->errors()->all())
-            );
-            throw new \Illuminate\Validation\ValidationException($validator);
-        }
-
-        return $transformedData;
+        return ValidationRuleBuilder::merge(
+            [
+                'id' => ['required', 'uuid'],
+                'detail' => ['required', 'array'],
+                'detail.kind' => ['required', 'string', Rule::enum(CarePlanActivityKind::class)],
+                'detail.status' => ['required', 'string'],
+                'detail.description' => ['nullable', 'string'],
+                'detail.do_not_perform' => ['required', 'boolean'],
+                'detail.remaining_quantity_type' => ['required', 'string'],
+                'detail.scheduled_timing' => ['nullable', 'array'],
+                'detail.scheduled_string' => ['nullable', 'string'],
+                'inserted_at' => ['required', 'date'],
+                'inserted_by' => ['required', 'string'],
+                'updated_at' => ['required', 'date'],
+                'updated_by' => ['required', 'string'],
+            ],
+            ValidationRuleBuilder::identifierCollectionRules('author', true),
+            ValidationRuleBuilder::identifierRules('care_plan', true),
+            ValidationRuleBuilder::identifierCollectionRules('outcome_reference'),
+            ValidationRuleBuilder::codeableConceptCollectionRules('outcome_codeable_concept'),
+            ValidationRuleBuilder::identifierRules('detail.product_reference'),
+            ValidationRuleBuilder::codeableConceptRules('detail.product_codeable_concept'),
+            [
+                'detail.product_reference' => ['nullable', 'required_without:detail.product_codeable_concept', 'array'],
+                'detail.product_codeable_concept' => ['nullable', 'required_without:detail.product_reference', 'array'],
+            ],
+            ValidationRuleBuilder::codeableConceptCollectionRules('detail.reason_code'),
+            ValidationRuleBuilder::identifierCollectionRules('detail.reason_reference'),
+            ValidationRuleBuilder::codeableConceptCollectionRules('detail.goal'),
+            ValidationRuleBuilder::identifierRules('detail.location'),
+            ValidationRuleBuilder::identifierRules('detail.performer'),
+            ValidationRuleBuilder::identifierRules('detail.program'),
+            ValidationRuleBuilder::codeableConceptRules('detail.status_reason'),
+            ValidationRuleBuilder::periodRules('detail.scheduled_period'),
+            $this->quantityRules('detail.quantity'),
+            $this->quantityRules('detail.daily_amount'),
+            $this->quantityRules('detail.remaining_quantity')
+        );
     }
 
+    /**
+     * List of validation rules for a quantity. Old activities have only its value.
+     *
+     * @param  string  $field
+     * @return array
+     */
+    protected function quantityRules(string $field): array
+    {
+        return [
+            $field => ['nullable', 'array'],
+            "$field.value" => ["required_with:$field", 'numeric'],
+            "$field.system" => ['nullable', 'string'],
+            "$field.code" => ['nullable', 'string'],
+            "$field.unit" => ['nullable', 'string'],
+        ];
+    }
 }

@@ -25,10 +25,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 class ReferralSignPayloadTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     protected Person $person;
@@ -236,7 +238,7 @@ class ReferralSignPayloadTest extends TestCase
         $resource['detail']['program'] = ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'medical_program']]], 'value' => $programId]];
         $api = \Mockery::mock(ServiceRequestApi::class)->makePartial();
         $response = \Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn([['status' => 'VALID']]);
+        $response->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
         $api->shouldReceive('prequalify')->once()->with($this->person->uuid, \Mockery::on(fn ($payload) => data_get($payload, 'programs.0.identifier.value') === $programId && data_get($payload, 'service_request.code.identifier.type.coding.0.code') === 'service_group'))->andReturn($response);
         $this->instance(ServiceRequestApi::class, $api);
         $activity = app(CarePlanActivityRepository::class)->storeResource($resource, $plan);

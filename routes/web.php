@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\Api\ReferralController;
 use App\Http\Controllers\Auth\EHealthLoginController;
 use App\Http\Controllers\Auth\VerifyEmailController;
 use App\Http\Controllers\EmailController;
@@ -17,6 +16,7 @@ use App\Livewire\Auth\Register;
 use App\Livewire\Auth\ResetPassword;
 use App\Livewire\Auth\VerifyEmail;
 use App\Livewire\Auth\VerifyPersonality;
+use App\Livewire\CarePlan\CarePlanEdit;
 use App\Livewire\Contract\CapitationContractCreate;
 use App\Livewire\Contract\ContractIndex;
 use App\Livewire\Contract\ContractShow;
@@ -59,6 +59,7 @@ use App\Livewire\License\LicenseView;
 use App\Livewire\Party\PartyEdit;
 use App\Livewire\Party\PartyVerificationIndex;
 use App\Livewire\Party\PartyVerify;
+use App\Livewire\ServiceRequest\ServiceRequestIndex;
 use App\Livewire\Specimen\SpecimenCreate;
 use App\Livewire\Specimen\SpecimenIndex;
 use App\Models\Connection;
@@ -73,6 +74,7 @@ use App\Models\LegalEntity;
 use App\Models\License;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Relations\Party;
 use App\Repositories\Repository;
@@ -236,30 +238,15 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
 
             // --- Referrals ---
             Route::prefix('referrals')->name('referrals.')->group(function () {
-                Route::get('/', App\Livewire\Referral\ReferralIndex::class)
+                Route::get('/', ServiceRequestIndex::class)
                     ->middleware('permission:service_request:read')
                     ->name('index');
-
-                Route::prefix('api')->name('api.')->group(function () {
-                    Route::get('/search', [ReferralController::class, 'search'])
-                        ->middleware('permission:service_request:read')
-                        ->name('search');
-                    Route::post('/{uuid}/process', [ReferralController::class, 'process'])
-                        ->middleware('permission:service_request:makeinprogress')
-                        ->name('process');
-                    Route::post('/{uuid}/complete', [ReferralController::class, 'complete'])
-                        ->middleware('permission:service_request:complete')
-                        ->name('complete');
-                    Route::post('/{uuid}/cancel-usage', [ReferralController::class, 'cancelUsage'])
-                        ->middleware('permission:service_request:use')
-                        ->name('cancel-usage');
-                });
             });
 
             // --- Medication Requests (ePrescriptions) ---
             Route::prefix('medication-requests')->name('medication-requests.')->group(function () {
                 Route::get('/', App\Livewire\MedicationRequest\MedicationRequestIndex::class)
-                    ->middleware('permission:medication_dispense:write|medication_dispense:process|medication_request:details_pharm')
+                    ->can('searchInPharmacy', MedicationRequestRequest::class)
                     ->name('index');
             });
 
@@ -313,7 +300,7 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
             Route::get('/specimens/create', SpecimenCreate::class)
                 ->can('create', Specimen::class)
                 ->name('specimens.create');
-            Route::get('/care-plans/create/{personId?}', App\Livewire\CarePlan\CarePlanCreate::class)
+            Route::get('/care-plans/create', App\Livewire\CarePlan\CarePlanPatientSearch::class)
                 ->name('care-plans.create')
                 ->can('create', App\Models\CarePlan::class);
             $redirectEncounterCarePlan = static function (LegalEntity $legalEntity, Encounter $encounter) {
@@ -337,9 +324,9 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
                 ->scopeBindings()
                 ->can('view', 'carePlan')
                 ->name('care-plans.activities.show');
-            Route::get('/care-plans/{carePlan}/edit', App\Livewire\CarePlan\CarePlanUpdate::class)
+            Route::get('/care-plans/{carePlan}/edit', CarePlanEdit::class)
                 ->whereNumber('carePlan')
-                ->can('view', 'carePlan')
+                ->can('update', 'carePlan')
                 ->name('care-plans.edit');
 
             Route::prefix('equipment')->name('equipment.')->group(static function () {

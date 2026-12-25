@@ -13,10 +13,13 @@ use App\Repositories\CarePlanRepository;
 use Illuminate\Support\Facades\Crypt;
 use Mockery;
 use ReflectionProperty;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 
 class CarePlanSyncResumeContextTest extends TestCase
 {
+    use BuildsCarePlanResponses;
+
     public function test_recreated_batch_uses_serialized_patient_context_and_fresh_token(): void
     {
         $legalEntity = new LegalEntity();
@@ -32,7 +35,8 @@ class CarePlanSyncResumeContextTest extends TestCase
         $batch->options = ['token' => Crypt::encryptString('fresh-token'), 'legal_entity_id' => 2];
 
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn([['id' => 'plan-uuid']]);
+        $summaries = $this->carePlanList([['id' => 'plan-uuid']]);
+        $response->shouldReceive('validate')->once()->andReturn($summaries);
         $response->shouldReceive('isNotLast')->once()->andReturnTrue();
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('fresh-token')->andReturnSelf();
@@ -40,7 +44,7 @@ class CarePlanSyncResumeContextTest extends TestCase
         $api->shouldNotReceive('getDetails');
         $this->instance(CarePlanApi::class, $api);
         $repository = Mockery::mock(CarePlanRepository::class);
-        $repository->shouldReceive('storeSummaries')->once()->with([['id' => 'plan-uuid']], 42, 2);
+        $repository->shouldReceive('syncSummaries')->once()->with($summaries, 42, 2);
         $this->instance(CarePlanRepository::class, $repository);
         $declarations = Mockery::mock(Declaration::class);
         $declarations->shouldNotReceive('withToken');

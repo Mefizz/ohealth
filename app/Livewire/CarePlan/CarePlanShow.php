@@ -53,6 +53,7 @@ class CarePlanShow extends CarePlanComponent
     #[On('submission-processed')]
     #[On('submission-rejected')]
     #[On('care-plan-submission-status-updated')]
+    #[On('service-request-updated')]
     public function checkPlanSubmissionStatus(): void
     {
         $repository = app(\App\Repositories\CarePlanRepository::class);

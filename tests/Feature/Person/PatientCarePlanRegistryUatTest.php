@@ -18,6 +18,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -33,6 +34,7 @@ use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 
 class PatientCarePlanRegistryUatTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions {
         beginDatabaseTransaction as beginIsolatedTransaction;
@@ -127,7 +129,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
             'uuid' => $resource['id'], 'title' => 'Legacy before import', 'status' => 'active',
         ]);
         $repository = app(CarePlanRepository::class);
-        $imported = $repository->storeAggregate($resource, [], $person->id, $legalEntity->id);
+        $imported = $repository->syncWithActivities($this->carePlanDetails($resource), $this->activityList([]), $person->id, $legalEntity->id);
 
         $this->assertSame($legacy->id, $imported->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereLegalEntityId($legalEntity->id)->count());
@@ -181,7 +183,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
     private function mockSyncFirstPage(Person $person): void
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn([['id' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Queued plan']]);
+        $response->shouldReceive('validate')->once()->andReturn($this->carePlanList([['id' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Queued plan']]));
         $response->shouldReceive('isNotLast')->once()->andReturn(false);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->andReturnSelf();

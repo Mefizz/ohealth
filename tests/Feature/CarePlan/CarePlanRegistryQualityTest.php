@@ -25,12 +25,14 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class CarePlanRegistryQualityTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -117,9 +119,9 @@ class CarePlanRegistryQualityTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $repository = Repository::carePlan();
         $summary = ['id' => (string) Str::uuid(), 'title' => 'Short title', 'status' => 'active', 'requisition' => '1111'];
-        $repository->storeSummaries([$summary], $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([$summary]), $person->id, $legalEntity->id);
         $summary['status'] = 'terminated';
-        $repository->storeSummaries([$summary], $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([$summary]), $person->id, $legalEntity->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->count());
         $plan = CarePlan::whereUuid($summary['id'])->firstOrFail();
         $this->assertSame('terminated', $plan->status);
@@ -131,9 +133,9 @@ class CarePlanRegistryQualityTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $repository = Repository::carePlan();
         $uuid = (string) Str::uuid();
-        $repository->storeSummaries([
+        $repository->syncSummaries($this->carePlanList([
             ['id' => $uuid, 'title' => $uuid, 'status' => 'active', 'requisition' => '1234-5678-9012-3456'],
-        ], $person->id, $legalEntity->id);
+        ]), $person->id, $legalEntity->id);
         $resource = $this->resource();
         $resource['title'] = $resource['id'];
         $resource['requisition'] = '4321-8765-2109-6543';

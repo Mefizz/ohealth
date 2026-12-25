@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Exceptions;
 
-use App\Classes\eHealth\Api\ServiceRequest;
+use App\Classes\eHealth\Api\Patient\ServiceRequest;
 use App\Classes\eHealth\Errors\BaseErrorTranslator;
 use App\Classes\eHealth\Errors\CompositionErrorTranslator;
 use App\Classes\eHealth\Errors\ServiceRequestErrorTranslator;
 use App\Exceptions\EHealth\EHealthValidationException;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 class ClinicalErrorTranslationsTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
+
     #[DataProvider('messages')]
     public function test_top_level_and_field_errors_are_translated(string $message, string $key): void
     {
@@ -39,14 +42,14 @@ class ClinicalErrorTranslationsTest extends TestCase
         }
     }
 
-    public function test_successful_http_receipt_keeps_the_api_error_translator(): void
+    public function test_submission_receipt_keeps_the_api_error_translator(): void
     {
         app()->setLocale('uk');
         $error = ['type' => 'validation_failed', 'invalid' => [[
             'entry' => '$.completed_with.identifier.type',
             'rules' => [['description' => 'Not allowed for this category']],
         ]]];
-        Http::fake(['*' => Http::response(['data' => ['status' => 'failed', 'error' => $error]])]);
+        Http::fake(['*' => Http::response(['data' => $this->submittedJob('synthetic-job')], 202)]);
         $factory = Http::getFacadeRoot();
         $api = new ServiceRequest($factory);
         $stubs = (function () {
@@ -54,9 +57,9 @@ class ClinicalErrorTranslationsTest extends TestCase
         })->call($factory);
         $api->stub($stubs)->preventStrayRequests();
 
-        $response = $api->complete('synthetic-referral');
+        $response = $api->complete('synthetic-referral', []);
         $this->assertInstanceOf(ServiceRequestErrorTranslator::class, $response->errorTranslator());
-        $exception = new EHealthValidationException($response->validate(), $response->errorTranslator());
+        $exception = new EHealthValidationException(['error' => $error], $response->errorTranslator());
         foreach ([$exception->getFormattedMessage(), $exception->getTranslatedMessage()] as $message) {
             $this->assertStringContainsString(__('referrals.messages.completion_type_not_allowed'), $message);
             $this->assertStringNotContainsString('Not allowed for this category', $message);

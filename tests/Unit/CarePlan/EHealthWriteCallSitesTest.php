@@ -39,8 +39,9 @@ class EHealthWriteCallSitesTest extends TestCase
     private function clinicalLivewirePaths(): array
     {
         return [
-            app_path('Livewire/CarePlan/CarePlanCreate.php'),
-            app_path('Livewire/CarePlan/CarePlanUpdate.php'),
+            app_path('Livewire/CarePlan/CarePlanPatientSearch.php'),
+            app_path('Livewire/CarePlan/CarePlanEncounterSelect.php'),
+            app_path('Livewire/CarePlan/CarePlanEdit.php'),
             app_path('Livewire/CarePlan/CarePlanShow.php'),
             app_path('Livewire/CarePlan/CarePlanApprovals.php'),
             app_path('Livewire/CarePlan/Concerns/CarePlanManager.php'),
@@ -48,7 +49,7 @@ class EHealthWriteCallSitesTest extends TestCase
             app_path('Livewire/CarePlan/Concerns/ManagesCarePlanReferrals.php'),
             app_path('Livewire/CarePlan/Concerns/ManagesCarePlanEPrescription.php'),
             app_path('Livewire/Person/Records/PatientReferrals.php'),
-            app_path('Livewire/EncounterPackage/Concerns/ManagesEncounterReferrals.php'),
+            app_path('Livewire/ServiceRequestRequest/EncounterServiceRequestRequestEdit.php'),
         ];
     }
 }

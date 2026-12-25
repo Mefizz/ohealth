@@ -1,5 +1,5 @@
 @php
-    $prototypeEnabled = (bool) ($referralPrototypeUi ?? (app()->environment('local') && ($referralId ?? null) === null));
+    $prototypeEnabled = (bool) ($referralPrototypeUi ?? (app()->environment('local') && ($serviceRequestId ?? null) === null));
     $parameters = ['legalEntity' => $legalEntityId, 'person' => $personId, 'encounter' => $encounterId];
     $prototypeContext = $prototypeEnabled ? [
         'key' => 'referral-preview:' . $legalEntityId . ':' . $personId . ':' . $encounterId,
@@ -67,7 +67,7 @@
         <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
         <div
             class="breadcrumb-form shift-content p-4"
-            @if ($prepareReferralForSigning && !$prototypeEnabled) wire:init="prepareSavedReferralForSigning" @endif
+            @if (($isSigningRequested ?? false) && !$prototypeEnabled) wire:init="prepareSignature" @endif
         >
             <div
                 class="mt-4 w-full max-w-screen-xl"
@@ -81,11 +81,11 @@
                         {{ __('encounters.eprescription.encounter_number', ['number' => $encounterId]) }}
                     </p>
                 @endif
-                @if ($referralReadOnly)
-                    <p role="status">{{ $referralSummary['status'] }} {{ $referralSummary['number'] }}</p>
+                @if ($isReadonly ?? false)
+                    <p role="status">{{ $summary }}</p>
                 @endif
                 @include('livewire.encounter-package.parts.encounter-referral-form', [
-                    'encounterReturnUrl' => $this->encounterUrl, 'referralReadonly' => $referralReadOnly,
+                    'encounterReturnUrl' => $this->encounterUrl, 'referralReadonly' => $isReadonly ?? false,
                     'referralPrototypeEnabled' => $prototypeEnabled,
                 ])
             </div>
@@ -127,8 +127,11 @@
                     </section>
                 </x-modal>
             </template>
-        @else
-            <x-signature-modal method="sign" />
+        @elseif (isset($serviceRequestId))
+            <livewire:service-request-request.service-request-request-submission
+                :person-id="$personId"
+                :key="'service-request-request-submission-' . $serviceRequestId"
+            />
         @endif
     </x-layouts.patient>
 </div>

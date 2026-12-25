@@ -31,7 +31,7 @@ return [
     'create_device' => 'Виписати медичний виріб',
     'create_device_title' => 'Виписати Медичний Виріб',
     'executor_deferred' => 'Device executor — відкладено (Spec 004 T063)',
-    'executor_description' => 'Пошук / process / complete для DeviceRequest на стороні виконавця не реалізовано в Phase 6. Використовуйте ServiceRequest executor (`ReferralIndex`) для направлень на послуги. Повний device executor — окремий follow-up після eHealth support (#601 / #607).',
+    'executor_description' => 'Пошук / process / complete для DeviceRequest на стороні виконавця не реалізовано в Phase 6. Використовуйте ServiceRequest executor (`ServiceRequestIndex`) для направлень на послуги. Повний device executor — окремий follow-up після eHealth support (#601 / #607).',
     'list_description' => 'Тут буде відображатися список призначених медичних виробів (напр. тест-смужки) для пацієнтів.',
     'empty_list' => 'Список порожній.',
     'policy' => [

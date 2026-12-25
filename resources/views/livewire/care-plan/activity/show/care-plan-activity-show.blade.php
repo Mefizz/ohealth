@@ -22,14 +22,33 @@
         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
     @endphp
 
+    @if ($resolvedKind === 'service_request')
+        <livewire:service-request.service-request-cancellation
+            :person-id="$carePlan->personId"
+            :key="'service-request-cancellation-' . $activity->id"
+        />
+        <livewire:service-request.service-request-memo
+            :person-id="$carePlan->personId"
+            :key="'service-request-memo-' . $activity->id"
+        />
+        <livewire:service-request-request.service-request-request-submission
+            :person-id="$carePlan->personId"
+            :key="'service-request-request-submission-' . $activity->id"
+        />
+        @can('manageActivities', $carePlan)
+            <livewire:service-request-request.care-plan-service-request-request
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-request-request-' . $activity->id"
+            />
+        @endcan
+    @endif
+
     <div
         x-data="{
         showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live,
-        showReferralDrawer: @entangle('showReferralDrawer').live,
     }"
         @close-drawers.window="
             showEPrescriptionDrawer = false;
-            showReferralDrawer = false;
         "
         class="form shift-content space-y-6 px-4"
     >
@@ -81,11 +100,15 @@
                     </button>
                 @endif
                 @if ($resolvedKind === 'device_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
+                    <button type="button" class="button-primary" wire:click="openDeviceRequestForm({{ $activity->id }})">
                         {{ __('care-plan.issue_device_eprescription') }}
                     </button>
                 @elseif ($resolvedKind === 'service_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
+                    <button
+                        type="button"
+                        class="button-primary"
+                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
+                    >
                         {{ __('care-plan.create_referral') }}
                     </button>
                 @endif
@@ -132,16 +155,6 @@
             @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
         @elseif ($actionType === 'complete_activity')
             @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @elseif (in_array($actionType, ['cancel_referral', 'recall_referral'], true))
-            <x-signature-modal method="sign">
-                <x-slot:customFields>
-                    <x-referral-status-fields
-                        reason-model="statusReason"
-                        letter-model="referralExplanatoryLetter"
-                        :reasons="$this->statusReasons"
-                    />
-                </x-slot:customFields>
-            </x-signature-modal>
         @else
             @include('components.signature-modal', ['method' => 'sign'])
         @endif
@@ -157,6 +170,5 @@
         @endif
 
         @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
-        @include('livewire.care-plan.parts.modals.referral-form-drawer')
     </div>
 </section>

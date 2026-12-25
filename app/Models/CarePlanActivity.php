@@ -23,6 +23,16 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     use HasFactory;
     use HasCamelCasing;
 
+    /**
+     * Status of a signed activity no request has been created for.
+     */
+    public const string STATUS_SCHEDULED = 'scheduled';
+
+    /**
+     * Status of an activity some request has been created for.
+     */
+    public const string STATUS_IN_PROGRESS = 'in-progress';
+
     protected $fillable = [
         'uuid',
         'care_plan_id',
@@ -226,6 +236,29 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
             'devicerequest', 'device_request' => 'device_request',
             default => $conceptCode,
         };
+    }
+
+    /**
+     * Whether the activity is signed in eHealth and still carried out, so that requests can be based on it.
+     * Activities received from eHealth keep its spelling of the status in progress.
+     *
+     * @return bool
+     */
+    public function isOpenForRequests(): bool
+    {
+        return in_array(str_replace('_', '-', (string) $this->status), [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS], true);
+    }
+
+    /**
+     * Mark the scheduled activity as in progress once a request based on it is created in eHealth.
+     *
+     * @return void
+     */
+    public function markInProgress(): void
+    {
+        if ($this->status === self::STATUS_SCHEDULED) {
+            $this->update(['status' => self::STATUS_IN_PROGRESS]);
+        }
     }
 
     public function ehealthLinks(): MorphMany

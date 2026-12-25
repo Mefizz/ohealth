@@ -205,6 +205,7 @@ return [
         'must_be_current_legal_entity' => 'Має бути поточний заклад',
         'service_request_signed_content_mismatch' => 'Підписаний контент не збігається з раніше створеним направленням',
         'permitted_resources_not_allowed_for_laboratory' => 'Для лабораторних направлень не можна надавати доступ до медичних записів',
+        'performer_type_forbidden_for_hospitalization' => 'Спеціальність :code не дозволена для направлення на госпіталізацію',
         'requisition_number_generation_failed' => 'Не вдалося згенерувати номер групи направлень',
         'employee_not_related_to_user' => 'Співробітник не відноситься до користувача',
         'service_request_assign_own_legal_entity_only' => 'Ви можете призначити направлення тільки для вашого закладу',

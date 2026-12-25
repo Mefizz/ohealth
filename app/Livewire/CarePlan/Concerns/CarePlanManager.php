@@ -154,7 +154,7 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'sign_servicerequest' || $this->actionType === 'sign_devicerequest') {
+        if ($this->actionType === 'sign_devicerequest') {
             if (!method_exists($this, 'signReferral')) {
                 Session::flash('error', __('care-plan.unexpected_error'));
                 $this->showSignatureModal = false;
@@ -183,32 +183,6 @@ trait CarePlanManager
 
             // eHealth medication-request flow in this app uses reject (no separate cancel signer).
             $this->signRejectPrescription($signingData);
-
-            return;
-        }
-
-        if ($this->actionType === 'cancel_referral') {
-            if (!method_exists($this, 'signCancelReferral')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signCancelReferral($signingData);
-
-            return;
-        }
-
-        if ($this->actionType === 'recall_referral') {
-            if (!method_exists($this, 'signRecallReferral')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signRecallReferral($signingData);
 
             return;
         }

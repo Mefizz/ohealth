@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Feature\CarePlan;
 
 use App\Models\Person\Person;
-use App\Repositories\CarePlanRepository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -33,19 +32,19 @@ class CarePlanPatientSearchTest extends TestCase
         $person = $this->patient('2001-02-23');
         $this->patient('2001-02-24');
 
-        $results = app(CarePlanRepository::class)->searchPatients($firstName, $lastName, '2001-02-23');
+        $results = Person::identifiedBy($firstName, $lastName, '2001-02-23')->get();
 
         $this->assertCount(1, $results);
-        $this->assertSame($person->id, $results[0]['id']);
-        $this->assertSame('Пацієнт Якийсь Так', $results[0]['name']);
-        $this->assertSame('23.02.2001', $results[0]['birthDate']);
+        $this->assertSame($person->id, $results[0]->id);
+        $this->assertSame('Пацієнт Якийсь Так', $results[0]->fullName);
+        $this->assertSame('23.02.2001', $results[0]->birthDate);
     }
 
     public function test_patient_birth_date_still_must_match(): void
     {
         $this->patient('2001-02-23');
 
-        $this->assertSame([], app(CarePlanRepository::class)->searchPatients('якийсь', 'пацієнт', '2001-02-24'));
+        $this->assertFalse(Person::identifiedBy('якийсь', 'пацієнт', '2001-02-24')->exists());
     }
 
     private function patient(string $birthDate): Person

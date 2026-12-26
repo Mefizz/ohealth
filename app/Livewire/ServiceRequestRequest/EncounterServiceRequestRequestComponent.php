@@ -9,17 +9,15 @@ use App\Enums\MedicalProgram\Type as MedicalProgramType;
 use App\Enums\ResourceType;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
-use App\Livewire\EncounterPackage\EncounterDocumentCreate;
+use App\Livewire\ClinicalRequest\ClinicalRequestComponent;
 use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm as Form;
-use App\Models\Division;
-use App\Models\Employee\Employee;
-use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Repositories\MedicalEvents\MedicalEventsRequestStatuses;
+use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
 use App\Services\Dictionary\ServiceSearch;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
@@ -28,9 +26,10 @@ use Livewire\Attributes\On;
 use Throwable;
 
 /**
- * Form of a service request issued in a finished encounter, shared by the pages creating the draft and editing it.
+ * Form of a service request issued in a finished encounter, either separately or under a care plan. Shared by the pages
+ * creating the draft and editing it.
  */
-abstract class EncounterServiceRequestRequestComponent extends EncounterDocumentCreate
+abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestComponent
 {
     /**
      * Types of the divisions a patient can be transferred to.
@@ -43,22 +42,6 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     protected const int FOUND_SERVICES_LIMIT = 15;
 
     public Form $form;
-
-    /**
-     * Local ID of the employee who issues the service request, null when there is no such employee.
-     *
-     * @var int|null
-     */
-    #[Locked]
-    public ?int $requesterId = null;
-
-    /**
-     * Local ID of the division the service request is issued in.
-     *
-     * @var int|null
-     */
-    #[Locked]
-    public ?int $divisionId = null;
 
     /**
      * Name of the legal entity the patient is transferred to.
@@ -75,14 +58,6 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
      */
     #[Locked]
     public array $divisions = [];
-
-    /**
-     * Authentication methods the patient can be informed with.
-     *
-     * @var list<array{uuid: string, label: string}>
-     */
-    #[Locked]
-    public array $authMethods = [];
 
     /**
      * Code or name the service is searched by.
@@ -248,22 +223,81 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     }
 
     /**
-     * Fill the fields taken from the patient and the encounter, which the user does not change.
+     * Form of the draft.
+     *
+     * @return Form
+     */
+    protected function draftForm(): Form
+    {
+        return $this->form;
+    }
+
+    /**
+     * Service requests are based on the activities that request services.
+     *
+     * @return string
+     */
+    protected function activityKind(): string
+    {
+        return 'service_request';
+    }
+
+    /**
+     * Request the service of the chosen activity.
+     *
+     * @param  CarePlanActivity  $activity
+     * @return void
+     */
+    protected function fillFromActivity(CarePlanActivity $activity): void
+    {
+        $this->form->fillFromActivity($activity, $this->remainingQuantity);
+        $this->selectedService = $this->requestedService();
+    }
+
+    /**
+     * Quantity of the activity taken by its other service requests, drafts included.
+     *
+     * @param  CarePlanActivity  $activity
+     * @return float
+     */
+    protected function issuedQuantity(CarePlanActivity $activity): float
+    {
+        return MedicalEventsRepository::serviceRequest()->sumIssuedQuantityByActivity(
+            $activity->uuid,
+            array_values(array_diff(MedicalEventsRequestStatuses::EXCLUDED_FROM_ISSUED_SUM, ['draft', 'new'])),
+            $this->form->uuid === '' ? null : $this->form->uuid,
+        );
+    }
+
+    /**
+     * Issue the service request in the chosen encounter, which also decides whether the patient is transferred.
      *
      * @return void
      */
-    protected function initializeComponent(): void
+    public function updatedSelectedEncounterId(): void
     {
-        $encounter = $this->resolveEncounterModelForStandalone();
+        $this->reset('performerName', 'divisions');
+        $this->form->reset('performer', 'locationReference', 'performerType');
 
-        $this->form->patientUuid = $this->uuid;
-        $this->form->encounterUuid = $encounter->uuid;
-        $this->form->episodeUuid = (string) $encounter->episode?->value;
+        parent::updatedSelectedEncounterId();
 
-        $this->loadRequester($encounter);
-        $this->loadAuthMethods();
+        if ($this->form->performer !== '') {
+            $this->form->category = Form::TRANSFER_OF_CARE;
+        } elseif ($this->form->isTransferOfCare()) {
+            $this->form->category = '';
+        }
+    }
 
-        $destinationUuid = $encounter->transferDestinationUuid();
+    /**
+     * Fill the form from the encounter along with the legal entity the patient is transferred to.
+     *
+     * @return void
+     */
+    protected function loadEncounter(): void
+    {
+        parent::loadEncounter();
+
+        $destinationUuid = $this->resolveEncounterModelForStandalone()?->transferDestinationUuid();
 
         if ($destinationUuid !== null) {
             $this->form->performer = $destinationUuid;
@@ -273,52 +307,18 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     }
 
     /**
-     * Set the performer of the encounter as the requester, or the employee of the user when the encounter has none.
+     * Requested service from the catalog; a service that is no longer there is shown by its UUID.
      *
-     * @param  Encounter  $encounter
-     * @return void
+     * @return array{id: string, code: string, name: string, type: string}
      */
-    protected function loadRequester(Encounter $encounter): void
+    protected function requestedService(): array
     {
-        $requester = Employee::whereNotNull('uuid')->whereUuid($encounter->performer?->value)->first()
-            ?? Auth::user()->activeDoctorEmployee();
-
-        $this->requesterId = $requester?->id;
-        $this->divisionId = $requester?->division_id
-            ?? Division::whereNotNull('uuid')->whereUuid($encounter->division?->value)->value('id');
-
-        $this->form->requesterEmployeeUuid = (string) $requester?->uuid;
-        $this->form->requesterLegalEntityUuid = (string) $requester?->legalEntity?->uuid;
-    }
-
-    /**
-     * Get the authentication methods of the patient. The service request can be issued without informing the patient,
-     * so it stays available when eHealth does not return them.
-     *
-     * @return void
-     */
-    protected function loadAuthMethods(): void
-    {
-        try {
-            $authMethods = EHealth::person()->getAuthMethods($this->uuid)->validate();
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while getting authentication methods of the patient');
-
-            return;
-        } catch (ValidationException $exception) {
-            $this->handleOperationErrors($exception, 'Authentication methods of the patient are not valid');
-
-            return;
-        }
-
-        foreach ($authMethods as $authMethod) {
-            if (isset($authMethod['uuid'])) {
-                $this->authMethods[] = [
-                    'uuid' => $authMethod['uuid'],
-                    'label' => implode(' · ', array_filter([$authMethod['type'], $authMethod['phone_number'] ?? null])),
-                ];
-            }
-        }
+        return dictionary()->services()->flattened()->firstWhere('id', $this->form->serviceId) ?? [
+            'id' => $this->form->serviceId,
+            'code' => $this->form->serviceId,
+            'name' => __('encounters.service'),
+            'type' => $this->form->serviceType,
+        ];
     }
 
     /**
@@ -354,14 +354,24 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     /**
      * Rules the form has to meet to be stored, either as a draft or before it is signed.
      *
+     * @param  CarePlanActivity|null  $activity  Activity the service request is based on
      * @return array
      */
-    protected function rulesForStoring(): array
+    protected function rulesForStoring(?CarePlanActivity $activity = null): array
     {
-        return $this->form->rulesForStoring(
-            array_column($this->divisions, 'uuid'),
-            array_keys($this->specialities),
-        );
+        $rules = $this->form->rulesForStoring(array_column($this->divisions, 'uuid'), array_keys($this->specialities));
+
+        if ($activity === null) {
+            return $rules;
+        }
+
+        $rules = [...$rules, ...$this->form->rulesForActivity($activity)];
+
+        if ($this->remainingQuantity !== null) {
+            $rules['quantity'][] = 'max:' . $this->remainingQuantity;
+        }
+
+        return $rules;
     }
 
     /**
@@ -390,9 +400,18 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
      */
     protected function storeDraft(): ?ServiceRequestRequest
     {
+        $activity = $this->isInCarePlan ? $this->findActivity() : null;
+
+        if ($this->isInCarePlan && $activity === null) {
+            Session::flash('error', __('referrals.activity_required'));
+
+            return null;
+        }
+
+        $this->remainingQuantity = $activity === null ? null : $this->remainingQuantity($activity);
         $this->form->fillPermittedResources();
 
-        if ($this->validateForm($this->rulesForStoring()) === null) {
+        if ($this->validateForm($this->rulesForStoring($activity)) === null) {
             return null;
         }
 
@@ -409,25 +428,6 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
         }
 
         return $serviceRequest;
-    }
-
-    /**
-     * Log an error of an eHealth operation other than a refusal of eHealth and show it to the user.
-     *
-     * @param  Throwable  $exception
-     * @param  string  $logMessage
-     * @param  string|null  $flashMessage  Message shown instead of the default one
-     * @return void
-     */
-    protected function handleOperationErrors(Throwable $exception, string $logMessage, ?string $flashMessage = null): void
-    {
-        Log::channel('e_health_errors')->error($logMessage, [
-            'class' => static::class,
-            'exception' => $exception::class,
-            'error_message' => $exception->getMessage(),
-        ]);
-
-        Session::flash('error', $flashMessage ?? __('referrals.messages.operation_failed'));
     }
 
     public function render(): View

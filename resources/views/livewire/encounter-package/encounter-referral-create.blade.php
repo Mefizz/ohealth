@@ -76,13 +76,16 @@
                     data-referral-prototype-form
                 @endif
             >
-                @if (!$prototypeEnabled)
+                @if (!$prototypeEnabled && $encounterId !== null)
                     <p class="mb-6 text-sm text-gray-600 dark:text-gray-300" data-referral-encounter-number>
                         {{ __('encounters.eprescription.encounter_number', ['number' => $encounterId]) }}
                     </p>
                 @endif
                 @if ($isReadonly ?? false)
                     <p role="status">{{ $summary }}</p>
+                @endif
+                @if (!$prototypeEnabled && isset($isInCarePlan))
+                    @include('livewire.clinical-request.parts.context')
                 @endif
                 @include('livewire.encounter-package.parts.encounter-referral-form', [
                     'encounterReturnUrl' => $this->encounterUrl, 'referralReadonly' => $isReadonly ?? false,

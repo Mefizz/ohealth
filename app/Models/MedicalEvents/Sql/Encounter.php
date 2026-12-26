@@ -10,6 +10,7 @@ use App\Enums\CarePlanTermsOfService;
 use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Models\EhealthLink;
+use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\Preperson;
@@ -444,6 +445,26 @@ class Encounter extends Model implements SubmittedToEHealth
     {
         return $query->orderByRaw('COALESCE(ehealth_updated_at, updated_at) DESC')
             ->orderByDesc('id');
+    }
+
+    /**
+     * Filter the encounters performed by one of the user's employees in the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function performedByUser(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereHas(
+            'performer',
+            static fn (Builder $identifier): Builder => $identifier->whereIn(
+                'value',
+                Employee::forUserInLegalEntity($user, $legalEntity)->pluck('uuid')
+            )
+        );
     }
 
     /**

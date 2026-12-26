@@ -239,6 +239,28 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     }
 
     /**
+     * UUID of the requested service, medication or device. It is kept as a reference; the column holds it only
+     * in the activities stored before the references.
+     *
+     * @return string|null
+     */
+    public function productUuid(): ?string
+    {
+        return $this->productReferenceIdentifier?->value ?? $this->productReference;
+    }
+
+    /**
+     * Quantity the activity sets, null when it sets none. It is kept as a related record; the column holds it only
+     * in the activities stored before those records.
+     *
+     * @return float|null
+     */
+    public function plannedQuantity(): ?float
+    {
+        return $this->quantityQuantity?->value ?? $this->quantity;
+    }
+
+    /**
      * Whether the activity is signed in eHealth and still carried out, so that requests can be based on it.
      * Activities received from eHealth keep its spelling of the status in progress.
      *

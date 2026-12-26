@@ -65,6 +65,7 @@ use App\Livewire\Procedure\ProcedureIndex;
 use App\Livewire\Procedure\ProcedureView;
 use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestCreate;
 use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestEdit;
+use App\Livewire\ServiceRequestRequest\PatientServiceRequestRequestCreate;
 use App\Livewire\ServiceRequestRequest\ServiceRequestRequestEdit;
 use App\Livewire\Specimen\SpecimenCreate;
 use App\Livewire\Specimen\SpecimenEdit;
@@ -84,6 +85,7 @@ use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Immunization;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\MedicalEvents\Sql\Procedure;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Person\Person;
 use App\Models\Person\PersonRequest;
@@ -165,6 +167,9 @@ Route::prefix('persons')->whereNumber('person')
                 Route::get('/prescription-requests/{requestId}', PatientPrescriptionRequestView::class)
                     ->name('prescription-requests.view');
                 Route::get('/referrals', PatientReferrals::class)->name('referrals');
+                Route::get('/referrals/create', PatientServiceRequestRequestCreate::class)
+                    ->can('updateAny', [ServiceRequestRequest::class, 'legalEntity'])
+                    ->name('referrals.create');
                 Route::get('/referrals/{serviceRequest}/edit', ServiceRequestRequestEdit::class)
                     ->whereNumber('serviceRequest')
                     ->can('update', ['serviceRequest', 'person', 'legalEntity'])

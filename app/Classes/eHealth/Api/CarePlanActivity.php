@@ -23,6 +23,24 @@ use Symfony\Component\HttpFoundation\Response;
 class CarePlanActivity extends PatientApiBase
 {
     /**
+     * Check the medical programs of an activity before it is created.
+     *
+     * @param  string  $patientId
+     * @param  string  $carePlanId
+     * @param  array{activity: array, programs: list<array>}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     *
+     * @see https://docs-preprod.ehealth.gov.ua/medical-events/tag/care-plan/POST/api/patients/%7Bpatient_id%7D/care_plans/%7Bcare_plan_id%7D/activities/prequalify
+     */
+    public function prequalify(string $patientId, string $carePlanId, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePrograms(...));
+
+        return $this->post(self::URL . "/$patientId/care_plans/$carePlanId/activities/prequalify", $payload);
+    }
+
+    /**
      * Create an activity of the care plan from its signed content.
      *
      * @param  string  $patientId

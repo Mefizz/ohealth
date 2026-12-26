@@ -34,6 +34,7 @@ use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\ObjectMapper\ObjectMapperInterface;
@@ -965,6 +966,39 @@ class ServiceRequestRequestRepository extends BaseRepository
         });
     }
 
+    /**
+     * Signed content of the service request that waits for the activity it is based on, null once it has been sent.
+     *
+     * @param  EhealthLink  $link
+     * @return string|null
+     */
+    public function pendingSignedContent(EhealthLink $link): ?string
+    {
+        $signedContent = data_get($link->job->request_data, 'operationContext.signedContent');
+
+        return $link->href === null && $signedContent !== null ? Crypt::decryptString($signedContent) : null;
+    }
+
+    /**
+     * Keep the job eHealth processes the service request with. The signed content is not needed any more.
+     *
+     * @param  EhealthLink  $link
+     * @param  array  $responseData
+     * @param  string  $href
+     * @return void
+     * @throws Throwable
+     */
+    public function trackSubmission(EhealthLink $link, array $responseData, string $href): void
+    {
+        $this->storageTransaction(static function () use ($link, $responseData, $href): void {
+            $link->job->update([
+                'request_data' => Arr::except($link->job->request_data, 'operationContext.signedContent'),
+                'response_data' => $responseData,
+            ]);
+            $link->update(['href' => $href]);
+        });
+    }
+
     public function finishSubmission(EhealthLink $link, array $jobData): bool
     {
         return $this->storageTransaction(function () use ($link, $jobData): bool {
@@ -1008,7 +1042,11 @@ class ServiceRequestRequestRepository extends BaseRepository
                 }
             }
             $status = $processed ? JobStatus::PROCESSED->value : JobStatus::FAILED->value;
-            $link->job()->update(['status' => $status, 'response_data' => $jobData]);
+            $link->job()->update([
+                'status' => $status,
+                'request_data' => Arr::except($link->job->request_data, 'operationContext.signedContent'),
+                'response_data' => $jobData,
+            ]);
             $link->update([
                 'status' => $status,
                 'error' => $processed ? null : (is_array($jobData['error'] ?? null) ? $jobData['error'] : ['message' => $jobData['error'] ?? __('errors.ehealth.messages.request_error')]),

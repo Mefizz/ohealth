@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Livewire\ServiceRequestRequest\Forms;
 
 use App\Dto\ServiceRequest\DraftForm as DraftFormData;
+use App\Enums\CarePlanActivityKind;
 use App\Enums\ResourceType;
 use App\Livewire\ClinicalRequest\Forms\ClinicalRequestDraftForm;
+use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
@@ -99,6 +101,26 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
     public string $performerType = '';
 
     /**
+     * Service requests are based on the activities that request services.
+     *
+     * @return CarePlanActivityKind
+     */
+    public function activityKind(): CarePlanActivityKind
+    {
+        return CarePlanActivityKind::SERVICE_REQUEST;
+    }
+
+    /**
+     * Requested service or group of services.
+     *
+     * @return array{uuid: string, type: string}
+     */
+    public function requestedProduct(): array
+    {
+        return ['uuid' => $this->serviceId, 'type' => $this->serviceType];
+    }
+
+    /**
      * Whether the service request transfers the patient to another legal entity.
      *
      * @return bool
@@ -164,7 +186,6 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
 
     /**
      * Fill the draft from the activity of a care plan: its service, program, quantity, grounds and scheduled period.
-     * The period starts no earlier than in half an hour, so that the service request can be signed in time.
      *
      * @param  CarePlanActivity  $activity
      * @param  float|null  $remainingQuantity  Quantity left for new service requests, null when the activity sets none
@@ -193,19 +214,15 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
             ->all();
 
         $scheduledPeriod = data_get(Repository::carePlanActivity()->getResource($activity), 'detail.scheduledPeriod', []);
-        $earliestStart = CarbonImmutable::now()->addMinutes(30)->startOfMinute();
-        $start = isset($scheduledPeriod['start'])
-            ? CarbonImmutable::parse($scheduledPeriod['start'])->setTimezone(config('app.timezone'))
-            : null;
-        $start = $start !== null && $start->greaterThan($earliestStart) ? $start : $earliestStart;
-        $end = isset($scheduledPeriod['end'])
-            ? CarbonImmutable::parse($scheduledPeriod['end'])->setTimezone(config('app.timezone'))
-            : $start->addMonths(3);
 
-        $this->startedAt = $start->format(config('app.date_format'));
-        $this->startTime = $start->format('H:i');
-        $this->endedAt = $end->format(config('app.date_format'));
-        $this->endTime = $end->format('H:i');
+        $this->fillPeriod(
+            isset($scheduledPeriod['start'])
+                ? CarbonImmutable::parse($scheduledPeriod['start'])->setTimezone(config('app.timezone'))
+                : null,
+            isset($scheduledPeriod['end'])
+                ? CarbonImmutable::parse($scheduledPeriod['end'])->setTimezone(config('app.timezone'))
+                : null,
+        );
     }
 
     /**
@@ -223,6 +240,21 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
         return [
             'serviceId' => ['required', 'uuid', Rule::in([(string) $activity->productUuid()])],
             'programId' => $programId === '' ? ['prohibited'] : ['required', Rule::in([$programId])],
+        ];
+    }
+
+    /**
+     * Rules a service request issued along with a new activity adds to the ones for storing: its period has to be within
+     * the one of the care plan, and the care plan has no open activity for the service.
+     *
+     * @param  CarePlan  $carePlan
+     * @return array
+     */
+    public function rulesForNewActivity(CarePlan $carePlan): array
+    {
+        return [
+            ...parent::rulesForNewActivity($carePlan),
+            'serviceId' => ['required', 'uuid', Rule::notIn($this->productsWithActivity($carePlan))],
         ];
     }
 
@@ -334,6 +366,9 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
         return [
             'encounterUuid.required' => __('referrals.encounter_required'),
             'serviceId.in' => __('referrals.activity_service_mismatch'),
+            'serviceId.not_in' => __('referrals.activity_already_exists'),
+            'startedAt.after_or_equal' => __('referrals.period_outside_care_plan'),
+            'endedAt.before_or_equal' => __('referrals.period_outside_care_plan'),
             'programId.required' => __('referrals.activity_program_mismatch'),
             'programId.in' => __('referrals.activity_program_mismatch'),
             'programId.prohibited' => __('referrals.activity_program_mismatch'),

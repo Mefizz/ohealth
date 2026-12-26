@@ -52,11 +52,16 @@
                     @disabled($carePlanId === '')
                 >
                     <option value="">{{ __('forms.select') }}</option>
+                    @if ($this->isNewActivityAllowed)
+                        <option value="{{ $this::NEW_ACTIVITY }}">{{ __('referrals.new_activity') }}</option>
+                    @endif
                     @foreach ($this->activities as $activity)
                         <option value="{{ $activity['id'] }}">{{ $activity['label'] }}</option>
                     @endforeach
                 </select>
-                @if ($carePlanId !== '' && $this->activities === [])
+                @if ($activityId === $this::NEW_ACTIVITY)
+                    <p class="mt-1 text-xs text-gray-500">{{ __('referrals.new_activity_hint') }}</p>
+                @elseif ($carePlanId !== '' && $this->activities === [])
                     <p class="mt-1 text-xs text-gray-500">{{ __('referrals.no_eligible_activities') }}</p>
                 @endif
                 @if ($remainingQuantity !== null)

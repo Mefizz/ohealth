@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Livewire\ClinicalRequest;
 
 use App\Classes\eHealth\EHealth;
+use App\Dto\CarePlanActivity\Model as CarePlanActivityData;
+use App\Enums\CarePlanStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Enums\ResourceType;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -16,10 +18,14 @@ use App\Models\CarePlanActivity;
 use App\Models\Division;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Repositories\Repository;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -36,6 +42,11 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
      * Number of the latest encounters offered on the patient page.
      */
     protected const int ENCOUNTERS_LIMIT = 50;
+
+    /**
+     * Value of the activity field that adds a new activity to the care plan along with the request.
+     */
+    public const string NEW_ACTIVITY = 'new';
 
     /**
      * Encounter chosen on the patient page.
@@ -59,11 +70,19 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     public string $carePlanId = '';
 
     /**
-     * Local ID of the chosen activity of the care plan.
+     * Local ID of the chosen activity of the care plan, or the value adding a new one.
      *
      * @var string
      */
     public string $activityId = '';
+
+    /**
+     * Local ID of the unsigned activity stored along with the draft, null when the draft has none.
+     *
+     * @var int|null
+     */
+    #[Locked]
+    public ?int $draftActivityId = null;
 
     /**
      * Quantity of the activity left for new requests, null when the activity sets no quantity.
@@ -103,13 +122,6 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
      * @return ClinicalRequestDraftForm
      */
     abstract protected function draftForm(): ClinicalRequestDraftForm;
-
-    /**
-     * Kind of the care plan activities the request can be based on.
-     *
-     * @return string
-     */
-    abstract protected function activityKind(): string;
 
     /**
      * Fill the form from the chosen activity.
@@ -196,6 +208,17 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     }
 
     /**
+     * Whether the user can add a new activity to the chosen care plan along with the request.
+     *
+     * @return bool
+     */
+    #[Computed]
+    public function isNewActivityAllowed(): bool
+    {
+        return $this->isInCarePlan && $this->findCarePlanForActivity() !== null;
+    }
+
+    /**
      * Issue the request in the chosen encounter.
      *
      * @return void
@@ -236,12 +259,18 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     }
 
     /**
-     * Base the request on the chosen activity.
+     * Base the request on the chosen activity or on a new one.
      *
      * @return void
      */
     public function updatedActivityId(): void
     {
+        if ($this->activityId === self::NEW_ACTIVITY) {
+            $this->startNewActivity();
+
+            return;
+        }
+
         $activity = $this->findActivity();
 
         if ($activity === null) {
@@ -250,13 +279,46 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
             return;
         }
 
-        $this->draftForm()->basedOn = [
-            ['uuid' => (string) $activity->carePlan->uuid, 'type' => ResourceType::CARE_PLAN->value],
-            ['uuid' => (string) $activity->uuid, 'type' => ResourceType::ACTIVITY->value],
-        ];
+        $this->baseOn($activity->carePlan, (string) $activity->uuid);
         $this->remainingQuantity = $this->remainingQuantity($activity);
         $this->fillFromActivity($activity);
         $this->resetValidation();
+    }
+
+    /**
+     * Base the request on a new activity of the chosen care plan. The service and the program are chosen on the page.
+     *
+     * @return void
+     */
+    protected function startNewActivity(): void
+    {
+        $carePlan = $this->findCarePlanForActivity();
+
+        if ($carePlan === null) {
+            $this->clearActivity();
+
+            return;
+        }
+
+        $this->baseOn($carePlan, $this->draftActivity($carePlan)?->uuid ?? Str::uuid()->toString());
+        $this->remainingQuantity = null;
+        $this->draftForm()->fitPeriodInto($carePlan);
+        $this->resetValidation();
+    }
+
+    /**
+     * Refer the request to the activity of the care plan.
+     *
+     * @param  CarePlan  $carePlan
+     * @param  string  $activityUuid
+     * @return void
+     */
+    protected function baseOn(CarePlan $carePlan, string $activityUuid): void
+    {
+        $this->draftForm()->basedOn = [
+            ['uuid' => (string) $carePlan->uuid, 'type' => ResourceType::CARE_PLAN->value],
+            ['uuid' => $activityUuid, 'type' => ResourceType::ACTIVITY->value],
+        ];
     }
 
     /**
@@ -357,10 +419,13 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
             ->whereIn('care_plan_id', $this->eligibleCarePlans()->select('id'))
             ->first();
 
+        $isDraft = $activity?->isDraft() ?? false;
+
         $this->isInCarePlan = true;
         $this->carePlanId = (string) $activity?->carePlanId;
-        $this->activityId = (string) $activity?->id;
-        $this->remainingQuantity = $activity === null ? null : $this->remainingQuantity($activity);
+        $this->activityId = $isDraft ? self::NEW_ACTIVITY : (string) $activity?->id;
+        $this->draftActivityId = $isDraft ? $activity->id : null;
+        $this->remainingQuantity = $activity === null || $isDraft ? null : $this->remainingQuantity($activity);
     }
 
     /**
@@ -389,15 +454,45 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     }
 
     /**
-     * Care plans of the patient that accept requests and that the user can read.
+     * Care plans of the patient that accept requests and that the user can read, along with the ones the user can add
+     * a new activity to.
      *
      * @return Builder<CarePlan>
      */
     protected function eligibleCarePlans(): Builder
     {
         return CarePlan::wherePersonId($this->personId)
-            ->openForRequests()
-            ->readableFor(Auth::user(), legalEntity());
+            ->where(static fn(Builder $carePlan): Builder => $carePlan
+                ->where(static fn(Builder $readable): Builder => $readable
+                    ->openForRequests()
+                    ->readableFor(Auth::user(), legalEntity()))
+                ->orWhere(static fn(Builder $writable): Builder => $writable
+                    ->openForActivities()
+                    ->writableFor(Auth::user(), legalEntity())));
+    }
+
+    /**
+     * Chosen care plan, null when the user cannot add a new activity to it.
+     *
+     * @return CarePlan|null
+     */
+    protected function findCarePlanForActivity(): ?CarePlan
+    {
+        return CarePlan::wherePersonId($this->personId)
+            ->openForActivities()
+            ->writableFor(Auth::user(), legalEntity())
+            ->find((int) $this->carePlanId);
+    }
+
+    /**
+     * Unsigned activity of the care plan stored along with the draft, null when there is no such activity.
+     *
+     * @param  CarePlan  $carePlan
+     * @return CarePlanActivity|null
+     */
+    protected function draftActivity(CarePlan $carePlan): ?CarePlanActivity
+    {
+        return $carePlan->activities()->whereStatus(CarePlanStatus::DRAFT->value)->find($this->draftActivityId);
     }
 
     /**
@@ -418,7 +513,7 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
      */
     protected function isActivityEligible(CarePlanActivity $activity): bool
     {
-        return $activity->resolvedKind() === $this->activityKind() && $activity->isOpenForRequests();
+        return $activity->resolvedKind() === $this->draftForm()->activityKind()->value && $activity->isOpenForRequests();
     }
 
     /**
@@ -454,6 +549,41 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
         return $plannedQuantity === null
             ? null
             : max(0.0, $plannedQuantity - $this->issuedQuantity($activity));
+    }
+
+    /**
+     * Store the draft of the request, along with the draft of the activity when a new one is added to the care plan.
+     * The activity stored with the previous version of the draft is deleted once the request is no longer based on it.
+     *
+     * @template TRequest of Model
+     * @param  CarePlan|null  $carePlan  Care plan a new activity is added to
+     * @param  Closure(): (TRequest|null)  $storeRequest
+     * @return TRequest|null
+     * @throws Throwable
+     */
+    protected function storeWithActivity(?CarePlan $carePlan, Closure $storeRequest): ?Model
+    {
+        $activity = $carePlan === null
+            ? null
+            : ($this->draftActivity($carePlan) ?? new CarePlanActivity(['care_plan_id' => $carePlan->id]));
+
+        $request = $activity === null
+            ? $storeRequest()
+            : Repository::carePlanActivity()->saveWithRequest(
+                objectMapper()->map($this->draftForm(), CarePlanActivityData::class),
+                $activity->fill(['author_id' => $this->requesterId]),
+                $storeRequest,
+            );
+
+        if ($request !== null) {
+            if ($this->draftActivityId !== null && $this->draftActivityId !== $activity?->id) {
+                Repository::carePlanActivity()->deleteById($this->draftActivityId);
+            }
+
+            $this->draftActivityId = $activity?->id;
+        }
+
+        return $request;
     }
 
     /**

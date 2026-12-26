@@ -1106,9 +1106,18 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
-    public function beginSubmission(CarePlan|CarePlanActivity $record, array $changes): EhealthLink
+    /**
+     * Mark the care plan or the activity as submitted before it is sent to eHealth.
+     *
+     * @param  CarePlan|CarePlanActivity  $record
+     * @param  array  $changes
+     * @param  array  $operationContext  Data the result of the submission is processed with
+     * @return EhealthLink
+     * @throws ValidationException When the previous submission is not finished yet
+     */
+    public function beginSubmission(CarePlan|CarePlanActivity $record, array $changes, array $operationContext = []): EhealthLink
     {
-        return $this->storageTransaction(function () use ($record, $changes) {
+        return $this->storageTransaction(function () use ($record, $changes, $operationContext) {
             $record = $record->newQuery()->whereKey($record->id)->lockForUpdate()->firstOrFail();
             if ($this->hasPendingSubmission($record)) {
                 throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
@@ -1116,7 +1125,11 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
             $resource = $record instanceof CarePlan ? $this->getResource($record->id) : Repository::carePlanActivity()->getResource($record->id);
 
-            return RemoteEHealthLinksProcessing::startSubmission($record, ['changes' => $changes, 'resource' => $resource]);
+            return RemoteEHealthLinksProcessing::startSubmission($record, [
+                'changes' => $changes,
+                'resource' => $resource,
+                'operationContext' => $operationContext,
+            ]);
         });
     }
 

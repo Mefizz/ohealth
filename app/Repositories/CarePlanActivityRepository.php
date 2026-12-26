@@ -6,6 +6,8 @@ namespace App\Repositories;
 
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Dto\CarePlanActivity\Model as CarePlanActivityData;
+use Closure;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
 use App\Core\Arr;
 use App\Models\CarePlan;
@@ -67,6 +69,34 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
             $this->syncPivot($activity, 'outcomeConcepts', $this->syncCodeableConcepts($activity, $data->outcomeConcepts, 'outcomeConcepts'));
 
             return $activity;
+        });
+    }
+
+    /**
+     * Store the draft of an activity together with the draft of the request based on it.
+     * Neither is stored when the request can no longer be changed or the activity is being submitted.
+     *
+     * @template TRequest of Model
+     * @param  CarePlanActivityData  $data
+     * @param  CarePlanActivity  $activity
+     * @param  Closure(): (TRequest|null)  $storeRequest
+     * @return TRequest|null
+     * @throws Throwable
+     */
+    public function saveWithRequest(CarePlanActivityData $data, CarePlanActivity $activity, Closure $storeRequest): ?Model
+    {
+        return $this->storageTransaction(function () use ($data, $activity, $storeRequest): ?Model {
+            if ($activity->exists && Repository::carePlan()->hasPendingSubmission($activity)) {
+                return null;
+            }
+
+            $request = $storeRequest();
+
+            if ($request !== null) {
+                $this->save($data, $activity);
+            }
+
+            return $request;
         });
     }
 

@@ -349,6 +349,7 @@ class CarePlanServiceRequestRequest extends Component
 
         $this->form->patientUuid = (string) $carePlan->person->uuid;
         $this->form->encounterUuid = (string) $encounter?->uuid;
+        $this->form->episodeUuid = (string) $encounter?->episode?->value;
         $this->form->requesterEmployeeUuid = (string) $requester?->uuid;
         $this->form->requesterLegalEntityUuid = (string) $requester?->legalEntity?->uuid;
         $this->form->basedOn = [
@@ -451,8 +452,8 @@ class CarePlanServiceRequestRequest extends Component
     }
 
     /**
-     * Validate the form against the remaining quantity of the activity and store the draft,
-     * flashing the reason when it is not stored.
+     * Fill the resources the performer gets access to, validate the form against the remaining quantity
+     * of the activity and store the draft, flashing the reason when it is not stored.
      *
      * @return ServiceRequestRequest|null
      */
@@ -467,6 +468,7 @@ class CarePlanServiceRequestRequest extends Component
         }
 
         $this->remainingQuantity = $this->remainingQuantity($activity);
+        $this->form->fillPermittedResources();
         $rules = $this->form->rulesForStoring();
 
         if ($this->remainingQuantity !== null) {

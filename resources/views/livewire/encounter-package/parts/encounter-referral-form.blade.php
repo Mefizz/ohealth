@@ -371,7 +371,7 @@
                     <select
                         id="encounterReferralCategory"
                         class="input-select peer w-full"
-                        wire:model="form.category"
+                        wire:model.live="form.category"
                         @disabled($form->performer !== '')
                     >
                         @if ($form->serviceType === ResourceType::SERVICE_GROUP->value)
@@ -631,6 +631,9 @@
                         >{{ __('encounters.referral_performer_division') }}</label>
                         <x-input-error for="form.locationReference" />
                     </div>
+                @endif
+
+                @if ($form->performer !== '' || $form->isHospitalization())
                     <div class="form-group group">
                         <select
                             id="encounterReferralPerformerType"
@@ -648,14 +651,13 @@
                         </select>
                         <label
                             for="encounterReferralPerformerType"
-                            class="label border-0!"
+                            @class(['label border-0!', 'required' => $form->isHospitalization()])
                         >{{ __('encounters.referral_performer_speciality') }}</label>
                         <x-input-error for="form.performerType" />
                         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                            {{ __('encounters.referral_recipient_speciality_help') }}
+                            {{ $form->isHospitalization() ? __('referrals.hospitalization_speciality_help') : __('encounters.referral_recipient_speciality_help') }}
                         </p>
                     </div>
-
                 @endif
 
                 @unless ($referralPrototypeEnabled)

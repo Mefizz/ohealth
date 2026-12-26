@@ -16,7 +16,8 @@ use Symfony\Component\ObjectMapper\Attribute\Map;
  * Service request create payload in the format expected by the eHealth API.
  * Properties without #[Map] are taken from the form property with the same name.
  * The form has no status, so the service request is created as active.
- * The performer is sent only when the patient is transferred to another legal entity.
+ * The performer is sent only when the patient is transferred to another legal entity,
+ * its speciality also when the patient is referred to hospitalization.
  */
 #[Map(source: ServiceRequestDraftForm::class)]
 class Ehealth
@@ -62,11 +63,15 @@ class Ehealth
     #[Map(source: 'supportingInfo', transform: [ReferenceEhealth::class, 'resources'])]
     public array $supportingInfo = [];
 
+    /** @var list<ReferenceEhealth> */
+    #[Map(source: 'permittedResources', transform: [ReferenceEhealth::class, 'resources'])]
+    public array $permittedResources = [];
+
     public ?string $note = null;
 
     public ?string $patientInstruction = null;
 
-    /** @var array{value: float, system: string, code: string} */
+    /** @var array{value: int|float, system: string, code: string} */
     #[Map(source: 'quantity', transform: [self::class, 'quantity'])]
     public array $quantity;
 
@@ -122,15 +127,21 @@ class Ehealth
     }
 
     /**
-     * Number of services from the form in the units it is counted in.
+     * Number of services from the form in the units it is counted in; a whole number is sent as an integer.
      *
      * @param  int|float|string  $quantity
      * @param  ServiceRequestDraftForm  $form
-     * @return array{value: float, system: string, code: string}
+     * @return array{value: int|float, system: string, code: string}
      */
     public static function quantity(int|float|string $quantity, ServiceRequestDraftForm $form): array
     {
-        return ['value' => (float) $quantity, 'system' => $form->quantitySystem, 'code' => $form->quantityCode];
+        $value = (float) $quantity;
+
+        return [
+            'value' => fmod($value, 1.0) === 0.0 ? (int) $value : $value,
+            'system' => $form->quantitySystem,
+            'code' => $form->quantityCode,
+        ];
     }
 
     /**
@@ -184,7 +195,8 @@ class Ehealth
     }
 
     /**
-     * Speciality of the performer as a codeable concept, null unless the patient is transferred to another legal entity.
+     * Speciality of the performer as a codeable concept, null unless the patient is transferred to another legal entity
+     * or referred to hospitalization, or when no speciality is selected.
      *
      * @param  string  $performerType
      * @param  ServiceRequestDraftForm  $form
@@ -192,7 +204,7 @@ class Ehealth
      */
     public static function performerType(string $performerType, ServiceRequestDraftForm $form): ?CodeableConceptEhealth
     {
-        return $form->isTransferOfCare()
+        return ($form->isTransferOfCare() || $form->isHospitalization()) && $performerType !== ''
             ? CodeableConceptEhealth::map(['coding' => [['system' => 'SPECIALITY_TYPE', 'code' => $performerType]]])
             : null;
     }

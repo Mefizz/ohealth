@@ -94,6 +94,10 @@ class DraftForm
     #[Map(source: '[supportingInfo]', if: new IsNotNull())]
     public array $supportingInfo = [];
 
+    /** @var list<array{uuid: string, type: string}> */
+    #[Map(source: '[permittedReferences]', transform: [self::class, 'resources'])]
+    public array $permittedResources = [];
+
     #[Map(source: '[performer?][value]', if: new IsNotNull())]
     public string $performer = '';
 

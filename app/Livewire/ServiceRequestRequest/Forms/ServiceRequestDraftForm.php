@@ -173,9 +173,9 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
     public function fillFromActivity(CarePlanActivity $activity, ?float $remainingQuantity): void
     {
         $context = MedicalEventsRepository::serviceRequest()->activityContext($activity->uuid, $activity->carePlan->personId);
-        $service = dictionary()->services()->flattened()->firstWhere('id', $activity->productReference);
+        $service = dictionary()->services()->flattened()->firstWhere('id', $activity->productUuid());
 
-        $this->serviceId = (string) $activity->productReference;
+        $this->serviceId = (string) $activity->productUuid();
         $this->serviceType = $context['service_type'] ?? ResourceType::SERVICE->value;
         $this->category = $this->serviceType === ResourceType::SERVICE_GROUP->value
             ? ''
@@ -221,7 +221,7 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
         $programId = (string) ($context['program_id'] ?? '');
 
         return [
-            'serviceId' => ['required', 'uuid', Rule::in([(string) $activity->productReference])],
+            'serviceId' => ['required', 'uuid', Rule::in([(string) $activity->productUuid()])],
             'programId' => $programId === '' ? ['prohibited'] : ['required', Rule::in([$programId])],
         ];
     }

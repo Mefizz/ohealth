@@ -429,7 +429,13 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     protected function findActivity(): ?CarePlanActivity
     {
         $activity = $this->eligibleActivities()
-            ->with(['carePlan', 'productReferenceIdentifier', 'reasonReferences.type.coding', 'kindConcept.coding'])
+            ->with([
+                'carePlan',
+                'productReferenceIdentifier',
+                'quantityQuantity',
+                'reasonReferences.type.coding',
+                'kindConcept.coding',
+            ])
             ->find((int) $this->activityId);
 
         return $activity !== null && $this->isActivityEligible($activity) ? $activity : null;
@@ -443,9 +449,11 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
      */
     protected function remainingQuantity(CarePlanActivity $activity): ?float
     {
-        return $activity->quantity === null
+        $plannedQuantity = $activity->plannedQuantity();
+
+        return $plannedQuantity === null
             ? null
-            : max(0.0, $activity->quantity - $this->issuedQuantity($activity));
+            : max(0.0, $plannedQuantity - $this->issuedQuantity($activity));
     }
 
     /**

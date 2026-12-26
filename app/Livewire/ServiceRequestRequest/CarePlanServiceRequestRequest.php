@@ -257,6 +257,7 @@ class CarePlanServiceRequestRequest extends Component
                 'carePlan.encounter.performer',
                 'carePlan.encounter.division',
                 'productReferenceIdentifier',
+                'quantityQuantity',
                 'reasonReferences.type.coding',
             ])
             ->first();
@@ -389,7 +390,9 @@ class CarePlanServiceRequestRequest extends Component
      */
     protected function remainingQuantity(CarePlanActivity $activity): ?float
     {
-        if ($activity->quantity === null) {
+        $plannedQuantity = $activity->plannedQuantity();
+
+        if ($plannedQuantity === null) {
             return null;
         }
 
@@ -399,7 +402,7 @@ class CarePlanServiceRequestRequest extends Component
             $this->form->uuid === '' ? null : $this->form->uuid,
         );
 
-        return max(0.0, $activity->quantity - $issued);
+        return max(0.0, $plannedQuantity - $issued);
     }
 
     /**

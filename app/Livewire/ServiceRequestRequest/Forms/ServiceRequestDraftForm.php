@@ -185,17 +185,21 @@ class ServiceRequestDraftForm extends BaseForm
     }
 
     /**
-     * Specialities a patient can be referred to hospitalization with: the ones configured in eHealth,
-     * or every speciality when the configuration is not set locally.
+     * Specialities of the performer eHealth accepts for a transfer or for hospitalization; none for the other categories.
      *
      * @return array<string, string>
      */
-    public function hospitalizationSpecialityOptions(): array
+    public function performerSpecialityOptions(): array
     {
-        $specialities = dictionary()->basics()->byName('SPECIALITY_TYPE')->asCodeDescription();
-        $allowed = config('ehealth.service_request.hospitalization_speciality_types', []);
+        $allowed = match (true) {
+            $this->performer !== '' => config('ehealth.service_request.transfer_of_care_speciality_types'),
+            $this->isHospitalization() => config('ehealth.service_request.hospitalization_speciality_types'),
+            default => [],
+        };
 
-        return ($allowed === [] ? $specialities : $specialities->only($allowed))->all();
+        return $allowed === []
+            ? []
+            : dictionary()->basics()->byName('SPECIALITY_TYPE')->asCodeDescription()->only($allowed)->all();
     }
 
     /**
@@ -289,7 +293,7 @@ class ServiceRequestDraftForm extends BaseForm
             'locationReference' => $isTransfer ? ['required', Rule::in($divisionUuids)] : ['exclude'],
             'performerType' => match (true) {
                 $isTransfer => ['nullable', Rule::in($specialities)],
-                $this->isHospitalization() => ['required', Rule::in(array_keys($this->hospitalizationSpecialityOptions()))],
+                $this->isHospitalization() => ['required', Rule::in(array_keys($this->performerSpecialityOptions()))],
                 default => ['exclude'],
             },
         ];

@@ -190,7 +190,7 @@
                             <label class="label">{{ __('encounters.referral_performer_speciality') }}*</label>
                             <select class="input-select peer w-full" wire:model="form.performerType">
                                 <option value="">{{ __('forms.select') }}</option>
-                                @foreach ($form->hospitalizationSpecialityOptions() as $code => $label)
+                                @foreach ($form->performerSpecialityOptions() as $code => $label)
                                     <option value="{{ $code }}">{{ $label }}</option>
                                 @endforeach
                             </select>

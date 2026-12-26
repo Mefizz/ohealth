@@ -163,11 +163,7 @@ abstract class EncounterServiceRequestRequestComponent extends EncounterDocument
     #[Computed]
     public function specialities(): array
     {
-        return match (true) {
-            $this->form->performer !== '' => dictionary()->basics()->byName('SPECIALITY_TYPE')->asCodeDescription()->all(),
-            $this->form->isHospitalization() => $this->form->hospitalizationSpecialityOptions(),
-            default => [],
-        };
+        return $this->form->performerSpecialityOptions();
     }
 
     /**

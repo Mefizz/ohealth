@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanStatus;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
@@ -13,6 +14,8 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Period;
 use App\Models\Person\Person;
 use Eloquence\Behaviours\HasCamelCasing;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -83,6 +86,45 @@ class CarePlan extends Model implements SubmittedToEHealth
         return filled($this->requisition)
             ? __('care-plan.care_plan_with_number', ['number' => $this->requisition])
             : __('care-plan.care_plan');
+    }
+
+    /**
+     * Filter the care plans requests can be based on: active ones whose period has not ended.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function openForRequests(Builder $query): Builder
+    {
+        return $query->whereStatus(CarePlanStatus::ACTIVE->value)
+            ->where(static fn (Builder $period): Builder => $period
+                ->whereNull('period_end')
+                ->orWhereDate('period_end', '>=', today()));
+    }
+
+    /**
+     * Filter the care plans the user can read: the ones of the legal entity and the ones with an active approval,
+     * for reading or for writing, granted to an employee of the user or to the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function readableFor(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('care_plan:read')) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->where(static fn (Builder $readable): Builder => $readable
+            ->whereLegalEntityId($legalEntity->id)
+            ->orWhereIn('id', Approval::whereApprovableType(self::class)
+                ->active()
+                ->grantedToEmployeesOrLegalEntity($user, $legalEntity)
+                ->select('approvable_id')));
     }
 
     public function requiresFhirImport(): bool

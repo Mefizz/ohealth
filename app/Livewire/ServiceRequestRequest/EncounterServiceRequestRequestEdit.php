@@ -245,19 +245,4 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
             Session::flash('info', __('referrals.draft_found_for_signing'));
         }
     }
-
-    /**
-     * Requested service from the catalog; a service that is no longer there is shown by its UUID.
-     *
-     * @return array{id: string, code: string, name: string, type: string}
-     */
-    protected function requestedService(): array
-    {
-        return dictionary()->services()->flattened()->firstWhere('id', $this->form->serviceId) ?? [
-            'id' => $this->form->serviceId,
-            'code' => $this->form->serviceId,
-            'name' => __('encounters.service'),
-            'type' => $this->form->serviceType,
-        ];
-    }
 }

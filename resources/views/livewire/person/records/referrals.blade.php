@@ -35,6 +35,14 @@
     @endif
 
     <x-slot name="headerActions">
+        @if ($personId !== null)
+            @can('updateAny', [ServiceRequestRequest::class, legalEntity()])
+                <a
+                    href="{{ route('persons.referrals.create', ['legalEntity' => legalEntity(), 'person' => $personId]) }}"
+                    class="button-primary px-5 py-2 text-sm whitespace-nowrap"
+                >{{ __('referrals.new_referral') }}</a>
+            @endcan
+        @endif
         @can('search', ServiceRequestRequest::class)
             <x-buttons.sync
                 wire:click="sync"

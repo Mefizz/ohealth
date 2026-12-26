@@ -19,10 +19,7 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\MedicalEventsRequestStatuses;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Repositories\Repository;
-use App\Services\Dictionary\ServiceSearch;
 use App\Traits\LogsExceptions;
-use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
@@ -183,7 +180,8 @@ class CarePlanServiceRequestRequest extends Component
                 'document' => __('care-plan.document_type_service_referral'),
             ]));
         } else {
-            $this->fillFromActivity($carePlan, $activity);
+            $this->form->uuid = Str::uuid()->toString();
+            $this->form->fillFromActivity($activity, $this->remainingQuantity($activity));
         }
 
         if (!$this->isRequestable()) {
@@ -262,53 +260,6 @@ class CarePlanServiceRequestRequest extends Component
                 'reasonReferences.type.coding',
             ])
             ->first();
-    }
-
-    /**
-     * Fill a new draft from the activity: its service, program, quantity, grounds and scheduled period.
-     * The period starts no earlier than in half an hour, so that the service request can be signed in time.
-     *
-     * @param  CarePlan  $carePlan
-     * @param  CarePlanActivity  $activity
-     * @return void
-     */
-    protected function fillFromActivity(CarePlan $carePlan, CarePlanActivity $activity): void
-    {
-        $context = MedicalEventsRepository::serviceRequest()->activityContext($activity->uuid, $carePlan->personId);
-        $service = dictionary()->services()->flattened()->firstWhere('id', $activity->productReference);
-
-        $this->form->uuid = Str::uuid()->toString();
-        $this->form->serviceId = (string) $activity->productReference;
-        $this->form->serviceType = $context['service_type'] ?? ResourceType::SERVICE->value;
-        $this->form->category = $this->form->serviceType === ResourceType::SERVICE_GROUP->value
-            ? ''
-            : (ServiceSearch::requestCategory($service ?? []) ?? 'procedure');
-        $this->form->quantity = min($this->remainingQuantity($activity) ?? 1.0, 1.0);
-        $this->form->quantitySystem = $context['quantity_system'] ?? 'SERVICE_UNIT';
-        $this->form->quantityCode = $context['quantity_code'] ?? 'PIECE';
-        $this->form->programId = (string) ($context['program_id'] ?? '');
-        $this->form->reasonReference = $activity->reasonReferences
-            ->map(static fn(Identifier $identifier): array => [
-                'uuid' => $identifier->value,
-                'type' => DraftFormData::resourceType($identifier) ?: ResourceType::CONDITION->value,
-            ])
-            ->values()
-            ->all();
-
-        $scheduledPeriod = data_get(Repository::carePlanActivity()->getResource($activity), 'detail.scheduledPeriod', []);
-        $earliestStart = CarbonImmutable::now()->addMinutes(30)->startOfMinute();
-        $start = isset($scheduledPeriod['start'])
-            ? CarbonImmutable::parse($scheduledPeriod['start'])->setTimezone(config('app.timezone'))
-            : null;
-        $start = $start !== null && $start->greaterThan($earliestStart) ? $start : $earliestStart;
-        $end = isset($scheduledPeriod['end'])
-            ? CarbonImmutable::parse($scheduledPeriod['end'])->setTimezone(config('app.timezone'))
-            : $start->addMonths(3);
-
-        $this->form->startedAt = $start->format(config('app.date_format'));
-        $this->form->startTime = $start->format('H:i');
-        $this->form->endedAt = $end->format(config('app.date_format'));
-        $this->form->endTime = $end->format('H:i');
     }
 
     /**

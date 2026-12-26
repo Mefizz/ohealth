@@ -21,11 +21,16 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
     #[Locked]
     public int $legalEntityId;
 
+    /**
+     * Local ID of the encounter, null until it is chosen on a page opened without one.
+     *
+     * @var int|null
+     */
     #[Locked]
-    public int $encounterId;
+    public ?int $encounterId = null;
 
     #[Locked]
-    public string $encounterUuid;
+    public string $encounterUuid = '';
 
     public bool $showSignatureModal = false;
 
@@ -33,13 +38,23 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
 
     abstract protected function documentAbility(): string;
 
+    /**
+     * Whether the page can be opened without an encounter, which the user chooses there.
+     *
+     * @return bool
+     */
+    protected function isEncounterOptional(): bool
+    {
+        return false;
+    }
+
     public function mount(LegalEntity $legalEntity, ?Person $person = null, ?Preperson $preperson = null, ?Encounter $encounter = null): void
     {
-        abort_unless($person !== null && $preperson === null && $encounter !== null, 404);
+        abort_unless($person !== null && $preperson === null && ($encounter !== null || $this->isEncounterOptional()), 404);
         $this->legalEntityId = $legalEntity->id;
         $this->personId = $person->id;
-        $this->encounterId = $encounter->id;
-        $this->encounterUuid = $this->resolveEncounterModelForStandalone()->uuid;
+        $this->encounterId = $encounter?->id;
+        $this->encounterUuid = (string) $this->resolveEncounterModelForStandalone()?->uuid;
 
         parent::mount($legalEntity, $person);
     }
@@ -51,6 +66,10 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
 
     protected function resolveEncounterModelForStandalone(): ?Encounter
     {
+        if ($this->encounterId === null) {
+            return null;
+        }
+
         $encounter = Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
         $this->authorize($this->documentAbility(), [$encounter, $this->patient(), $this->legalEntityId]);
 
@@ -60,6 +79,10 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
     #[Computed]
     public function encounterUrl(): string
     {
+        if ($this->encounterId === null) {
+            return route('persons.referrals', ['legalEntity' => $this->legalEntityId, 'person' => $this->personId]);
+        }
+
         return route('persons.encounters.package.show', ['legalEntity' => $this->legalEntityId, 'person' => $this->personId, 'encounter' => $this->encounterId]);
     }
 

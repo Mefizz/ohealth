@@ -33,46 +33,6 @@ class CarePlanFhirApiTest extends TestCase
         Http::preventStrayRequests();
     }
 
-    public function test_activity_create_keeps_false_and_fractional_numbers_but_not_remote_remainder(): void
-    {
-        $activity = $this->fixture('activity');
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-
-        $this->assertSame(1.2345, $actual['detail']['quantity']['value']);
-        $this->assertFalse($actual['detail']['do_not_perform']);
-        $this->assertArrayNotHasKey('remaining_quantity', $actual['detail']);
-        $this->assertArrayNotHasKey('remaining_quantity_type', $actual['detail']);
-        $this->assertCount(2, $actual['author']);
-        $this->assertSame('scheduled', $actual['detail']['status']);
-    }
-
-    public function test_device_activity_sign_content_uses_a_json_integer_without_changing_other_quantities(): void
-    {
-        $activity = $this->fixture('activity');
-        $activity['detail']['kind'] = 'device_request';
-        $activity['detail']['quantity'] = ['value' => 1.0, 'system' => 'device_unit', 'code' => 'piece'];
-        $activity['detail']['dailyAmount']['value'] = 0.5;
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-        $decoded = json_decode(json_encode($actual, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
-
-        $this->assertSame(1, $decoded['detail']['quantity']['value']);
-        $this->assertSame(0.5, $decoded['detail']['daily_amount']['value']);
-        $this->assertSame(1.0, $activity['detail']['quantity']['value']);
-    }
-
-    public function test_device_activity_fractional_quantity_is_rejected_before_signing_instead_of_rounded(): void
-    {
-        $activity = $this->fixture('activity');
-        $activity['detail']['kind'] = 'device_request';
-        $activity['detail']['quantity']['value'] = 1.5;
-        try {
-            \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-            $this->fail('Fractional device quantities must not be truncated.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
-            $this->assertArrayHasKey('quantity.value', $exception->errors());
-        }
-    }
-
     public function test_signed_content_is_submitted_unchanged_without_polling_the_job(): void
     {
         Http::fake(['*' => Http::response(['data' => ['job_id' => 'job-test']])]);

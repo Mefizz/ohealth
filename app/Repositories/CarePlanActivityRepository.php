@@ -441,22 +441,19 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $this->update($activity, $data);
     }
 
-    public function deleteById(int $id): bool
+    /**
+     * Delete the activity with its quantities.
+     *
+     * @param  CarePlanActivity  $activity
+     * @return void
+     * @throws Throwable
+     */
+    public function delete(CarePlanActivity $activity): void
     {
-        return $this->storageTransaction(function () use ($id): bool {
-            $activity = CarePlanActivity::whereKey($id)->lockForUpdate()->first();
-            if (!$activity || $activity->status !== \App\Enums\CarePlanStatus::DRAFT->value || Repository::carePlan()->hasPendingSubmission($activity)) {
-                return false;
-            }
-            foreach (CarePlanActivityKind::cases() as $kind) {
-                if ($this->linkedDocuments([$activity->uuid], $kind->value)->isNotEmpty()) {
-                    return false;
-                }
-            }
+        $this->storageTransaction(static function () use ($activity): void {
+            $activity->delete();
             $activity->quantityQuantity?->delete();
             $activity->dailyAmountQuantity?->delete();
-
-            return (bool) $activity->delete();
         });
     }
 

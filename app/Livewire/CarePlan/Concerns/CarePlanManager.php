@@ -4,18 +4,11 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Concerns;
 
-use App\Traits\SynchronizesCarePlans;
-
-use App\Livewire\CarePlan\Forms\CarePlanActivityForm;
 use App\Classes\eHealth\EHealth;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Enums\CarePlanStatus;
-use App\Exceptions\Signature\SignatureException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\Repository;
-use App\Repositories\CarePlanRepository;
 use App\Services\MedicalEvents\CarePlanApprovalService;
 use App\Services\MedicalEvents\PatientApprovalService;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
@@ -38,9 +31,6 @@ use Illuminate\Support\Facades\Crypt;
 trait CarePlanManager
 {
     use HandlesCarePlanApprovalSms;
-
-    use SynchronizesCarePlans;
-    use SubmitsClinicalOperations;
 
     #[Locked]
     public bool $activateAfterSubmission = false;
@@ -92,68 +82,6 @@ trait CarePlanManager
         } catch (Throwable $exception) {
             report($exception);
             Session::flash('error', __('device-requests.messages.plan_details_unavailable'));
-        }
-    }
-
-    public function sign(
-        CarePlanRepository $repository,
-        CarePlanActivityRepository $activityRepository,
-        string $keyContainer = '',
-        string $password = ''
-    ): void {
-        $this->form->useSigningSecrets($keyContainer, $password);
-        $this->authorizeCarePlanWrite();
-
-        try {
-            $signingData = $this->form->validate($this->form->signingRules());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-            $this->setErrorBag($exception->validator->getMessageBag());
-
-            return;
-        }
-
-        if ($this->actionType === 'sign_activity') {
-            $this->signActivity($repository, $activityRepository, $signingData);
-        }
-    }
-
-    protected function signActivity(
-        CarePlanRepository $repository,
-        CarePlanActivityRepository $activityRepository,
-        array $signingData
-    ): void {
-        $this->authorizeCarePlanActivityWrite();
-        try {
-            $activity = $this->ownedActivity((int) $this->activityToSign);
-            if ($activity->status !== CarePlanStatus::DRAFT->value) {
-                throw ValidationException::withMessages(['activityToSign' => __('care-plan.activity_signed')]);
-            }
-            if (method_exists($this, 'getDeviceSignReadinessWarning')) {
-                $warning = $this->getDeviceSignReadinessWarning($activity);
-                if ($warning !== null) {
-                    throw ValidationException::withMessages(['activityToSign' => $warning]);
-                }
-            }
-            $resource = $activityRepository->getResource($activity->id);
-            $payload = CarePlanActivityForm::buildCreateContent($resource);
-            $signedContent = signatureService()->signData($payload, $signingData['knedp'], $signingData['keyContainer'], $signingData['password'], Auth::user()->party->taxId);
-            $result = $this->submitClinicalOperation($activity, ['status' => 'scheduled'], fn () => EHealth::carePlanActivity()->create($this->carePlan->person->uuid, $this->carePlan->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']));
-            if ($result === null) {
-                $this->redirectRoute('care-plans.activities.show', [legalEntity(), $this->carePlan->id, $activity->id], navigate: true);
-
-                return;
-            }
-            $this->syncPlanStatus();
-            $this->refreshCarePlan();
-            Session::flash('success', __('care-plan.activity_signed'));
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing care plan activity');
-        } catch (Throwable $exception) {
-            report($exception);
-            Session::flash('error', $exception instanceof EHealthValidationException ? $exception->getFormattedMessage() : ($exception instanceof ValidationException ? $exception->validator->errors()->first() : __('care-plan.unexpected_error')));
-        } finally {
-            $this->showSignatureModal = false;
         }
     }
 
@@ -458,21 +386,5 @@ trait CarePlanManager
             $batch !== null && !$batch->hasFailures() && !$batch->cancelled() ? 'success' : 'error',
             __($batch !== null && !$batch->hasFailures() && !$batch->cancelled() ? 'care-plan.data_synced' : 'care-plan.sync_error')
         );
-    }
-
-    public function syncPlanStatus(): bool
-    {
-        try {
-            $this->synchronizeResources([['id' => $this->carePlan->uuid]], $this->carePlan->personId, $this->carePlan->legalEntityId, $this->carePlan->person->uuid);
-            app(CarePlanApprovalService::class)->syncForCarePlan($this->carePlan);
-            $this->refreshCarePlan();
-            $this->dispatch('refreshApprovals');
-
-            return true;
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return false;
-        }
     }
 }

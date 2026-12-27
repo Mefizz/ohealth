@@ -164,6 +164,24 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
                 ->whereStatus(JobStatus::PENDING->value));
     }
 
+    /**
+     * Filter the unsigned drafts the user can change: the ones of the care plans the user manages activities of,
+     * without a submission eHealth is still processing.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function draftFor(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereStatus(CarePlanStatus::DRAFT->value)
+            ->whereIn('care_plan_id', CarePlan::activitiesManageableBy($user, $legalEntity)->select('id'))
+            ->whereDoesntHave('ehealthLinks', static fn(Builder $link): Builder => $link
+                ->whereStatus(JobStatus::PENDING->value));
+    }
+
     public function quantityQuantity(): BelongsTo
     {
         return $this->belongsTo(Quantity::class, 'quantity_id');
@@ -362,11 +380,47 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Whether the draft has everything eHealth requires of an activity: an author, one requested product, either
+     * a resource or a type of a device, and a whole number of devices.
+     *
+     * @return bool
+     */
+    public function isComplete(): bool
+    {
+        return $this->authorReferences->isNotEmpty()
+            && ($this->productReferenceIdentifier === null) !== ($this->productConcept === null)
+            && ($this->resolvedKind() !== CarePlanActivityKind::DEVICE_REQUEST->value
+                || fmod($this->quantityQuantity?->value ?? 0.0, 1.0) === 0.0);
+    }
+
+    /**
+     * Whether some prescription, service request or device request is based on the activity.
+     *
+     * @return bool
+     */
+    public function hasRequests(): bool
+    {
+        return $this->requests()->exists();
+    }
+
+    /**
      * Whether a prescription, a service request or a device request based on the activity is not finished yet.
      *
      * @return bool
      */
     public function hasOpenRequests(): bool
+    {
+        return $this->requests()
+            ->whereNotIn(DB::raw('lower(status)'), self::CLOSED_REQUEST_STATUSES)
+            ->exists();
+    }
+
+    /**
+     * Requests of the kind of the activity based on it.
+     *
+     * @return Builder<MedicationRequestRequest>|Builder<DeviceRequestRequest>|Builder<ServiceRequestRequest>
+     */
+    protected function requests(): Builder
     {
         $requests = match ($this->resolvedKind()) {
             CarePlanActivityKind::MEDICATION_REQUEST->value => MedicationRequestRequest::query(),
@@ -374,9 +428,7 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
             default => ServiceRequestRequest::query(),
         };
 
-        return $requests->whereRelation('basedOn', 'value', $this->uuid)
-            ->whereNotIn(DB::raw('lower(status)'), self::CLOSED_REQUEST_STATUSES)
-            ->exists();
+        return $requests->whereRelation('basedOn', 'value', $this->uuid);
     }
 
     /**

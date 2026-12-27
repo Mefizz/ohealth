@@ -105,6 +105,7 @@ class CarePlanActivityCompletion extends CarePlanActivityStatusComponent
                 $payload,
             ),
         );
+        $this->dispatch('care-plan-activity-updated');
     }
 
     /**

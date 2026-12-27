@@ -98,7 +98,7 @@
                 <button
                     type="button"
                     class="button-primary-outline"
-                    wire:click="openSignatureModal('sign_activity', {{ $activity->id }})"
+                    wire:click="$dispatch('sign-care-plan-activity', { activityId: {{ $activity->id }} })"
                 >
                     {{ __('care-plan.sign_activity') }}
                 </button>
@@ -169,6 +169,10 @@
         </div>
 
         @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-activity-submission
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-submission-' . $carePlan->id"
+            />
             <livewire:care-plan.activity.care-plan-activity-cancellation
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-activity-cancellation-' . $carePlan->id"
@@ -178,8 +182,6 @@
                 :key="'care-plan-activity-completion-' . $carePlan->id"
             />
         @endcan
-
-        @include('components.signature-modal', ['method' => 'sign'])
 
         @if ($isPolling)
             <div wire:poll.2s="checkApprovalJobStatus" class="hidden"></div>

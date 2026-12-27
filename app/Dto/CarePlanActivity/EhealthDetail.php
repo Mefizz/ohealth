@@ -38,6 +38,9 @@ class EhealthDetail
     #[Map(source: '[productReferenceIdentifier]', transform: [Ehealth::class, 'reference'])]
     public ?ReferenceEhealth $productReference = null;
 
+    #[Map(source: '[productConcept]', transform: [self::class, 'concept'])]
+    public ?CodeableConceptEhealth $productCodeableConcept = null;
+
     #[Map(source: '[programIdentifier]', transform: [Ehealth::class, 'reference'])]
     public ?ReferenceEhealth $program = null;
 
@@ -45,9 +48,25 @@ class EhealthDetail
     #[Map(source: '[quantityQuantity]', transform: [self::class, 'quantity'])]
     public ?array $quantity = null;
 
+    /** @var array{value: int|float, system: string|null, code: string|null}|null */
+    #[Map(source: '[dailyAmountQuantity]', transform: [self::class, 'quantity'])]
+    public ?array $dailyAmount = null;
+
+    #[Map(source: '[locationIdentifier]', transform: [Ehealth::class, 'reference'])]
+    public ?ReferenceEhealth $location = null;
+
+    #[Map(source: '[performerIdentifier]', transform: [Ehealth::class, 'reference'])]
+    public ?ReferenceEhealth $performer = null;
+
     /** @var array{start: string, end: string|null}|null */
     #[Map(source: '[scheduledPeriod]', transform: [self::class, 'period'])]
     public ?array $scheduledPeriod = null;
+
+    #[Map(source: '[scheduledTiming]')]
+    public ?array $scheduledTiming = null;
+
+    #[Map(source: '[scheduledString]')]
+    public ?string $scheduledString = null;
 
     /** @var list<ReferenceEhealth> */
     #[Map(source: '[reasonReferences]', transform: [Ehealth::class, 'references'])]
@@ -90,6 +109,17 @@ class EhealthDetail
                 : CarbonImmutable::parse($moment, 'UTC')->toIso8601ZuluString(),
             ['start' => $period->getRawOriginal('start'), 'end' => $period->getRawOriginal('end')],
         );
+    }
+
+    /**
+     * Stored codeable concept with its codes and dictionaries, null when the activity has none.
+     *
+     * @param  CodeableConcept|null  $concept
+     * @return CodeableConceptEhealth|null
+     */
+    public static function concept(?CodeableConcept $concept): ?CodeableConceptEhealth
+    {
+        return $concept === null ? null : (self::concepts(collect([$concept]))[0] ?? null);
     }
 
     /**

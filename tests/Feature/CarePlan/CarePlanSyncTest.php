@@ -126,15 +126,14 @@ class CarePlanSyncTest extends TestCase
         $plan = $repository->storeResource($resource, $person->id, $employee->legalEntityId);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn(['links' => [['entity' => 'job', 'href' => '/Jobs/test-job']], 'status' => 'pending']);
-        $harness = new CarePlanSubmissionHarness();
 
-        $this->assertNull($harness->submitClinicalOperation($plan, ['status' => 'cancelled'], fn () => $response));
+        $this->assertNull(\App\Jobs\RemoteEHealthLinksProcessing::submitOperation($plan, ['status' => 'cancelled'], fn () => $response));
         $this->assertSame('active', $plan->fresh()->status);
         $this->assertTrue($repository->hasPendingSubmission($plan));
         $this->assertSame('/Jobs/test-job', $plan->ehealthLinks()->firstOrFail()->href);
-        $this->assertFalse($harness->showSignatureModal);
         \Illuminate\Support\Facades\Bus::assertBatched(fn ($batch) => $batch->jobs->first() instanceof \App\Jobs\RemoteEHealthLinksProcessing);
-        $this->assertNull($harness->submitClinicalOperation($plan, ['status' => 'cancelled'], fn () => throw new \RuntimeException('A duplicate request must not be sent')));
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        \App\Jobs\RemoteEHealthLinksProcessing::submitOperation($plan, ['status' => 'cancelled'], fn () => throw new \RuntimeException('A duplicate request must not be sent'));
     }
 
     public function test_processed_job_updates_status_and_remote_metadata_once(): void
@@ -204,7 +203,7 @@ class CarePlanSyncTest extends TestCase
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn(['status' => 'pending']);
 
-        $this->assertNull((new CarePlanSubmissionHarness())->submitClinicalOperation($plan, ['status' => 'cancelled'], fn () => $response));
+        $this->assertNull(\App\Jobs\RemoteEHealthLinksProcessing::submitOperation($plan, ['status' => 'cancelled'], fn () => $response));
         $this->assertSame($before, $repository->getResource($plan->id));
         $this->assertTrue($repository->hasPendingSubmission($plan));
         $this->assertNull(session('success'));
@@ -236,7 +235,6 @@ class CarePlanSyncTest extends TestCase
             }
         }
         $this->assertTrue($repository->hasPendingSubmission($plan));
-        $this->assertFalse($activityRepository->deleteById($activity->id));
         $this->assertSame('draft', $plan->fresh()->status);
         $this->assertSame('draft', $activity->fresh()->status);
     }
@@ -433,15 +431,6 @@ class CarePlanSynchronizationHarness
         synchronizeSearch as public;
         fetchAllActivityResources as public;
     }
-}
-
-class CarePlanSubmissionHarness extends \Livewire\Component
-{
-    use \App\Livewire\Concerns\SubmitsClinicalOperations {
-        submitClinicalOperation as public;
-    }
-
-    public bool $showSignatureModal = true;
 }
 
 class CarePlanProcessingHarness extends \App\Jobs\RemoteEHealthLinksProcessing

@@ -15,6 +15,9 @@ use Illuminate\Database\Eloquent\Model;
 
 abstract class BaseRepository
 {
+    /** System of the codings that tell the intent of a request. */
+    protected const string REQUEST_INTENT_SYSTEM = 'http://hl7.org/fhir/request-intent';
+
     /** Check before submission so a missing migration cannot leave a remote document without a local record. */
     protected function assertStorageSchema(array $requirements, string $messageKey, string $exceptionClass = \App\Exceptions\MedicalEvents\ClinicalStorageException::class): void
     {

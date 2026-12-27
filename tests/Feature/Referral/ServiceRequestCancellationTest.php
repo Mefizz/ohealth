@@ -14,7 +14,6 @@ use App\Livewire\ServiceRequest\ServiceRequestMemo;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Repositories\MedicalEvents\Repository;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as ClientResponse;
@@ -27,17 +26,17 @@ use Livewire\Livewire;
 use Mockery;
 use Mockery\MockInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\MocksBasicDictionaries;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\TestCase;
 
 class ServiceRequestCancellationTest extends TestCase
 {
-    use BuildsServiceRequestResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
+    use StoresServiceRequests;
 
     private Person $person;
 
@@ -238,7 +237,7 @@ class ServiceRequestCancellationTest extends TestCase
         $resource['id'] = (string) Str::uuid();
         $resource['requesterLegalEntity']['identifier']['value'] = $legalEntityUuid;
 
-        return Repository::serviceRequest()->storeResource($resource, $this->person->id);
+        return $this->storeServiceRequestResource($resource, $this->person->id);
     }
 
     /**
@@ -249,7 +248,7 @@ class ServiceRequestCancellationTest extends TestCase
     private function snapshot(): array
     {
         return $this->serviceRequestResponseData(
-            Repository::serviceRequest()->getResource($this->record),
+            $this->serviceRequestResource($this->record),
             $this->person->uuid,
         );
     }

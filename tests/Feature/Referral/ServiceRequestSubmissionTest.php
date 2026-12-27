@@ -25,17 +25,17 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
 use Tests\Concerns\BuildsCarePlanResponses;
-use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Support\ServiceRequestIndexFixture;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class ServiceRequestSubmissionTest extends TestCase
 {
     use BuildsCarePlanResponses;
-    use BuildsServiceRequestResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
+    use StoresServiceRequests;
 
     private function context(): array
     {
@@ -43,7 +43,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
         unset($resource['subject']);
         $repository = app(ServiceRequestRequestRepository::class);
-        $record = $repository->storeResource($resource, $context['person']->id);
+        $record = $this->storeServiceRequestResource($resource, $context['person']->id);
         Notification::fake();
         Bus::fake();
 
@@ -53,7 +53,7 @@ class ServiceRequestSubmissionTest extends TestCase
     public function test_failed_receipt_uses_its_api_translator_and_preserves_the_resource(): void
     {
         [$repository, $record] = $this->context();
-        $before = $repository->getResource($record);
+        $before = $this->serviceRequestResource($record);
         $response = new EHealthResponse(
             new Response(200, [], json_encode(['data' => [
                 'status' => 'failed', 'error' => ['message' => 'Same end date for new and existing composition'],
@@ -69,18 +69,18 @@ class ServiceRequestSubmissionTest extends TestCase
         } catch (EHealthValidationException $exception) {
             $this->assertStringContainsString(__('errors.ehealth.rules.1103'), $exception->getFormattedMessage());
         }
-        $this->assertSame($before, $repository->getResource($record->fresh()));
+        $this->assertSame($before, $this->serviceRequestResource($record->fresh()));
         $this->assertSame(JobStatus::FAILED->value, $record->ehealthLinks()->firstOrFail()->status);
     }
 
     public function test_pending_cancel_is_queued_and_duplicate_send_and_edit_are_blocked(): void
     {
         [$repository, $record] = $this->context();
-        $before = $repository->getResource($record);
+        $before = $this->serviceRequestResource($record);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn($this->submittedJob('synthetic-job'));
         $this->assertNull(RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'entered_in_error'], fn () => $response, 'service_request:cancel'));
-        $this->assertSame($before, $repository->getResource($record));
+        $this->assertSame($before, $this->serviceRequestResource($record));
         $link = $record->ehealthLinks()->firstOrFail();
         $this->assertSame('/jobs/synthetic-job', $link->href);
         $this->assertSame('service_request:cancel', $link->job->request_data['requiredScope']);
@@ -120,9 +120,9 @@ class ServiceRequestSubmissionTest extends TestCase
     public function test_release_keeps_local_usage_until_processed_and_resets_program_progress(): void
     {
         [$repository, $record, $user, $person] = $this->context();
-        $resource = $repository->getResource($record);
+        $resource = $this->serviceRequestResource($record);
         $resource['programProcessingStatus'] = 'in_progress';
-        $record = $repository->storeResource($resource, $person->id);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
         $repository->saveStatus($record, 'in_progress');
         $api = Mockery::mock(ServiceRequestApi::class);
         $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
@@ -135,16 +135,16 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertSame('Synthetic explanation', $link->job->request_data['operationContext']['releaseExplanation']);
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'processed', 'result' => ['id' => $record->uuid, 'status' => 'active']], $user);
         $this->assertSame('active', $record->fresh()->status);
-        $this->assertSame('new', $repository->getResource($record->fresh())['programProcessingStatus']);
+        $this->assertSame('new', $this->serviceRequestResource($record->fresh())['programProcessingStatus']);
         $this->assertFalse($repository->hasPendingSubmission($record));
     }
 
     public function test_failed_release_preserves_local_usage_and_program_progress(): void
     {
         [$repository, $record, $user, $person] = $this->context();
-        $resource = $repository->getResource($record);
+        $resource = $this->serviceRequestResource($record);
         $resource['programProcessingStatus'] = 'in_progress';
-        $record = $repository->storeResource($resource, $person->id);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
         $repository->saveStatus($record, 'in_progress');
         $api = Mockery::mock(ServiceRequestApi::class);
         $api->shouldReceive('cancelUsage')->once()->with($record->uuid)
@@ -154,7 +154,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $link = $record->ehealthLinks()->firstOrFail();
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic rejection']], $user);
         $this->assertSame('in_progress', $record->fresh()->status);
-        $this->assertSame('in_progress', $repository->getResource($record->fresh())['programProcessingStatus']);
+        $this->assertSame('in_progress', $this->serviceRequestResource($record->fresh())['programProcessingStatus']);
         $this->assertSame(JobStatus::FAILED->value, $link->fresh()->status);
         $this->assertFalse($repository->hasPendingSubmission($record));
     }
@@ -167,7 +167,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $result = ['status' => 'processed', 'result' => [['id' => $record->uuid, 'status' => 'entered_in_error']]];
         RemoteEHealthLinksProcessing::finishSubmission($link, $result, $user);
         $this->assertSame('entered_in_error', $record->fresh()->status);
-        $this->assertSame($reason, $repository->getResource($record->fresh())['statusReason']);
+        $this->assertSame($reason, $this->serviceRequestResource($record->fresh())['statusReason']);
         $this->assertSame(JobStatus::PROCESSED->value, $link->fresh()->status);
         RemoteEHealthLinksProcessing::finishSubmission($link->fresh(), $result, $user);
         Notification::assertSentToTimes($user, \App\Notifications\RemoteEHealthLinksNotification::class, 1);
@@ -176,7 +176,7 @@ class ServiceRequestSubmissionTest extends TestCase
     public function test_failed_or_mismatched_result_preserves_the_submitted_resource(): void
     {
         [$repository, $record, $user] = $this->context();
-        $before = $repository->getResource($record);
+        $before = $this->serviceRequestResource($record);
         $link = $repository->beginSubmission($record, ['status' => 'recalled'], 'service_request:recall');
         try {
             RemoteEHealthLinksProcessing::finishRequestSubmission($link, [
@@ -187,9 +187,9 @@ class ServiceRequestSubmissionTest extends TestCase
         } catch (\InvalidArgumentException) {
             $this->assertTrue($repository->hasPendingSubmission($record));
         }
-        $this->assertSame($before, $repository->getResource($record));
+        $this->assertSame($before, $this->serviceRequestResource($record));
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic rejection']], $user);
-        $this->assertSame($before, $repository->getResource($record));
+        $this->assertSame($before, $this->serviceRequestResource($record));
         $this->assertFalse($repository->hasPendingSubmission($record));
         $this->assertNotSame($link->id, $repository->beginSubmission($record, ['status' => 'recalled'])->id);
     }
@@ -254,9 +254,9 @@ class ServiceRequestSubmissionTest extends TestCase
         $activityResource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/activity.json')), true, flags: JSON_THROW_ON_ERROR);
         $activityResource['detail']['kind'] = 'service_request';
         $activity = app(\App\Repositories\CarePlanActivityRepository::class)->storeResource($activityResource, $plan);
-        $resource = $repository->getResource($record);
+        $resource = $this->serviceRequestResource($record);
         $resource['basedOn'] = [$activityResource['carePlan'], ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'activity']]], 'value' => $activity->uuid]]];
-        $record = $repository->storeResource($resource, $person->id);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
         $link = $repository->beginSubmission($record, ['status' => 'active']);
         $activityResource['detail']['status'] = 'in-progress';
         $activityResource['detail']['remainingQuantity']['value'] = 0.5;
@@ -282,7 +282,7 @@ class ServiceRequestSubmissionTest extends TestCase
         [$repository, $record] = $this->context();
         $link = $repository->beginSubmission($record, ['status' => 'active', 'programProcessingStatus' => 'in_progress'], 'service_request:use', ['localStatus' => 'in_progress']);
         RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'processed']);
-        $actual = $repository->getResource($record->fresh());
+        $actual = $this->serviceRequestResource($record->fresh());
         $this->assertSame('in_progress', $record->fresh()->status);
         $this->assertSame('active', $actual['status']);
         $this->assertSame('in_progress', $actual['programProcessingStatus']);

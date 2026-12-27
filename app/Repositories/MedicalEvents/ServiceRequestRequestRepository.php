@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Repositories\MedicalEvents;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
-use App\Core\Arr;
 use App\Dto\ServiceRequest\Model as ServiceRequestData;
 use App\Dto\ServiceRequest\ModelProcessed as ServiceRequestProcessedData;
 use App\Dto\ServiceRequest\ModelUpdate as ServiceRequestUpdateData;
@@ -13,18 +12,13 @@ use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\MedicalEvents\ClinicalStorageException;
 use App\Jobs\RemoteEHealthLinksProcessing;
-use App\Models\CarePlanActivity;
 use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Coding;
-use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
-use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
-use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use InvalidArgumentException;
@@ -36,22 +30,9 @@ use Throwable;
  */
 class ServiceRequestRequestRepository extends BaseRepository
 {
-    use ResolvesRequestFhirRefs;
-
     public function __construct(ServiceRequestRequest $model)
     {
         parent::__construct($model);
-    }
-
-    protected const array FHIR_REFERENCES = ['code' => ['codeReference', 'codeIdentifierId'], 'program' => ['programReference', 'programIdentifierId'], 'context' => ['context', 'contextId'], 'requesterEmployee' => ['requesterEmployee', 'requesterEmployeeId'], 'requesterLegalEntity' => ['requesterLegalEntity', 'requesterLegalEntityId'], 'subject' => ['subjectReference', 'subjectIdentifierId'], 'performer' => ['performer', 'performerId'], 'locationReference' => ['locationReference', 'locationReferenceId']];
-    protected const array FHIR_COLLECTIONS = ['basedOn' => 'basedOnReferences', 'supportingInfo' => 'supportingInfoReferences', 'reasonReference' => 'reasonReferences', 'permittedResources' => 'permittedReferences', 'specimens' => 'specimenReferences', 'focus' => 'focusReferences'];
-
-    public function assertFhirStorageReady(bool $beforeSubmission = false): void
-    {
-        $this->assertStorageSchema([
-            'service_request_requests' => ['code_identifier_id', 'program_identifier_id', 'requester_employee_id', 'requester_legal_entity_id', 'subject_identifier_id', 'quantity_id', 'remaining_quantity_id', 'occurrence_date_time', 'clinical_status', 'program_processing_status', 'authored_on', 'explanatory_letter', 'status_reason_id', 'details_synced_at'],
-            'service_request_references' => ['service_request_id', 'identifier_id', 'collection', 'position'],
-        ], $beforeSubmission ? 'clinical-storage.submission_update_required' : 'clinical-storage.update_required');
     }
 
     /**
@@ -129,186 +110,6 @@ class ServiceRequestRequestRepository extends BaseRepository
     }
 
     /**
-     * Store a service request given as an array of the eHealth fields.
-     *
-     * @deprecated Map the validated response or the form to the DTO and use sync() or save().
-     *
-     * @param  array  $resource
-     * @param  int  $personId
-     * @param  int|null  $employeeId  Author of a service request without a reference to them
-     * @param  int|null  $divisionId
-     * @return ServiceRequestRequest
-     * @throws Throwable
-     */
-    public function storeResource(array $resource, int $personId, ?int $employeeId = null, ?int $divisionId = null): ServiceRequestRequest
-    {
-        if (empty($resource['id']) || empty(data_get($resource, 'code.identifier.value'))) {
-            throw new InvalidArgumentException('A complete Service Request requires its identity and service reference.');
-        }
-
-        return $this->storageTransaction(function () use ($resource, $personId, $employeeId, $divisionId): ServiceRequestRequest {
-            $data = objectMapper()->map(new ServiceRequestDetails(Arr::toSnakeCase($resource)), ServiceRequestData::class);
-            $record = $this->findOrNewLocked($data, Person::findOrFail($personId));
-
-            return $this->save($data, $record->fill([
-                'employee_id' => $data->requesterEmployee === null ? $employeeId : $this->requesterId($data),
-                'division_id' => $divisionId,
-            ]));
-        });
-    }
-
-    public function getResource(ServiceRequestRequest|int $request): array
-    {
-        $request = is_int($request) ? $this->model->newQuery()->findOrFail($request) : $request;
-        if ($request->detailsSyncedAt === null) {
-            throw new InvalidArgumentException('Service Request requires full import or explicit draft conversion before use.');
-        }
-        $request->load($this->fhirRelations());
-        $resource = [];
-        foreach (['id' => 'uuid', 'status' => 'clinicalStatus', 'requisition' => 'requestNumber', 'note' => 'note', 'patientInstruction' => 'patientInstruction', 'programProcessingStatus' => 'programProcessingStatus', 'explanatoryLetter' => 'explanatoryLetter'] as $field => $attribute) {
-            if ($request->{$attribute} !== null) {
-                $resource[$field] = $request->{$attribute};
-            }
-        }
-        if ($request->intent !== null) {
-            $resource['intent'] = $request->intent->code;
-        }
-        if ($request->priority !== null) {
-            $resource['priority'] = $request->priority->text;
-        }
-        foreach (self::FHIR_REFERENCES as $field => [$relation]) {
-            if ($request->getRelation($relation) !== null) {
-                $resource[$field] = MedicalEventsRepository::identifier()->toReference($request->getRelation($relation));
-            }
-        }
-        foreach (['category' => 'category', 'performerType' => 'performerType', 'statusReason' => 'statusReasonConcept'] as $field => $relation) {
-            if ($request->getRelation($relation) !== null) {
-                $resource[$field] = MedicalEventsRepository::codeableConcept()->toResource($request->getRelation($relation));
-            }
-        }
-        foreach (['quantity' => 'quantityQuantity', 'remainingQuantity' => 'remainingQuantity'] as $field => $relation) {
-            $quantity = $request->getRelation($relation);
-            if ($quantity !== null) {
-                $resource[$field] = ['value' => $quantity->value];
-                foreach (['system', 'code', 'unit', 'comparator'] as $key) {
-                    if ($quantity->{$key} !== null) {
-                        $resource[$field][$key] = $quantity->{$key};
-                    }
-                }
-            }
-        }
-        if ($request->occurrencePeriod !== null) {
-            $resource['occurrencePeriod'] = array_filter(MedicalEventsRepository::period()->toResource($request->occurrencePeriod), static fn ($value) => $value !== null);
-        }
-        if ($request->occurrenceDateTime !== null) {
-            $resource['occurrenceDateTime'] = CarbonImmutable::parse($request->getRawOriginal('occurrence_date_time'), 'UTC')->format('Y-m-d\TH:i:s.u\Z');
-        }
-        if ($request->informWith !== null) {
-            $resource['informWith'] = ['authMethodId' => $request->informWith];
-        }
-        if ($request->authoredOn !== null) {
-            $resource['authoredOn'] = CarbonImmutable::parse($request->authoredOn, 'UTC')->utc()->toIso8601ZuluString();
-        }
-        foreach (self::FHIR_COLLECTIONS as $field => $relation) {
-            if (true) {
-                $resource[$field] = $request->getRelation($relation)->map(fn ($item) => MedicalEventsRepository::identifier()->toReference($item))->all();
-            }
-        }
-
-        return $resource;
-    }
-
-    public function backfillResources(int $personId, bool $write = false): array
-    {
-        Person::findOrFail($personId);
-        $report = ['records' => 0, 'converted' => 0, 'needsRemoteSync' => [], 'errors' => []];
-        $resources = [];
-        $this->model->newQuery()->wherePersonId($personId)->with(['employee.legalEntity', 'category.coding', 'priority', 'intent', 'basedOn.type.coding', 'context.type.coding'])->chunkById(100, function ($records) use (&$report, &$resources): void {
-            foreach ($records as $record) {
-                $report['records']++;
-                if ($record->detailsSyncedAt !== null) {
-                    continue;
-                }
-                if (!in_array(strtolower($record->status), ['draft', 'new'], true) || filled($record->requestNumber)) {
-                    $report['needsRemoteSync'][] = $record->id;
-                    continue;
-                }
-                try {
-                    $resources[$record->id] = $this->legacyDraftResource($record);
-                } catch (Throwable $exception) {
-                    $report['errors'][] = ['localId' => $record->id, 'reason' => $exception->getMessage()];
-                }
-            }
-        });
-        if (!$write || $report['errors'] !== [] || $report['needsRemoteSync'] !== []) {
-            return $report;
-        }
-        $this->storageTransaction(function () use ($resources, $personId, &$report): void {
-            foreach ($resources as $id => $resource) {
-                $record = $this->model->newQuery()->whereKey($id)->wherePersonId($personId)->lockForUpdate()->firstOrFail();
-                if ($record->detailsSyncedAt !== null) {
-                    continue;
-                }
-                if (!in_array(strtolower($record->status), ['draft', 'new'], true) || filled($record->requestNumber)) {
-                    throw new InvalidArgumentException('The draft changed after preflight; repeat reconciliation.');
-                }
-                $resource = $this->legacyDraftResource($record);
-                $this->storeResource($resource, $personId, $record->employeeId, $record->divisionId);
-                $report['converted']++;
-            }
-        });
-
-        return $report;
-    }
-
-    public function legacyDraftResource(ServiceRequestRequest $record): array
-    {
-        if (!in_array(strtolower($record->status), ['draft', 'new'], true) || filled($record->requestNumber)) {
-            throw new InvalidArgumentException('Registered historical resources require a complete remote import.');
-        }
-        $record->loadMissing(['employee.legalEntity', 'category.coding', 'priority', 'intent', 'basedOn.type.coding', 'context.type.coding']);
-        if ($record->employee === null || $record->employee->legalEntity === null) {
-            throw new InvalidArgumentException('Historical author identity cannot be recovered.');
-        }
-        $data = $record->getAttributes();
-        $data['category'] = $record->category?->coding?->first()?->code ?? $record->category?->text;
-        $data['priority'] = $record->priority?->text;
-        $data['intent'] = $record->intent?->code ?? 'order';
-        $data['based_on_uuid'] = $record->basedOn?->value;
-        $data['context_uuid'] = $record->context?->value;
-        $data['supporting_info'] = $record->supportingInfo;
-        $data['reason_reference'] = $record->reasonReference;
-        $contextType = $record->context?->type?->first()?->coding?->first()?->code;
-        if ($data['context_uuid'] !== null && $contextType === null) {
-            if (!Encounter::whereUuid($data['context_uuid'])->wherePersonId($record->personId)->exists()) {
-                throw new InvalidArgumentException('Historical context is untyped and cannot be matched to a patient encounter.');
-            }
-            $contextType = 'encounter';
-        }
-        $data['context_type'] = $contextType;
-        $activity = $data['based_on_uuid'] ? CarePlanActivity::whereUuid($data['based_on_uuid'])->whereHas('carePlan', fn ($query) => $query->wherePersonId($record->personId))->first() : null;
-        if ($data['based_on_uuid'] && $activity === null) {
-            throw new InvalidArgumentException('The historical activity reference cannot be matched to this patient.');
-        }
-        $options = ['employee_uuid' => $record->employee->uuid, 'legal_entity_uuid' => $record->employee->legalEntity->uuid, 'carePlanUuid' => $activity?->carePlan?->uuid, 'timezone' => config('app.timezone')];
-        if ($record->quantity !== null) {
-            $data['quantity_system'] = $activity?->quantitySystem;
-            $data['quantity_code'] = $activity?->quantityCode;
-            if (empty($data['quantity_system']) || empty($data['quantity_code'])) {
-                throw new InvalidArgumentException('Historical quantity units are missing; reconciliation is required.');
-            }
-        }
-        if ($activity !== null) {
-            $data['service_type'] = $activity->productReferenceIdentifier?->type?->first()?->coding?->first()?->code;
-            if (empty($data['service_type'])) {
-                throw new InvalidArgumentException('Historical service/service_group type cannot be recovered.');
-            }
-        }
-
-        return (new ServiceRequestMapper())->toFhir($data, $options);
-    }
-
-    /**
      * Store the change of the service request eHealth has processed. The details eHealth returned are stored as they are,
      * without them the service request gets the values the change was requested with. The local status refines only an
      * active service request, since any other status eHealth returned is final.
@@ -370,11 +171,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         $serviceRequest->save();
     }
 
-    protected function fhirRelations(): array
-    {
-        return ['statusReasonConcept.coding', 'intent', 'priority', 'category.coding', 'performerType.coding', 'quantityQuantity', 'remainingQuantity', 'occurrencePeriod', ...array_map(static fn (array $entry): string => $entry[0].'.type.coding', array_values(self::FHIR_REFERENCES)), ...array_map(static fn (string $name): string => $name.'.type.coding', array_values(self::FHIR_COLLECTIONS))];
-    }
-
     /**
      * Find the stored service request and lock it until the transaction ends, a new one of the patient when none is stored.
      *
@@ -407,20 +203,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         return $data->requesterEmployee === null
             ? null
             : Employee::whereUuid($data->requesterEmployee->identifier->value)->value('id');
-    }
-
-    /**
-     * Get service request requests data related to the person.
-     *
-     * @param  int  $personId
-     * @return array
-     */
-    public function getByPersonId(int $personId): array
-    {
-        return $this->model
-            ->where('person_id', $personId)
-            ->get()
-            ->toArray();
     }
 
     /** Signing and editing lock the same referral until the write commits. */
@@ -689,7 +471,7 @@ class ServiceRequestRequestRepository extends BaseRepository
             }
 
             return RemoteEHealthLinksProcessing::startSubmission($record, [
-                'resource' => $this->getResource($record), 'changes' => $changes,
+                'resource' => ['id' => $record->uuid, 'status' => $record->clinicalStatus], 'changes' => $changes,
                 'requiredScope' => $requiredScope, 'operationContext' => $operationContext, 'legalEntityId' => legalEntity()->id,
             ]);
         });

@@ -19,7 +19,6 @@ use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\Person\Person;
-use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
@@ -34,8 +33,6 @@ use Throwable;
  */
 class DeviceRequestRequestRepository extends BaseRepository
 {
-    use ResolvesRequestFhirRefs;
-
     /**
      * Table with the attempts to send the SMS about a device request again.
      */

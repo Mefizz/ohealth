@@ -24,8 +24,8 @@ use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
-use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\GrantsMedicalEventAbilities;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 use Tests\Support\ServiceRequestIndexFixture;
 use App\Policies\EncounterPolicy;
@@ -35,9 +35,9 @@ use Illuminate\Auth\Access\Response;
 
 class ReferralTest extends TestCase
 {
-    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
     use GrantsMedicalEventAbilities;
+    use StoresServiceRequests;
 
     protected User $user;
 
@@ -420,7 +420,7 @@ class ReferralTest extends TestCase
         $resource['subject'] = ['identifier' => ['value' => $person->uuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'patient']]]]];
         $resource['programProcessingStatus'] = 'in_progress';
         $repository = app(\App\Repositories\MedicalEvents\ServiceRequestRequestRepository::class);
-        $referral = $repository->storeResource($resource, $person->id);
+        $referral = $this->storeServiceRequestResource($resource, $person->id);
         $repository->saveStatus($referral, 'in_progress');
 
         return $referral;

@@ -15,7 +15,6 @@ use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -23,13 +22,13 @@ use InvalidArgumentException;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
-use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class ServiceRequestFhirPersistenceTest extends TestCase
 {
-    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
+    use StoresServiceRequests;
 
     private function person(): Person
     {
@@ -44,14 +43,13 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     public function test_complete_resource_round_trip_and_repeat_import_are_lossless(): void
     {
         $person = $this->person();
-        $repo = app(ServiceRequestRequestRepository::class);
         $resource = $this->resource();
-        $record = $repo->storeResource($resource, $person->id);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
         $counts = [DB::table('identifiers')->count(), DB::table('codings')->count(), DB::table('quantities')->count()];
-        $this->assertEquals($resource, $repo->getResource($record));
-        $repo->storeResource($resource, $person->id);
+        $this->assertEquals($resource, $this->serviceRequestResource($record));
+        $this->storeServiceRequestResource($resource, $person->id);
         $this->assertSame($counts, [DB::table('identifiers')->count(), DB::table('codings')->count(), DB::table('quantities')->count()]);
-        $actual = $repo->getResource($record->id);
+        $actual = $this->serviceRequestResource($record);
         $this->assertSame($resource['occurrencePeriod'], $actual['occurrencePeriod']);
         $this->assertSame($resource['basedOn'], $actual['basedOn']);
         $this->assertSame(1.23456789, $actual['quantity']['value']);
@@ -88,32 +86,14 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $this->assertNull($updated->occurrencePeriod);
     }
 
-    public function test_editing_a_form_preserves_unrepresented_metadata_and_reference_types(): void
-    {
-        $person = $this->person();
-        $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($this->resource(), $person->id);
-        $mapper = new ServiceRequestMapper();
-        $form = $mapper->fromFhir($repo->getResource($record));
-        $form['note'] = 'Updated synthetic note';
-        $repo->storeResource($mapper->toFhir($form, ['resource' => $repo->getResource($record)]), $person->id);
-        $actual = $repo->getResource($record->id);
-        $this->assertSame('Updated synthetic note', $actual['note']);
-        $this->assertSame($this->resource()['code'], $actual['code']);
-        $this->assertSame($this->resource()['category'], $actual['category']);
-        $this->assertSame($this->resource()['basedOn'], $actual['basedOn']);
-        $this->assertSame($this->resource()['occurrencePeriod'], $actual['occurrencePeriod']);
-    }
-
     public function test_clearing_an_ordered_collection_does_not_delete_other_collections(): void
     {
         $person = $this->person();
-        $repo = app(ServiceRequestRequestRepository::class);
         $resource = $this->resource();
-        $repo->storeResource($resource, $person->id);
+        $this->storeServiceRequestResource($resource, $person->id);
         $resource['supportingInfo'] = [];
-        $record = $repo->storeResource($resource, $person->id);
-        $actual = $repo->getResource($record);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
+        $actual = $this->serviceRequestResource($record);
         $this->assertSame([], $actual['supportingInfo']);
         $this->assertCount(2, $actual['reasonReference']);
         $this->assertCount(2, $actual['basedOn']);
@@ -121,10 +101,9 @@ class ServiceRequestFhirPersistenceTest extends TestCase
 
     public function test_cross_patient_uuid_cannot_overwrite_a_resource(): void
     {
-        $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($this->resource(), $this->person()->id);
+        $record = $this->storeServiceRequestResource($this->resource(), $this->person()->id);
         try {
-            $repo->storeResource($this->resource(), $this->person()->id);
+            $this->storeServiceRequestResource($this->resource(), $this->person()->id);
             $this->fail('Cross-patient identity must be rejected.');
         } catch (InvalidArgumentException) {
             $this->assertSame($record->personId, ServiceRequestRequest::findOrFail($record->id)->personId);
@@ -136,7 +115,7 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $resource = $this->resource();
         $resource['quantity']['value'] = 1.12345678901;
         try {
-            app(ServiceRequestRequestRepository::class)->storeResource($resource, $this->person()->id);
+            $this->storeServiceRequestResource($resource, $this->person()->id);
             $this->fail('Precision must not be silently lost.');
         } catch (InvalidArgumentException) {
             $this->assertDatabaseMissing('service_request_requests', ['uuid' => $resource['id']]);
@@ -144,21 +123,20 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     }
     public function test_exponent_and_large_decimal_precision_are_never_silently_lost(): void
     {
-        $repo = app(ServiceRequestRequestRepository::class);
         $person = $this->person();
         foreach ([1e-20, 1e14] as $value) {
             $resource = $this->resource();
             $resource['quantity']['value'] = $value;
             try {
-                $repo->storeResource($resource, $person->id);
+                $this->storeServiceRequestResource($resource, $person->id);
                 $this->fail('Unsupported numeric precision must be rejected.');
             } catch (InvalidArgumentException) {
                 $this->assertDatabaseMissing('service_request_requests', ['uuid' => $resource['id']]);
             }
         }
         $resource['quantity']['value'] = 1e-10;
-        $record = $repo->storeResource($resource, $person->id);
-        $this->assertSame(1e-10, $repo->getResource($record)['quantity']['value']);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
+        $this->assertSame(1e-10, $this->serviceRequestResource($record)['quantity']['value']);
     }
 
     public function test_occurrence_datetime_retains_the_instant_and_precision(): void
@@ -166,59 +144,35 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $resource = $this->resource();
         unset($resource['occurrencePeriod']);
         $resource['occurrenceDateTime'] = '2026-11-01T12:20:30.000+02:00';
-        $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($resource, $this->person()->id);
-        $this->assertSame('2026-11-01T10:20:30.000000Z', $repo->getResource($record)['occurrenceDateTime']);
-    }
-
-    public function test_preflight_blocks_registered_legacy_rows_without_writing(): void
-    {
-        $person = $this->person();
-        $record = ServiceRequestRequest::create(['uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'status' => 'active', 'service_id' => 'synthetic-service', 'quantity' => 1]);
-        $repo = app(ServiceRequestRequestRepository::class);
-        $report = $repo->backfillResources($person->id);
-        $this->assertSame([$record->id], $report['needsRemoteSync']);
-        $this->assertSame(0, $report['converted']);
-        $this->assertNull($record->fresh()->detailsSyncedAt);
-        $this->assertSame($report, $repo->backfillResources($person->id, true));
-    }
-
-    public function test_preflight_reports_ambiguous_drafts_instead_of_inventing_author_and_units(): void
-    {
-        $person = $this->person();
-        $record = ServiceRequestRequest::create(['uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'status' => 'draft', 'service_id' => 'synthetic-service', 'quantity' => 1]);
-        $report = app(ServiceRequestRequestRepository::class)->backfillResources($person->id, true);
-        $this->assertCount(1, $report['errors']);
-        $this->assertSame(0, $report['converted']);
-        $this->assertNull($record->fresh()->detailsSyncedAt);
+        $record = $this->storeServiceRequestResource($resource, $this->person()->id);
+        $this->assertSame('2026-11-01T10:20:30.000000Z', $this->serviceRequestResource($record)['occurrenceDateTime']);
     }
     public function test_execution_progress_never_becomes_the_canonical_clinical_status(): void
     {
         $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($this->resource(), $this->person()->id);
+        $record = $this->storeServiceRequestResource($this->resource(), $this->person()->id);
         $processed = new ModelProcessed();
         $processed->localStatus = 'in_progress';
         $processed->programProcessingStatus = 'in_progress';
         $repo->storeProcessed($record, $processed);
         $this->assertSame('in_progress', $record->status);
-        $actual = $repo->getResource($record);
+        $actual = $this->serviceRequestResource($record);
         $this->assertSame('active', $actual['status']);
         $this->assertSame('in_progress', $actual['programProcessingStatus']);
         $recalled = new ModelProcessed();
         $recalled->status = 'recalled';
         $repo->storeProcessed($record, $recalled);
-        $this->assertSame('recalled', $repo->getResource($record)['status']);
+        $this->assertSame('recalled', $this->serviceRequestResource($record)['status']);
     }
 
     public function test_end_only_occurrence_period_survives_the_complete_migration_sequence(): void
     {
         $resource = $this->resource();
-        $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($resource, $this->person()->id);
+        $record = $this->storeServiceRequestResource($resource, $this->person()->id);
         $resource['occurrencePeriod'] = ['end' => '2026-11-01T23:59:59.123456Z'];
-        $repo->storeResource($resource, $record->personId);
+        $this->storeServiceRequestResource($resource, $record->personId);
         $record->refresh();
-        $this->assertSame($resource['occurrencePeriod'], $repo->getResource($record)['occurrencePeriod']);
+        $this->assertSame($resource['occurrencePeriod'], $this->serviceRequestResource($record)['occurrencePeriod']);
         $this->assertNull($record->occurrencePeriod->getRawOriginal('start'));
     }
 
@@ -246,29 +200,28 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $repo = app(ServiceRequestRequestRepository::class);
         $record = $repo->findByUuid($resource['id']);
         $this->assertNotNull($record);
-        $this->assertEquals($resource, $repo->getResource($record));
-        $this->assertSame('service_group', data_get($repo->getResource($record), 'code.identifier.type.coding.0.code'));
+        $this->assertEquals($resource, $this->serviceRequestResource($record));
+        $this->assertSame('service_group', data_get($this->serviceRequestResource($record), 'code.identifier.type.coding.0.code'));
     }
 
     public function test_already_local_selected_referral_does_not_require_another_remote_read(): void
     {
         $person = $this->person();
         $resource = $this->resource();
-        $repo = app(ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($resource, $person->id);
+        $record = $this->storeServiceRequestResource($resource, $person->id);
         $this->mock(PatientServiceRequestApi::class)->shouldNotReceive('getById');
         $component = $this->referralSearchComponent($person, $resource['id']);
 
         (new ReflectionMethod($component, 'storeElectronicReferralIfMissing'))->invoke($component, $resource['id'], new Employee());
 
-        $this->assertEquals($resource, $repo->getResource($record));
+        $this->assertEquals($resource, $this->serviceRequestResource($record));
         $this->assertSame(1, ServiceRequestRequest::whereUuid($resource['id'])->count());
     }
 
     public function test_a_local_referral_of_another_patient_is_not_silently_skipped(): void
     {
         $resource = $this->resource();
-        app(ServiceRequestRequestRepository::class)->storeResource($resource, $this->person()->id);
+        $this->storeServiceRequestResource($resource, $this->person()->id);
         $this->mock(PatientServiceRequestApi::class)->shouldNotReceive('getById');
         $component = $this->referralSearchComponent($this->person(), $resource['id']);
 

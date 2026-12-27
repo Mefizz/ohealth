@@ -22,6 +22,7 @@ trait UsesCompositionDictionaries
             'POSITION' => ['P8' => 'Лікар-педіатр', 'P6' => 'Лікар-акушер-гінеколог'],
             'eHealth/encounter_classes' => ['AMB' => 'Амбулаторний'],
             'eHealth/encounter_types' => ['AMB' => 'Амбулаторний'],
+            'AUTHENTICATION_METHOD' => ['OTP' => 'Через СМС', 'OFFLINE' => 'Через документи', 'THIRD_PERSON' => 'Через іншу особу'],
             'GENDER' => ['MALE' => 'Чоловіча', 'FEMALE' => 'Жіноча', 'UNKNOWN' => 'Невідома'],
             CompositionCategory::DICTIONARY => array_column(CompositionCategory::cases(), 'value', 'value'),
             'COMPOSITION_TREATMENT_VIOLATION' => [

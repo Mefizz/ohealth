@@ -47,11 +47,6 @@ use App\Enums\Person\ObservationStatus;
 use App\Enums\User\Role;
 use App\Models\User;
 use App\Models\Declaration;
-use App\Enums\Person\ApprovalStatus;
-use Illuminate\Support\Facades\Bus;
-use App\Models\LegalEntity;
-use App\Jobs\CarePlanInpatientApprovalProcessing;
-use Illuminate\Support\Facades\Crypt;
 
 class CarePlanRepository extends MedicalEventsBaseRepository
 {
@@ -894,20 +889,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $plan->encounter?->episode?->value;
     }
 
-    public function hasGrantedApproval(CarePlan $plan, ?string $employeeUuid): bool
-    {
-        if (!$employeeUuid) {
-            return false;
-        }
-        $plan->loadMissing('approvals.grantedTo');
-
-        // getAttribute('is_verified') avoids the camelCase collision with Approval::isVerified().
-        return $plan->approvals->contains(fn ($approval): bool => $approval->grantedTo?->value === $employeeUuid
-            && $approval->getAttribute('is_verified') && $approval->accessLevel === 'write'
-            && $approval->expiresAt !== null && $approval->expiresAt->isFuture()
-            && ApprovalStatus::resolve($approval->status)?->isGranted() === true);
-    }
-
     public function displayedDetails(CarePlan $plan, array $dictionaries): array
     {
         $resource = $this->getResource($plan);
@@ -969,98 +950,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ];
     }
 
-    public function removeApproval(CarePlan $plan, string $uuid): void
-    {
-        $plan->approvals()->whereUuid($uuid)->delete();
-    }
-
-    public function approvalEmployees(int $legalEntityId): array
-    {
-        return Employee::whereLegalEntityId($legalEntityId)->whereStatus('APPROVED')->whereIsActive(true)->whereIn('employee_type', [Role::DOCTOR->value, Role::SPECIALIST->value])->with('party')->get()
-            ->map(fn ($employee): array => ['uuid' => $employee->uuid, 'label' => trim($employee->fullName).' ('.$employee->positionLabel().')'])->all();
-    }
-
-    public function assertApprovalCreationReady(CarePlan $plan): void
-    {
-        $plan = CarePlan::whereKey($plan->id)->firstOrFail();
-        if ($this->hasPendingSubmission($plan)) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-        }
-        if ($plan->status === CarePlanStatus::DRAFT->value || blank($plan->uuid)) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.cannot_grant_unregistered')]);
-        }
-    }
-
-    public function assertApprovalRecipient(string $employeeUuid, int $legalEntityId): void
-    {
-        if (!Employee::whereUuid($employeeUuid)->whereLegalEntityId($legalEntityId)->whereStatus('APPROVED')->whereIsActive(true)->exists()) {
-            throw ValidationException::withMessages(['newApproval.employee_uuid' => __('care-plan.employee_not_found')]);
-        }
-    }
-
     public function hasPendingSubmission(CarePlan|CarePlanActivity $record): bool
     {
         return $record->ehealthLinks()->where('status', JobStatus::PENDING->value)->exists();
-    }
-
-    public function setInpatientApprovalProgress(EhealthLink $submission, string $status, ?int $linkId = null): void
-    {
-        $this->storageTransaction(function () use ($submission, $status, $linkId): void {
-            $job = $submission->job()->lockForUpdate()->firstOrFail();
-            $requestData = $job->request_data;
-            $requestData['inpatientApproval'] = array_replace($requestData['inpatientApproval'] ?? [], ['status' => $status, 'linkId' => $linkId]);
-            $job->update(['request_data' => $requestData]);
-        });
-    }
-
-    public function inpatientApprovalProgress(CarePlan $plan): array
-    {
-        $submission = $this->latestSubmissionLink($plan);
-        $progress = data_get($submission?->job?->request_data, 'inpatientApproval', []);
-        if (($progress['status'] ?? null) !== 'queued') {
-            return $progress;
-        }
-        $batchId = $progress['batchId'] ?? null;
-        if ($batchId !== null) {
-            $batch = Bus::findBatch($batchId);
-            if ($batch === null || $batch->cancelled() || $batch->finished()) {
-                $progress['status'] = 'failed';
-            }
-        } elseif ($submission->job->updated_at->lte(now()->subMinutes(2))) {
-            // Older code could store "queued" before the job class loaded, without ever dispatching it.
-            $progress['status'] = 'failed';
-        }
-
-        return $progress;
-    }
-
-    public function latestSubmissionLink(CarePlan $plan): ?EhealthLink
-    {
-        return $plan->ehealthLinks()->with('job')->latest('id')->first();
-    }
-
-    /** Persist the queue receipt and its batch together, so the page never waits for an untracked job. */
-    public function queueInpatientApproval(EhealthLink $submission, LegalEntity $legalEntity, User $user, string $bearerToken, ?string $employeeUuid = null): void
-    {
-        $this->storageTransaction(function () use ($submission, $legalEntity, $user, $bearerToken, $employeeUuid): void {
-            $job = $submission->job()->lockForUpdate()->firstOrFail();
-            $requestData = $job->request_data;
-            $progress = $requestData['inpatientApproval'] ?? [];
-            if (in_array($progress['status'] ?? null, ['queued', 'pending'], true) && !empty($progress['batchId'])) {
-                $existingBatch = Bus::findBatch($progress['batchId']);
-                if ($existingBatch !== null && !$existingBatch->finished() && !$existingBatch->cancelled()) {
-                    return;
-                }
-            }
-            $batch = Bus::batch([
-                (new CarePlanInpatientApprovalProcessing($submission, $legalEntity, $employeeUuid))->afterCommit(),
-            ])->withOption('legal_entity_id', $legalEntity->id)
-                ->withOption('token', Crypt::encryptString($bearerToken))
-                ->withOption('user', $user)
-                ->name(CarePlanInpatientApprovalProcessing::BATCH_NAME)->onQueue('sync')->dispatch();
-            $requestData['inpatientApproval'] = ['status' => 'queued', 'linkId' => null, 'batchId' => $batch->id];
-            $job->update(['request_data' => $requestData]);
-        });
     }
 
     /**
@@ -1139,9 +1031,9 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
     }
 
-    public function finishSubmission(EhealthLink $link, array $jobData, bool $queueInpatientApproval = false): bool
+    public function finishSubmission(EhealthLink $link, array $jobData): bool
     {
-        return $this->storageTransaction(function () use ($link, $jobData, $queueInpatientApproval): bool {
+        return $this->storageTransaction(function () use ($link, $jobData): bool {
             $link = EhealthLink::whereKey($link->id)->lockForUpdate()->firstOrFail();
             if ($link->status !== JobStatus::PENDING->value) {
                 return false;
@@ -1155,11 +1047,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 }
             }
             $status = $processed ? JobStatus::PROCESSED->value : JobStatus::FAILED->value;
-            if ($processed && $queueInpatientApproval && $link->linkable instanceof CarePlan) {
-                $requestData = $link->job->request_data;
-                $requestData['inpatientApproval'] = ['status' => 'queued', 'linkId' => null];
-                $link->job()->update(['request_data' => $requestData]);
-            }
             $link->job()->update(['status' => $status, 'response_data' => $jobData]);
             $link->update([
                 'status' => $status,

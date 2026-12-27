@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Feature\DeviceRequest;
 
 use App\Classes\eHealth\Api\CarePlan;
-use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -49,14 +48,11 @@ class DeviceRequestComplianceTest extends TestCase
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class)->makePartial();
         $repository->shouldReceive('getResource')->once()->with($plan)->andReturn($resource);
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
-        $user = Mockery::mock(\App\Models\User::class);
-        $user->shouldReceive('can')->once()->with('view', $plan)->andReturnTrue();
-        \Illuminate\Support\Facades\Auth::shouldReceive('user')->once()->andReturn($user);
         $this->mock(CarePlan::class)->shouldNotReceive('getDetails');
 
         $component = new \App\Livewire\CarePlan\CarePlanShow();
         $component->carePlan = $plan;
-        $component->refreshDisplayedDetails();
+        new \ReflectionMethod($component, 'refreshDisplayedDetails')->invoke($component);
         $record = $component->remotePlanDetails;
         $this->assertSame('PLAN-1234', $record['requisition']);
         $this->assertSame('Confirmed reason', $record['status_reason']);
@@ -66,24 +62,6 @@ class DeviceRequestComplianceTest extends TestCase
             $this->assertStringContainsString($value, $html);
         }
         $this->assertStringNotContainsString('<script>', $html);
-    }
-
-    public function test_plan_details_are_cleared_without_read_permission(): void
-    {
-        $plan = new \App\Models\CarePlan(['uuid' => (string) Str::uuid(), 'status' => 'active']);
-        $user = Mockery::mock(\App\Models\User::class);
-        $user->shouldReceive('can')->once()->with('view', $plan)->andReturnFalse();
-        \Illuminate\Support\Facades\Auth::shouldReceive('user')->once()->andReturn($user);
-        $service = Mockery::mock(\App\Classes\eHealth\Api\CarePlan::class);
-        $service->shouldNotReceive('getDetails');
-        $this->instance(\App\Classes\eHealth\Api\CarePlan::class, $service);
-        $component = new \App\Livewire\CarePlan\CarePlanShow();
-        $component->carePlan = $plan;
-        $component->remotePlanDetails = ['requisition' => 'stale'];
-
-        $component->refreshDisplayedDetails();
-
-        $this->assertSame([], $component->remotePlanDetails);
     }
 
     private function encounter(string $performer, string $end): Encounter

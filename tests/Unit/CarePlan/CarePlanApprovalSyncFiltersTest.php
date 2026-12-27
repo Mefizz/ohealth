@@ -17,7 +17,6 @@ use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -43,27 +42,6 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
             ],
             '--realpath' => true,
         ]);
-    }
-
-    public function test_sync_for_care_plan_passes_get_approvals_resource_filters(): void
-    {
-        $carePlan = $this->makeCarePlan();
-
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn([]);
-        $response->shouldReceive('getPaging')->andReturn(['page_number' => 1, 'total_pages' => 1]);
-
-        $api = Mockery::mock(ApprovalApi::class);
-        $api->shouldReceive('getPatientApprovals')
-            ->once()
-            ->with($carePlan->person->uuid, [
-                'granted_resource_type' => 'care_plan',
-                'granted_resources' => $carePlan->uuid,
-            ])
-            ->andReturn($response);
-        $this->instance(ApprovalApi::class, $api);
-
-        app(CarePlanApprovalService::class)->syncForCarePlan($carePlan->fresh(['person']));
     }
 
     public function test_sync_approvals_passes_get_approvals_resource_filters(): void
@@ -109,7 +87,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
 
         $this->assertSame($storedStatus, $approval->fresh()->status);
         $this->assertTrue($approval->fresh()->getAttribute('is_verified'));
-        $this->assertFalse(\App\Repositories\Repository::carePlan()->hasGrantedApproval($plan->fresh(), $employeeUuid));
+        $this->assertFalse($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
     }
 
     public function test_empty_snapshot_revokes_only_the_requested_scope_and_preserves_pending_jobs(): void
@@ -131,7 +109,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $this->assertSame('active', $otherEmployee->fresh()->status);
         $this->assertSame('active', $otherPlan->fresh()->status);
         $this->assertSame('pending', $pending->fresh()->status);
-        $this->assertFalse(\App\Repositories\Repository::carePlan()->hasGrantedApproval($plan, $employeeUuid));
+        $this->assertFalse($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
     }
 
     public function test_all_pages_are_imported_before_reconciling_missing_grants(): void
@@ -174,7 +152,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
             $this->assertSame('Second page unavailable', $exception->getMessage());
         }
         $this->assertSame('active', $approval->fresh()->status);
-        $this->assertTrue(\App\Repositories\Repository::carePlan()->hasGrantedApproval($plan->fresh(), $employeeUuid));
+        $this->assertTrue($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
     }
 
     public function test_direct_sync_and_completed_jobs_cannot_restore_terminated_access(): void
@@ -188,10 +166,10 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $approval->update(['status' => 'active']);
         $link = Repository::approval()->attachEhealthLink($approval, ['href' => '/jobs/completed']);
 
-        Repository::approval()->completeCarePlanRequest($link, $data);
+        Repository::approval()->saveCreated($link, $data);
 
         $this->assertSame('terminated', $approval->fresh()->status);
-        $this->assertFalse(\App\Repositories\Repository::carePlan()->hasGrantedApproval($plan->fresh(), $employeeUuid));
+        $this->assertFalse($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
     }
 
     private function localGrant(CarePlan $plan, string $employeeUuid): Approval

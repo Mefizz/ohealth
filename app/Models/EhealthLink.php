@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Core\Arr;
 use App\Enums\JobStatus;
+use App\Enums\MedicalEvents\ApprovalOperation;
 use Eloquence\Behaviours\HasCamelCasing;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
@@ -46,6 +47,16 @@ class EhealthLink extends Model
     public function processingData(): HasMany
     {
         return $this->hasMany(EhealthRequestProcessing::class, 'ehealth_link_id');
+    }
+
+    /**
+     * Operation on an approval the link was created for, null for the other requests.
+     *
+     * @return ApprovalOperation|null
+     */
+    public function approvalOperation(): ?ApprovalOperation
+    {
+        return ApprovalOperation::tryFrom($this->job?->request_data['operation'] ?? '');
     }
 
     /**

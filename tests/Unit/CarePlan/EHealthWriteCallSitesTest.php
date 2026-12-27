@@ -44,7 +44,7 @@ class EHealthWriteCallSitesTest extends TestCase
             app_path('Livewire/CarePlan/CarePlanEdit.php'),
             app_path('Livewire/CarePlan/CarePlanShow.php'),
             app_path('Livewire/CarePlan/CarePlanApprovals.php'),
-            app_path('Livewire/CarePlan/Concerns/CarePlanManager.php'),
+            app_path('Livewire/CarePlan/CarePlanComponent.php'),
             app_path('Livewire/CarePlan/Activity/CarePlanActivityFormComponent.php'),
             app_path('Livewire/CarePlan/Activity/CarePlanDeviceActivity.php'),
             app_path('Livewire/Person/Records/PatientReferrals.php'),

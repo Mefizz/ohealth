@@ -37,7 +37,7 @@ class CarePlanApprovalRepositoryResolutionTest extends TestCase
     {
         $sources = [
             'CarePlanShow' => file_get_contents(app_path('Livewire/CarePlan/CarePlanShow.php')),
-            'CarePlanManager' => file_get_contents(app_path('Livewire/CarePlan/Concerns/CarePlanManager.php')),
+            'CarePlanComponent' => file_get_contents(app_path('Livewire/CarePlan/CarePlanComponent.php')),
         ];
 
         foreach ($sources as $name => $source) {

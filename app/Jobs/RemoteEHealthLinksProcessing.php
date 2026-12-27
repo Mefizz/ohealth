@@ -13,12 +13,16 @@ use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SubmittedToEHealth;
 use App\Core\EHealthJob;
+use App\Dto\Approval\EhealthCreate as ApprovalCreateData;
+use App\Dto\Approval\ModelRequest as ApprovalRequestData;
 use App\Dto\DeviceRequest\Model as DeviceRequestData;
 use App\Dto\Episode\ModelCancel as EpisodeCancelData;
 use App\Dto\Episode\ModelClose as EpisodeCloseData;
 use App\Dto\ServiceRequest\ModelProcessed as ServiceRequestProcessedData;
+use App\Enums\CarePlanStatus;
 use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\JobStatus;
+use App\Enums\MedicalEvents\ApprovalOperation;
 use App\Enums\ResponseStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -39,20 +43,19 @@ use App\Models\User;
 use App\Notifications\RemoteEHealthLinksNotification;
 use App\Repositories\MedicalEvents\Repository;
 use App\Repositories\Repository as CoreRepository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
 
 class RemoteEHealthLinksProcessing extends EHealthJob
@@ -119,10 +122,25 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         $link->job->update(['response_data' => $responseData]);
         $link->update(['href' => $responseData['links'][0]['href']]);
 
-        Bus::batch([new self(eHealthLink: $link, legalEntity: legalEntity(), standalone: true)])
-            ->withOption('legal_entity_id', legalEntity()->id)
-            ->withOption('token', config('ehealth.api.oauth.bearer_token') |> Session::get(...) |> Crypt::encryptString(...))
-            ->withOption('user', Auth::user())
+        self::follow($link, legalEntity(), Auth::user(), (string) Session::get(config('ehealth.api.oauth.bearer_token')));
+    }
+
+    /**
+     * Queue the job that sends the request of the link, unless it is already sent, and follows it until eHealth finishes it.
+     *
+     * @param  EhealthLink  $link
+     * @param  LegalEntity  $legalEntity
+     * @param  User  $user  User the request is made for
+     * @param  string  $bearerToken
+     * @return void
+     * @throws Throwable
+     */
+    public static function follow(EhealthLink $link, LegalEntity $legalEntity, User $user, string $bearerToken): void
+    {
+        Bus::batch([new self(eHealthLink: $link, legalEntity: $legalEntity, standalone: true)])
+            ->withOption('legal_entity_id', $legalEntity->id)
+            ->withOption('token', Crypt::encryptString($bearerToken))
+            ->withOption('user', $user)
             ->name(self::BATCH_NAME)
             ->onQueue('sync')
             ->dispatch();
@@ -153,13 +171,11 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
         if ($record instanceof CarePlan || $record instanceof CarePlanActivity || $record instanceof ServiceRequestRequest || $record instanceof DeviceRequestRequest) {
             $repository = CoreRepository::carePlan();
-            $queueInpatientApproval = $status === 'processed' && $record instanceof CarePlan && $legalEntity !== null && filled($bearerToken)
-                && data_get($link->job->request_data, 'resource.status') === 'draft'
-                && data_get($link->job->request_data, 'changes.status') === 'new'
-                && app(CarePlanApprovalService::class)->skipsPatientOtp($record, $legalEntity);
+            $isInpatientPlanCreated = $status === 'processed' && $record instanceof CarePlan && $legalEntity !== null && filled($bearerToken)
+                && data_get($link->job->request_data, 'resource.status') === CarePlanStatus::DRAFT->value
+                && $signedStatus === CarePlanStatus::PENDING->value;
             $finished = match (true) {
                 $record instanceof ServiceRequestRequest, $record instanceof DeviceRequestRequest => self::finishRequestSubmission($link, $jobData),
-                $record instanceof CarePlan => $repository->finishSubmission($link, $jobData, $queueInpatientApproval),
                 default => $repository->finishSubmission($link, $jobData),
             };
             if ($finished) {
@@ -178,13 +194,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
                     if ($status === 'processed') {
                         try {
-                            Bus::batch([new self(eHealthLink: $requestLink, legalEntity: $legalEntity, standalone: true)])
-                                ->withOption('legal_entity_id', $legalEntity->id)
-                                ->withOption('token', Crypt::encryptString($bearerToken))
-                                ->withOption('user', $user)
-                                ->name(self::BATCH_NAME)
-                                ->onQueue('sync')
-                                ->dispatch();
+                            self::follow($requestLink, $legalEntity, $user, $bearerToken);
                             $error = null;
                         } catch (Throwable $exception) {
                             $error = ['message' => __('referrals.request_not_sent')];
@@ -201,13 +211,8 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                     }
                 }
 
-                if ($queueInpatientApproval) {
-                    try {
-                        $repository->queueInpatientApproval($link, $legalEntity, $user, $bearerToken);
-                    } catch (Throwable $exception) {
-                        $repository->setInpatientApprovalProgress($link, 'failed');
-                        Log::warning('Automatic inpatient approval could not be queued', ['submissionId' => $link->id, 'exceptionType' => $exception::class]);
-                    }
+                if ($isInpatientPlanCreated && $record->refresh()->isInpatientOf($legalEntity)) {
+                    self::requestInpatientAccess($record, $legalEntity, $user, $bearerToken);
                 }
             }
 
@@ -257,6 +262,36 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         ]);
 
         $user->notify(new RemoteEHealthLinksNotification(__($rejectedMessage), 'error'));
+    }
+
+    /**
+     * Request the access of the author to the inpatient care plan eHealth has just created. The care plan stays created
+     * when the request can not be queued, the author can request the access on its page.
+     *
+     * @param  CarePlan  $carePlan
+     * @param  LegalEntity  $legalEntity
+     * @param  User  $user
+     * @param  string  $bearerToken
+     * @return void
+     */
+    protected static function requestInpatientAccess(CarePlan $carePlan, LegalEntity $legalEntity, User $user, string $bearerToken): void
+    {
+        $link = null;
+
+        try {
+            $link = Repository::approval()->saveRequest(
+                objectMapper()->map($carePlan, ApprovalRequestData::class),
+                $carePlan,
+                ApprovalOperation::INPATIENT_ACCESS,
+            );
+
+            if ($link !== null) {
+                self::follow($link, $legalEntity, $user, $bearerToken);
+            }
+        } catch (Throwable $exception) {
+            $link?->markAsFailed();
+            Log::warning('Access to an inpatient care plan could not be queued', ['carePlanId' => $carePlan->id, 'exceptionType' => $exception::class]);
+        }
     }
 
     /**
@@ -350,6 +385,10 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
         if ($signedContent !== null) {
             return $this->sendServiceRequest($signedContent, $token);
+        }
+
+        if ($this->isUnsentInpatientAccess()) {
+            return $this->sendInpatientAccess($token);
         }
 
         $entity = $this->eHealthLink->entity;
@@ -508,6 +547,130 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     }
 
     /**
+     * Whether the link is a request for the access to an inpatient care plan that is not sent yet. The link is read again,
+     * since a released job keeps it as it was when the job was dispatched.
+     *
+     * @return bool
+     */
+    protected function isUnsentInpatientAccess(): bool
+    {
+        if (!$this->eHealthLink->linkable instanceof Approval) {
+            return false;
+        }
+
+        $link = $this->eHealthLink->refresh();
+
+        return $link->href === null
+            && $link->status === JobStatus::PENDING->value
+            && $link->approvalOperation()?->isInpatient() === true;
+    }
+
+    /**
+     * Create the approval of an inpatient care plan or confirm the created one, which needs no code of the patient.
+     *
+     * @param  string  $token
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     */
+    protected function sendInpatientAccess(string $token): PromiseInterface|EHealthResponse
+    {
+        $approval = $this->eHealthLink->linkable;
+        $patientUuid = $approval->approvable->person->uuid;
+
+        if ($this->eHealthLink->approvalOperation() === ApprovalOperation::INPATIENT_ACCESS) {
+            return EHealth::approval()->withToken($token)->createApproval(
+                $patientUuid,
+                objectMapper()->map($approval, ApprovalCreateData::class)->toArray(),
+            );
+        }
+
+        try {
+            return EHealth::approval()->withToken($token)->verify($patientUuid, $approval->uuid, []);
+        } catch (EHealthResponseException $exception) {
+            if (!ApprovalApi::isAlreadyVerified($exception)) {
+                throw $exception;
+            }
+
+            return EHealth::approval()->withToken($token)->getApprovalDetails($patientUuid, $approval->uuid);
+        }
+    }
+
+    /**
+     * Follow the job of a request about an approval or store its result.
+     *
+     * @param  EHealthResponse  $response
+     * @return void
+     * @throws Throwable
+     */
+    protected function processSentInpatientAccess(EHealthResponse $response): void
+    {
+        $data = $response->validate();
+
+        if ($response->getStatusCode() === 202) {
+            $this->eHealthLink->markAsSent($data, $data['links'][0]['href']);
+            $this->stillPending = true;
+            $this->release(self::TIME_TO_RETRY);
+        } else {
+            $this->finishApprovalOperation($data);
+        }
+    }
+
+    /**
+     * Store the result of the processed request about an approval. The approval of an inpatient care plan is confirmed at once.
+     *
+     * @param  array  $data  Validated response to the request or processing details of its job
+     * @return void
+     * @throws Throwable
+     */
+    protected function finishApprovalOperation(array $data): void
+    {
+        $link = $this->eHealthLink;
+        $operation = $link->approvalOperation();
+
+        if ($operation === ApprovalOperation::CANCEL) {
+            Repository::approval()->markCancelled($link->linkable->uuid);
+        } elseif ($operation?->isConfirmation() === true) {
+            if (($data['is_verified'] ?? true) === false) {
+                throw new RuntimeException('eHealth has not confirmed the approval.');
+            }
+
+            Repository::approval()->markAsVerified($link->linkable);
+        } elseif ($operation !== ApprovalOperation::RESEND_SMS) {
+            $data = ApprovalApi::validateResourceData($data);
+            $approval = Repository::approval()->saveCreated($link, $data);
+
+            if ($operation === ApprovalOperation::INPATIENT_ACCESS && !$approval->grantsAccess()) {
+                $link->job->update(['request_data' => ['operation' => ApprovalOperation::INPATIENT_CONFIRMATION->value]]);
+                $link->update(['href' => null]);
+                $this->processSentInpatientAccess($this->sendInpatientAccess($this->token));
+
+                return;
+            }
+        }
+
+        $link->refresh()->markAsProcessed($data);
+    }
+
+    /**
+     * Store that eHealth rejected the request about an approval. An approval that was not created is not kept waiting.
+     *
+     * @param  array  $responseData  Processing details of the job
+     * @return void
+     */
+    protected function rejectApprovalOperation(array $responseData): void
+    {
+        $this->eHealthLink->markAsRejected($responseData);
+
+        if (in_array($this->eHealthLink->approvalOperation(), [ApprovalOperation::REQUEST, ApprovalOperation::INPATIENT_ACCESS], true)) {
+            $this->eHealthLink->linkable->update(['status' => JobStatus::FAILED->value]);
+            $this->user->notify(new RemoteEHealthLinksNotification(
+                __('patients.errors.approval_not_created') . ' ' . (new EHealthValidationException($responseData))->getFormattedMessage(),
+                'error',
+            ));
+        }
+    }
+
+    /**
      * Store or update data in the database.
      *
      * @param  EHealthResponse|null  $response
@@ -522,6 +685,12 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
         if ($this->pendingSignedContent() !== null) {
             $this->processSentServiceRequest($response);
+
+            return;
+        }
+
+        if ($this->isUnsentInpatientAccess()) {
+            $this->processSentInpatientAccess($response);
 
             return;
         }
@@ -588,39 +757,19 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             return;
         }
 
-        if ($this->eHealthLink->linkable instanceof Approval && data_get($this->eHealthLink->job->request_data, 'operation') === 'resendSms') {
-            if ($status !== 'processed' || !in_array((int) $statusCode, [200, 201, 204], true)) {
-                $responseData['status'] = 'failed';
-            }
-            Repository::approval()->finishCarePlanSmsResend($this->eHealthLink, $responseData);
-            if ($responseData['status'] === 'failed') {
-                $approval = $this->eHealthLink->linkable;
-                Cache::forget('care-plan-otp-resend:' . $approval->approvable->person->uuid . ':' . $approval->uuid);
+        if ($this->eHealthLink->approvalOperation() !== null) {
+            if ($status === 'processed' && in_array((int) $statusCode, [200, 201, 204], true)) {
+                $this->finishApprovalOperation($responseData);
+            } else {
+                $this->rejectApprovalOperation($responseData);
             }
 
             return;
         }
 
         if ($status === 'processed' && in_array((int) $statusCode, [200, 201], true)) {
-            if ($this->eHealthLink->linkableType === Approval::class) {
-                $approvalData = ApprovalApi::validateResourceData($responseData);
-                Repository::approval()->completeCarePlanRequest($this->eHealthLink, $approvalData);
-                $approval = $this->eHealthLink->fresh()->linkable;
-                $plan = $approval->approvable;
-                if (!$approval->getAttribute('is_verified') && $plan instanceof CarePlan
-                    && data_get($this->eHealthLink->job->request_data, 'confirmWithoutOtp') === true
-                    && app(CarePlanApprovalService::class)->skipsPatientOtp($plan, $this->legalEntity)) {
-                    try {
-                        app(CarePlanApprovalService::class)->confirmWithoutOtp(
-                            $plan->person->uuid,
-                            $approval->uuid,
-                            $this->token,
-                        );
-                    } catch (Throwable $exception) {
-                        Repository::approval()->recordConfirmationError($this->eHealthLink);
-                        throw $exception;
-                    }
-                }
+            if ($this->eHealthLink->linkable instanceof Approval) {
+                $this->finishApprovalOperation($responseData);
             }
 
             return;
@@ -659,19 +808,26 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     }
 
     /**
-     * Finish a failed SMS resend, so that the modal does not keep waiting for an exhausted job, and a service request
-     * that could not be sent after its activity, so that it can be signed again.
+     * Finish a failed request about an approval of a care plan, so that its page does not keep waiting for an exhausted job,
+     * and a service request that could not be sent after its activity, so that it can be signed again.
      *
      * @param  Throwable|null  $exception
      * @return void
      */
     public function failed(?Throwable $exception): void
     {
-        if (data_get($this->eHealthLink->job?->request_data, 'operation') === 'resendSms') {
-            Repository::approval()->finishCarePlanSmsResend($this->eHealthLink, ['status' => 'failed']);
-            $approval = $this->eHealthLink->linkable;
-            Cache::forget('care-plan-otp-resend:' . $approval->approvable->person->uuid . ':' . $approval->uuid);
+        $operation = $this->eHealthLink->refresh()->approvalOperation();
 
+        if ($operation !== null) {
+            $this->eHealthLink->markAsFailed();
+        }
+
+        if ($operation?->isInpatient() === true) {
+            ($this->user ?? $this->batch()->options['user'])
+                ->notify(new RemoteEHealthLinksNotification(__('care-plan.inpatient_access_failed'), 'error'));
+        }
+
+        if ($operation !== null) {
             return;
         }
 

@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace App\Models\MedicalEvents\Sql;
 
+use App\Enums\JobStatus;
+use App\Enums\MedicalEvents\ApprovalOperation;
 use App\Enums\Person\ApprovalStatus;
+use App\Enums\User\Role;
 use App\Models\CarePlan;
+use App\Models\Declaration;
 use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
@@ -25,6 +29,12 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 class Approval extends Model
 {
     use HasCamelCasing;
+
+    public const string ACCESS_READ = 'read';
+
+    public const string ACCESS_WRITE = 'write';
+
+    protected const int SMS_RESEND_MINUTES = 10;
 
     protected $table = 'approvals';
 
@@ -133,6 +143,169 @@ class Approval extends Model
     public function ehealthLinks(): MorphMany
     {
         return $this->morphMany(EhealthLink::class, 'linkable');
+    }
+
+    /**
+     * Whether the approval gives access now: the patient has confirmed it and it is neither revoked nor expired.
+     *
+     * @return bool
+     */
+    public function grantsAccess(): bool
+    {
+        return $this->getAttribute('is_verified')
+            && ApprovalStatus::resolve($this->status)?->isGranted() === true
+            && ($this->expiresAt === null || $this->expiresAt->isFuture());
+    }
+
+    /**
+     * Whether eHealth has created the approval and the patient has not confirmed it yet.
+     *
+     * @return bool
+     */
+    public function awaitsConfirmation(): bool
+    {
+        return !$this->getAttribute('is_verified')
+            && in_array($this->status, ApprovalStatus::PENDING_OR_GRANTED_VALUES, true)
+            && ($this->expiresAt === null || $this->expiresAt->isFuture());
+    }
+
+    /**
+     * Latest request that creates or confirms the approval.
+     *
+     * @return EhealthLink|null
+     */
+    public function latestAccessLink(): ?EhealthLink
+    {
+        return $this->loadMissing('ehealthLinks.job')->ehealthLinks
+            ->sortByDesc('id')
+            ->first(static fn (EhealthLink $link): bool => $link->approvalOperation()?->grantsAccess() !== false);
+    }
+
+    /**
+     * Whether eHealth is still processing a request that creates or confirms the approval.
+     *
+     * @return bool
+     */
+    public function isRequestPending(): bool
+    {
+        return $this->latestAccessLink()?->status === JobStatus::PENDING->value;
+    }
+
+    /**
+     * Whether the code has been sent to the patient again within the time eHealth allows it once.
+     *
+     * @return bool
+     */
+    public function isSmsResent(): bool
+    {
+        return $this->ehealthLinks()
+            ->where('status', '!=', JobStatus::FAILED->value)
+            ->where('created_at', '>', now()->subMinutes(self::SMS_RESEND_MINUTES))
+            ->whereRelation('job', 'request_data->operation', ApprovalOperation::RESEND_SMS->value)
+            ->exists();
+    }
+
+    /**
+     * How far the queue has got with the access to an inpatient care plan, null when the access is confirmed by the patient.
+     *
+     * @return JobStatus|null
+     */
+    public function inpatientAccessStatus(): ?JobStatus
+    {
+        $link = $this->latestAccessLink();
+
+        if ($link?->approvalOperation()?->isInpatient() !== true) {
+            return null;
+        }
+
+        return match (true) {
+            $this->grantsAccess() => JobStatus::PROCESSED,
+            $link->status === JobStatus::FAILED->value => JobStatus::FAILED,
+            default => JobStatus::PENDING,
+        };
+    }
+
+    /**
+     * Filter the approvals of the care plan and the ones of its patient that also open the care plan.
+     *
+     * @param  Builder  $query
+     * @param  CarePlan  $carePlan
+     * @return Builder
+     */
+    #[Scope]
+    protected function openingCarePlan(Builder $query, CarePlan $carePlan): Builder
+    {
+        return $query->where(static fn (Builder $approval): Builder => $approval
+            ->whereMorphedTo('approvable', $carePlan)
+            ->orWhere(static fn (Builder $shared): Builder => $shared
+                ->whereMorphedTo('approvable', $carePlan->person)
+                ->whereHas('grantedResourceIdentifiers', static fn (Builder $identifier): Builder => $identifier
+                    ->whereValue($carePlan->uuid)
+                    ->whereRelation('type.coding', 'code', CarePlan::RESOURCE_TYPE))));
+    }
+
+    /**
+     * Filter the approvals granted to the employee with the given eHealth ID.
+     *
+     * @param  Builder  $query
+     * @param  string  $employeeUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function grantedToEmployee(Builder $query, string $employeeUuid): Builder
+    {
+        return $query->whereRelation('grantedTo', 'value', $employeeUuid);
+    }
+
+    /**
+     * Filter the approvals that are not expired and either give access or wait for a confirmation or for eHealth.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function reusable(Builder $query): Builder
+    {
+        return $query
+            ->where(static fn (Builder $period): Builder => $period->whereNull('expires_at')->orWhereFuture('expires_at'))
+            ->where(static fn (Builder $approval): Builder => $approval
+                ->whereIn('status', ApprovalStatus::PENDING_OR_GRANTED_VALUES)
+                ->orWhereRelation('ehealthLinks', 'status', JobStatus::PENDING->value));
+    }
+
+    /**
+     * Filter the approvals the user can cancel: not expired ones granted to an employee of the user or given by
+     * a patient who has an active declaration with a doctor of the user.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function cancellableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('approval:cancel')) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        $declaredPatients = Declaration::active()
+            ->whereIn('employee_id', Employee::forUserInLegalEntity($user, $legalEntity)->doctor()->select('id'))
+            ->select('person_id');
+
+        return $query
+            ->where(static fn (Builder $period): Builder => $period->whereNull('expires_at')->orWhereFuture('expires_at'))
+            ->where(static fn (Builder $approval): Builder => $approval
+                ->whereHas('grantedTo', static fn (Builder $recipient): Builder => $recipient->whereIn(
+                    'value',
+                    Employee::forUserInLegalEntity($user, $legalEntity)
+                        ->whereIn('employee_type', [Role::DOCTOR, Role::SPECIALIST, Role::MED_COORDINATOR])
+                        ->pluck('uuid')
+                ))
+                ->orWhereHasMorph('approvable', Person::class, static fn (Builder $person): Builder => $person
+                    ->whereIn('id', $declaredPatients))
+                ->orWhereHasMorph('approvable', CarePlan::class, static fn (Builder $carePlan): Builder => $carePlan
+                    ->whereIn('person_id', $declaredPatients)));
     }
 
     #[Scope]

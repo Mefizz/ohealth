@@ -223,6 +223,21 @@ class Employee extends BaseEmployee
         return $query->forParty($user->partyId)->whereLegalEntityId($legalEntity->id)->active();
     }
 
+    /**
+     * Filter the employees of the legal entity who can be granted access to a care plan.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function carePlanApprovalRecipients(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereLegalEntityId($legalEntity->id)
+            ->active()
+            ->whereIn('employee_type', [Role::DOCTOR, Role::SPECIALIST]);
+    }
+
     public function scopeEmployeeInstance(Builder $query, int $userId, string $legalEntityUUID, array $roles, bool $isInclude = false): void
     {
         $query->whereHas('party.users', fn ($q) => $q->where('users.id', $userId))

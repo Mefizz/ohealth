@@ -281,6 +281,58 @@ class CarePlan extends Model implements SubmittedToEHealth
                 ->whereStatus(JobStatus::PENDING->value));
     }
 
+    /**
+     * Filter the signed care plans the user can request an approval for: the unfinished ones of the legal entity with
+     * all their details stored and no submission eHealth is still processing.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function approvalRequestableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('care_plan:write')) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->whereLegalEntityId($legalEntity->id)
+            ->whereNotNull('uuid')
+            ->whereIn('status', [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value, CarePlanStatus::ON_HOLD->value])
+            ->whereNotNull('details_synced_at')
+            ->whereDoesntHave('ehealthLinks', static fn (Builder $link): Builder => $link
+                ->whereStatus(JobStatus::PENDING->value));
+    }
+
+    /**
+     * Whether the legal entity manages the care plan.
+     *
+     * @param  LegalEntity  $legalEntity
+     * @return bool
+     */
+    public function isManagedBy(LegalEntity $legalEntity): bool
+    {
+        $managingOrganizationUuid = $this->managingOrganization?->value;
+
+        return filled($managingOrganizationUuid)
+            ? $managingOrganizationUuid === $legalEntity->uuid
+            : $this->legalEntityId === $legalEntity->id;
+    }
+
+    /**
+     * Whether the care plan is an inpatient one managed by the legal entity. The patient does not confirm its approvals.
+     *
+     * @param  LegalEntity  $legalEntity
+     * @return bool
+     *
+     * @see https://e-health-ua.atlassian.net/wiki/spaces/EH/pages/17629119758/RC._Create+Approval_EN
+     */
+    public function isInpatientOf(LegalEntity $legalEntity): bool
+    {
+        return $this->termsOfServiceCode() === CarePlanTermsOfService::INPATIENT->value && $this->isManagedBy($legalEntity);
+    }
+
     public function requiresFhirImport(): bool
     {
         // Local conversion marker: legacy rows need a detail import before they can be edited or signed.
@@ -390,9 +442,20 @@ class CarePlan extends Model implements SubmittedToEHealth
         return $this->morphMany(Approval::class, 'approvable');
     }
 
+    /**
+     * Whether an active approval lets the employee write to the care plan.
+     *
+     * @param  string|null  $employeeUuid
+     * @return bool
+     */
     public function hasGrantedApprovalForEmployeeUuid(?string $employeeUuid): bool
     {
-        return Repository::carePlan()->hasGrantedApproval($this, $employeeUuid);
+        return $this->loadMissing('approvals.grantedTo')->approvals->contains(
+            static fn (Approval $approval): bool => $approval->grantedTo?->value === $employeeUuid
+                && $approval->accessLevel === Approval::ACCESS_WRITE
+                && $approval->expiresAt !== null
+                && $approval->grantsAccess()
+        );
     }
 
     /**

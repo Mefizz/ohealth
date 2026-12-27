@@ -4,34 +4,45 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
-use App\Livewire\CarePlan\Concerns\CarePlanManager;
+use App\Enums\CarePlanStatus;
+use App\Enums\JobStatus;
 use App\Models\CarePlan;
+use App\Repositories\Repository;
+use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
+use Throwable;
 
 class CarePlanShow extends CarePlanComponent
 {
-    use CarePlanManager;
-
     #[Locked]
     public array $remotePlanDetails = [];
 
+    /**
+     * Whether the user is offered to request the access once the care plan is created.
+     *
+     * @var bool
+     */
+    #[Locked]
+    public bool $activateAfterSubmission = false;
+
+    public bool $showActivationPrompt = false;
+
     public function mount(CarePlan $carePlan): void
     {
-        $snapshot = app(\App\Repositories\CarePlanRepository::class)->submissionForDisplay($carePlan->id);
+        $snapshot = Repository::carePlan()->submissionForDisplay($carePlan->id);
         abort_unless($snapshot['plan'] instanceof CarePlan, 404);
         $this->bootCarePlan($snapshot['plan']);
         $this->planSubmission = $snapshot['submission'];
-        $this->refreshInpatientApprovalStatus();
         $this->refreshDisplayedDetails();
         $this->activateAfterSubmission = true;
         $this->continuePlanActivation();
-        if (\Illuminate\Support\Facades\Session::get('info') === __('care-plan.submission_pending')
-            && in_array($this->planSubmission['status'], [\App\Enums\JobStatus::PROCESSED->value, \App\Enums\JobStatus::FAILED->value], true)) {
-            \Illuminate\Support\Facades\Session::forget('info');
-            \Illuminate\Support\Facades\Session::flash(
-                $this->planSubmission['status'] === \App\Enums\JobStatus::PROCESSED->value ? 'success' : 'error',
-                $this->planSubmission['status'] === \App\Enums\JobStatus::PROCESSED->value ? __('care-plan.submission_confirmed') : ($this->planSubmission['error'] ?: __('care-plan.submission_failed_edit_draft'))
+        if (Session::get('info') === __('care-plan.submission_pending')
+            && in_array($this->planSubmission['status'], [JobStatus::PROCESSED->value, JobStatus::FAILED->value], true)) {
+            Session::forget('info');
+            Session::flash(
+                $this->planSubmission['status'] === JobStatus::PROCESSED->value ? 'success' : 'error',
+                $this->planSubmission['status'] === JobStatus::PROCESSED->value ? __('care-plan.submission_confirmed') : ($this->planSubmission['error'] ?: __('care-plan.submission_failed_edit_draft')),
             );
         }
     }
@@ -44,14 +55,14 @@ class CarePlanShow extends CarePlanComponent
     #[On('care-plan-activity-updated')]
     public function checkPlanSubmissionStatus(): void
     {
-        $repository = app(\App\Repositories\CarePlanRepository::class);
+        $repository = Repository::carePlan();
         $previousStatus = $this->planSubmission['status'] ?? null;
         $this->planSubmission = $repository->submissionState($this->carePlan);
         $this->refreshCarePlan();
-        if ($previousStatus !== $this->planSubmission['status'] && $this->planSubmission['status'] === \App\Enums\JobStatus::FAILED->value) {
-            \Illuminate\Support\Facades\Session::flash('error', $this->planSubmission['error'] ?: __('care-plan.submission_failed_edit_draft'));
-        } elseif ($previousStatus !== $this->planSubmission['status'] && $this->planSubmission['status'] === \App\Enums\JobStatus::PROCESSED->value) {
-            \Illuminate\Support\Facades\Session::flash('success', __('care-plan.submission_confirmed'));
+        if ($previousStatus !== $this->planSubmission['status'] && $this->planSubmission['status'] === JobStatus::FAILED->value) {
+            Session::flash('error', $this->planSubmission['error'] ?: __('care-plan.submission_failed_edit_draft'));
+        } elseif ($previousStatus !== $this->planSubmission['status'] && $this->planSubmission['status'] === JobStatus::PROCESSED->value) {
+            Session::flash('success', __('care-plan.submission_confirmed'));
         }
         $this->continuePlanActivation();
     }
@@ -65,42 +76,82 @@ class CarePlanShow extends CarePlanComponent
     protected function renderCarePlan()
     {
         return view('livewire.care-plan.care-plan-show', [
-            'addressConditions' => app(\App\Repositories\CarePlanRepository::class)->addressConditions($this->carePlan),
+            'addressConditions' => Repository::carePlan()->addressConditions($this->carePlan),
         ]);
     }
 
     protected function refreshCarePlan(): void
     {
         parent::refreshCarePlan();
-        $this->planSubmission = app(\App\Repositories\CarePlanRepository::class)->submissionState($this->carePlan);
-        $this->refreshInpatientApprovalStatus();
+        $this->planSubmission = Repository::carePlan()->submissionState($this->carePlan);
         $this->refreshDisplayedDetails();
     }
 
-    protected function refreshInpatientApprovalStatus(): void
+    /**
+     * Offer to request the access when the created care plan has none.
+     *
+     * @return void
+     */
+    protected function continuePlanActivation(): void
     {
-        $progress = app(\App\Repositories\CarePlanRepository::class)->inpatientApprovalProgress($this->carePlan);
-        $previousStatus = $this->inpatientApprovalStatus;
-        $this->inpatientApprovalStatus = $progress['status'] ?? null;
-        if (in_array($this->inpatientApprovalStatus, ['queued', 'pending', 'failed'], true) && $this->hasGrantedApprovalForCurrentDoctor) {
-            $this->inpatientApprovalStatus = 'granted';
-        } elseif ($this->inpatientApprovalStatus === 'pending' && !empty($progress['linkId'])) {
-            $result = app(\App\Services\MedicalEvents\CarePlanApprovalService::class)->resolveAsyncJob($progress['linkId']);
-            if ($result->isGranted()) {
-                $this->inpatientApprovalStatus = 'granted';
-            } elseif ($result->isFailed()) {
-                $this->inpatientApprovalStatus = 'failed';
-            }
+        if (!$this->activateAfterSubmission || !$this->canRequestPatientApproval || Session::get($this->activationPromptSessionKey(), false)) {
+            return;
         }
-        if ($previousStatus !== $this->inpatientApprovalStatus && in_array($this->inpatientApprovalStatus, ['granted', 'failed'], true)) {
-            $this->carePlan->load('approvals.grantedTo.type.coding');
-            $this->dispatch('refreshApprovals');
-            if (in_array($previousStatus, ['queued', 'pending'], true)) {
-                \Illuminate\Support\Facades\Session::flash(
-                    $this->inpatientApprovalStatus === 'granted' ? 'success' : 'error',
-                    __($this->inpatientApprovalStatus === 'granted' ? 'care-plan.approval_inpatient_granted' : 'care-plan.inpatient_access_failed')
-                );
-            }
+        $this->activateAfterSubmission = false;
+        $this->showActivationPrompt = true;
+    }
+
+    /**
+     * Request the access to the created care plan.
+     *
+     * @return void
+     */
+    public function acceptPlanActivation(): void
+    {
+        Session::put($this->activationPromptSessionKey(), true);
+        $this->showActivationPrompt = false;
+        $this->dispatch('request-care-plan-approval');
+    }
+
+    /**
+     * Leave the request for the access for later.
+     *
+     * @return void
+     */
+    public function dismissPlanActivation(): void
+    {
+        Session::put($this->activationPromptSessionKey(), true);
+        $this->showActivationPrompt = false;
+    }
+
+    /**
+     * Session key that keeps the user from being asked twice.
+     *
+     * @return string
+     */
+    protected function activationPromptSessionKey(): string
+    {
+        return 'care-plan.activation-prompt.' . $this->carePlan->id . '.' . ($this->planSubmission['id'] ?? 'imported');
+    }
+
+    /**
+     * Load the details of the care plan shown as eHealth keeps them.
+     *
+     * @return void
+     */
+    protected function refreshDisplayedDetails(): void
+    {
+        $this->remotePlanDetails = [];
+
+        if (!$this->carePlan->uuid || in_array(CarePlanStatus::fromStored($this->carePlan->status), [CarePlanStatus::PENDING, CarePlanStatus::DRAFT], true)) {
+            return;
+        }
+
+        try {
+            $this->remotePlanDetails = Repository::carePlan()->displayedDetails($this->carePlan, $this->dictionaries ?? []);
+        } catch (Throwable $exception) {
+            report($exception);
+            Session::flash('error', __('device-requests.messages.plan_details_unavailable'));
         }
     }
 }

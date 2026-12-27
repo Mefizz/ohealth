@@ -96,7 +96,7 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $mapper = new ServiceRequestMapper();
         $form = $mapper->fromFhir($repo->getResource($record));
         $form['note'] = 'Updated synthetic note';
-        $repo->store($mapper->toFhir($form, ['resource' => $repo->getResource($record)]), $person->id);
+        $repo->storeResource($mapper->toFhir($form, ['resource' => $repo->getResource($record)]), $person->id);
         $actual = $repo->getResource($record->id);
         $this->assertSame('Updated synthetic note', $actual['note']);
         $this->assertSame($this->resource()['code'], $actual['code']);

@@ -1112,15 +1112,15 @@ class CarePlanRepository extends MedicalEventsBaseRepository
      * @param  CarePlan|CarePlanActivity  $record
      * @param  array  $changes
      * @param  array  $operationContext  Data the result of the submission is processed with
-     * @return EhealthLink
-     * @throws ValidationException When the previous submission is not finished yet
+     * @return EhealthLink|null  Null when the previous submission is not finished yet
+     * @throws Throwable
      */
-    public function beginSubmission(CarePlan|CarePlanActivity $record, array $changes, array $operationContext = []): EhealthLink
+    public function beginSubmission(CarePlan|CarePlanActivity $record, array $changes, array $operationContext = []): ?EhealthLink
     {
-        return $this->storageTransaction(function () use ($record, $changes, $operationContext) {
+        return $this->storageTransaction(function () use ($record, $changes, $operationContext): ?EhealthLink {
             $record = $record->newQuery()->whereKey($record->id)->lockForUpdate()->firstOrFail();
             if ($this->hasPendingSubmission($record)) {
-                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+                return null;
             }
 
             $resource = $record instanceof CarePlan ? $this->getResource($record->id) : Repository::carePlanActivity()->getResource($record->id);

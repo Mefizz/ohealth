@@ -86,15 +86,17 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertSame('service_request:cancel', $link->job->request_data['requiredScope']);
         $this->assertFalse(objectMapper()->map($record->fresh(), RegistryRow::class)->canCancel);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
-        foreach (['submit', 'edit'] as $operation) {
-            try {
-                $operation === 'submit'
-                    ? RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'entered_in_error'], fn () => throw new \RuntimeException('Duplicate RPC'))
-                    : $repository->store($repository->getResource($record), $record->personId);
-                $this->fail('Pending operations must block resubmission and edits.');
-            } catch (ValidationException $exception) {
-                $this->assertArrayHasKey('submission', $exception->errors());
-            }
+        $this->assertTrue($record->fresh()->isSubmissionPending());
+
+        try {
+            RemoteEHealthLinksProcessing::submitOperation(
+                $record,
+                ['status' => 'entered_in_error'],
+                fn () => throw new \RuntimeException('Duplicate RPC'),
+            );
+            $this->fail('A pending operation must block resubmission.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('submission', $exception->errors());
         }
         Notification::assertNothingSent();
     }

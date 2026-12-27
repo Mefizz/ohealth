@@ -282,14 +282,6 @@ abstract class EncounterMedicationRequestRequestComponent extends ClinicalReques
     }
 
     /**
-     * {@inheritDoc}
-     */
-    protected function documentAbility(): string
-    {
-        return 'createMedicationRequest';
-    }
-
-    /**
      * Form of the draft.
      *
      * @return Form

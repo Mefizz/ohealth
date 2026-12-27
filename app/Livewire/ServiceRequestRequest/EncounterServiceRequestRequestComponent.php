@@ -214,16 +214,6 @@ abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestCo
     }
 
     /**
-     * Ability of the encounter policy the page requires.
-     *
-     * @return string
-     */
-    protected function documentAbility(): string
-    {
-        return 'createServiceRequest';
-    }
-
-    /**
      * Form of the draft.
      *
      * @return Form

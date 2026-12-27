@@ -110,6 +110,6 @@ class PatientDeviceRequests extends DeviceRequestIndex
     protected function selectRequesterEntity(): void
     {
         $this->filters->validateOnly('parameters.requester_legal_entity');
-        $this->requesterEntitySearch = $this->filters->parameters['requester_legal_entity'];
+        $this->filters->requesterEntitySearch = $this->filters->parameters['requester_legal_entity'];
     }
 }

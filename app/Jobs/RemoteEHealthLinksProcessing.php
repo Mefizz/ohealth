@@ -824,6 +824,11 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 ->beginSubmission($record, $changes, $requiredScope ?? 'device_request:write', $operationContext),
             default => CoreRepository::carePlan()->beginSubmission($record, $changes, $operationContext),
         };
+
+        if ($link === null) {
+            throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+        }
+
         try {
             $response = $send();
         } catch (Throwable $exception) {

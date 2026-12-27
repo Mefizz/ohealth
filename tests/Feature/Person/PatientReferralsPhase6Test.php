@@ -132,7 +132,7 @@ class PatientReferralsPhase6Test extends TestCase
             'context_uuid' => $this->encounter->uuid,
             'category' => 'diagnostic_procedure',
         ], ['person_uuid' => $this->person->uuid, 'employee_uuid' => $this->employee->uuid]);
-        $id = $repo->store($resource, $this->person->id, $this->employee->id);
+        $id = $repo->storeResource($resource, $this->person->id, $this->employee->id)->id;
 
         $record = ServiceRequestRequest::findOrFail($id);
         $this->assertSame($this->encounter->uuid, $record->context->value);

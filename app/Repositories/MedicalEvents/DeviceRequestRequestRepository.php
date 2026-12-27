@@ -26,7 +26,6 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Throwable;
 
@@ -221,20 +220,20 @@ class DeviceRequestRequestRepository extends BaseRepository
      * @param  array{status: string}  $changes
      * @param  string  $requiredScope
      * @param  array  $operationContext
-     * @return EhealthLink
-     * @throws ValidationException|Throwable
+     * @return EhealthLink|null  Null when the previous submission is not finished yet
+     * @throws Throwable
      */
     public function beginSubmission(
         DeviceRequestRequest $record,
         array $changes,
         string $requiredScope = 'device_request:write',
         array $operationContext = [],
-    ): EhealthLink {
-        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext): EhealthLink {
+    ): ?EhealthLink {
+        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext): ?EhealthLink {
             $record = $this->model->newQuery()->whereKey($record->id)->lockForUpdate()->firstOrFail();
 
             if ($record->isSubmissionPending()) {
-                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+                return null;
             }
 
             return RemoteEHealthLinksProcessing::startSubmission($record, [

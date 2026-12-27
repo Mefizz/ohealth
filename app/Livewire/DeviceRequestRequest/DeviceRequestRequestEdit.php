@@ -81,8 +81,6 @@ class DeviceRequestRequestEdit extends EncounterDeviceRequestRequestComponent
         ?Encounter $encounter = null,
         ?string $deviceRequest = null,
     ): void {
-        abort_if($person === null, 404);
-
         $this->personId = $person->id;
         $this->deviceRequestUuid = (string) $deviceRequest;
         $encounter = Encounter::wherePersonId($person->id)
@@ -101,8 +99,6 @@ class DeviceRequestRequestEdit extends EncounterDeviceRequestRequestComponent
     protected function initializeComponent(): void
     {
         $deviceRequest = $this->deviceRequest();
-
-        abort_if($deviceRequest->requestPayload === null, 404);
 
         $this->form->fill(objectMapper()->map($deviceRequest, DraftFormData::class));
 
@@ -214,7 +210,7 @@ class DeviceRequestRequestEdit extends EncounterDeviceRequestRequestComponent
     }
 
     /**
-     * Device request of the patient issued by the current legal entity.
+     * Device request of the patient created in the MIS by the current legal entity.
      *
      * @return DeviceRequestRequest
      */
@@ -222,6 +218,7 @@ class DeviceRequestRequestEdit extends EncounterDeviceRequestRequestComponent
     {
         return DeviceRequestRequest::forPerson($this->personId)
             ->issuedByLegalEntity(legalEntity())
+            ->whereNotNull('request_payload')
             ->with(['person', 'employee.legalEntity', 'context'])
             ->whereUuid($this->deviceRequestUuid)
             ->firstOrFail();

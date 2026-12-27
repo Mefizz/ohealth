@@ -62,8 +62,8 @@
                             <input
                                 id="device-request-patient-search"
                                 type="text"
-                                wire:model="patientSearch"
-                                class="input peer @error('patientSearch') input-error @enderror"
+                                wire:model="filters.patientSearch"
+                                class="input peer @error('filters.patientSearch') input-error @enderror"
                                 placeholder=" "
                                 autocomplete="off"
                             />
@@ -71,7 +71,7 @@
                                 for="device-request-patient-search"
                                 class="label"
                             >{{ __('device-requests.labels.patient_surname') }}</label>
-                            <x-input-error for="patientSearch" />
+                            <x-input-error for="filters.patientSearch" />
                         </div>
                     </div>
                     <button
@@ -137,8 +137,8 @@
                     <div class="form-group group">
                         <input
                             id="device-request-entity"
-                            class="input peer @error('requesterEntitySearch') input-error @enderror"
-                            wire:model="requesterEntitySearch"
+                            class="input peer @error('filters.requesterEntitySearch') input-error @enderror"
+                            wire:model="filters.requesterEntitySearch"
                             list="device-request-entities"
                             placeholder=" "
                             autocomplete="off"
@@ -155,7 +155,7 @@
                         <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                             {{ __('device-requests.labels.entity_search_hint') }}
                         </p>
-                        <x-input-error for="requesterEntitySearch" />
+                        <x-input-error for="filters.requesterEntitySearch" />
                     </div>
                     @foreach (['requester' => __('device-requests.labels.doctor'), 'code' => __('device-requests.labels.device_code')] as $key => $label)
                         <div class="form-group group">

@@ -383,14 +383,6 @@ abstract class EncounterDeviceRequestRequestComponent extends ClinicalRequestCom
     }
 
     /**
-     * {@inheritDoc}
-     */
-    protected function documentAbility(): string
-    {
-        return 'createDeviceRequest';
-    }
-
-    /**
      * Form of the draft.
      *
      * @return Form

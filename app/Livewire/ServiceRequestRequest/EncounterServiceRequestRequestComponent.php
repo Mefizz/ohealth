@@ -11,6 +11,7 @@ use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Livewire\ClinicalRequest\ClinicalRequestComponent;
 use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm as Form;
+use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\MedicalEventsRequestStatuses;
@@ -233,16 +234,6 @@ abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestCo
     }
 
     /**
-     * Service requests are based on the activities that request services.
-     *
-     * @return string
-     */
-    protected function activityKind(): string
-    {
-        return 'service_request';
-    }
-
-    /**
      * Request the service of the chosen activity.
      *
      * @param  CarePlanActivity  $activity
@@ -355,11 +346,16 @@ abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestCo
      * Rules the form has to meet to be stored, either as a draft or before it is signed.
      *
      * @param  CarePlanActivity|null  $activity  Activity the service request is based on
+     * @param  CarePlan|null  $carePlan  Care plan a new activity is added to along with the service request
      * @return array
      */
-    protected function rulesForStoring(?CarePlanActivity $activity = null): array
+    protected function rulesForStoring(?CarePlanActivity $activity = null, ?CarePlan $carePlan = null): array
     {
         $rules = $this->form->rulesForStoring(array_column($this->divisions, 'uuid'), array_keys($this->specialities));
+
+        if ($carePlan !== null) {
+            return [...$rules, ...$this->form->rulesForNewActivity($carePlan)];
+        }
 
         if ($activity === null) {
             return $rules;
@@ -400,9 +396,10 @@ abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestCo
      */
     protected function storeDraft(): ?ServiceRequestRequest
     {
-        $activity = $this->isInCarePlan ? $this->findActivity() : null;
+        $carePlan = $this->isInCarePlan && $this->activityId === self::NEW_ACTIVITY ? $this->findCarePlanForActivity() : null;
+        $activity = $this->isInCarePlan && $carePlan === null ? $this->findActivity() : null;
 
-        if ($this->isInCarePlan && $activity === null) {
+        if ($this->isInCarePlan && $carePlan === null && $activity === null) {
             Session::flash('error', __('referrals.activity_required'));
 
             return null;
@@ -411,12 +408,12 @@ abstract class EncounterServiceRequestRequestComponent extends ClinicalRequestCo
         $this->remainingQuantity = $activity === null ? null : $this->remainingQuantity($activity);
         $this->form->fillPermittedResources();
 
-        if ($this->validateForm($this->rulesForStoring($activity)) === null) {
+        if ($this->validateForm($this->rulesForStoring($activity, $carePlan)) === null) {
             return null;
         }
 
         try {
-            $serviceRequest = $this->storeServiceRequest();
+            $serviceRequest = $this->storeWithActivity($carePlan, $this->storeServiceRequest(...));
         } catch (Throwable $exception) {
             $this->handleDatabaseErrors($exception, 'Failed to store service request draft');
 

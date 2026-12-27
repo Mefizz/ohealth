@@ -152,6 +152,39 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 : $repository->finishSubmission($link, $jobData);
             if ($finished) {
                 $user->notify(new RemoteEHealthLinksNotification(__($status === 'processed' ? $processedMessage : $rejectedMessage), $status === 'processed' ? 'success' : 'error'));
+
+                $requestLink = $record instanceof CarePlanActivity
+                    ? EhealthLink::find(data_get($link->job->request_data, 'operationContext.requestLinkId'))
+                    : null;
+
+                if ($requestLink?->status === JobStatus::PENDING->value) {
+                    $error = $jobData['error'] ?? ['message' => __('referrals.activity_not_created')];
+
+                    if ($status === 'processed') {
+                        try {
+                            Bus::batch([new self(eHealthLink: $requestLink, legalEntity: $legalEntity, standalone: true)])
+                                ->withOption('legal_entity_id', $legalEntity->id)
+                                ->withOption('token', Crypt::encryptString($bearerToken))
+                                ->withOption('user', $user)
+                                ->name(self::BATCH_NAME)
+                                ->onQueue('sync')
+                                ->dispatch();
+                            $error = null;
+                        } catch (Throwable $exception) {
+                            $error = ['message' => __('referrals.request_not_sent')];
+                            Log::warning('Service request signed with its activity could not be queued', ['submissionId' => $requestLink->id, 'exceptionType' => $exception::class]);
+                        }
+                    }
+
+                    if ($error !== null) {
+                        Repository::serviceRequest()->finishSubmission($requestLink, [
+                            'status' => JobStatus::FAILED->value,
+                            'status_code' => $statusCode,
+                            'error' => $error,
+                        ]);
+                    }
+                }
+
                 if ($queueInpatientApproval) {
                     try {
                         $repository->queueInpatientApproval($link, $legalEntity, $user, $bearerToken);
@@ -229,6 +262,12 @@ class RemoteEHealthLinksProcessing extends EHealthJob
      */
     protected function sendRequest(string $token): PromiseInterface|EHealthResponse|null
     {
+        $signedContent = $this->pendingSignedContent();
+
+        if ($signedContent !== null) {
+            return $this->sendServiceRequest($signedContent, $token);
+        }
+
         $entity = $this->eHealthLink->entity;
 
         switch ($entity) {
@@ -283,6 +322,105 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     }
 
     /**
+     * Signed content of the service request that waits for the activity it is based on, null for the other submissions.
+     * The link is read again, since a released job keeps it as it was when the job was dispatched.
+     *
+     * @return string|null
+     */
+    protected function pendingSignedContent(): ?string
+    {
+        return $this->eHealthLink->linkable instanceof ServiceRequestRequest
+            ? Repository::serviceRequest()->pendingSignedContent($this->eHealthLink->refresh())
+            : null;
+    }
+
+    /**
+     * Send the service request signed together with the activity it is based on, once eHealth has created the activity.
+     * A service request eHealth already has is requested instead, null is returned when eHealth refuses to create it.
+     *
+     * @param  string  $signedContent
+     * @param  string  $token
+     * @return PromiseInterface|EHealthResponse|null
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     */
+    protected function sendServiceRequest(string $signedContent, string $token): PromiseInterface|EHealthResponse|null
+    {
+        $serviceRequest = $this->eHealthLink->linkable;
+        $patientUuid = $serviceRequest->person->uuid;
+
+        try {
+            return EHealth::serviceRequest()->withToken($token)->createSigned($patientUuid, [
+                'signed_data' => $signedContent,
+                'signed_data_encoding' => 'base64',
+            ]);
+        } catch (EHealthValidationException $exception) {
+            if ($exception->isDuplicateReferralError()) {
+                return EHealth::serviceRequest()->withToken($token)->getById($patientUuid, $serviceRequest->uuid);
+            }
+
+            $this->rejectServiceRequest($exception->getDetails()['error'] ?? ['message' => $exception->getMessage()]);
+        } catch (EHealthResponseException $exception) {
+            if ($exception->getCode() >= 500 || in_array($exception->getCode(), [408, 429], true)) {
+                throw $exception;
+            }
+
+            $this->rejectServiceRequest(['message' => $exception->getMessage()], $exception->getCode());
+        }
+
+        return null;
+    }
+
+    /**
+     * Store the service request eHealth has created at once, or go on with polling the job that creates it.
+     *
+     * @param  EHealthResponse  $response
+     * @return void
+     * @throws Throwable
+     */
+    protected function processSentServiceRequest(EHealthResponse $response): void
+    {
+        $data = $response->validate();
+
+        if ($data instanceof ServiceRequestDetails) {
+            self::finishSubmission($this->eHealthLink, ['status' => 'processed', 'result' => $data], $this->user, $this->legalEntity, $this->token);
+            Repository::serviceRequest()
+                ->relatedCarePlanActivity($this->eHealthLink->linkable, $this->legalEntity->id)
+                ?->markInProgress();
+
+            return;
+        }
+
+        $jobLink = array_find($data['links'], static fn(array $link): bool => str_contains(strtolower($link['href']), '/jobs/'));
+
+        if ($jobLink === null) {
+            Log::warning('Submitted service request has no trackable job', ['submissionId' => $this->eHealthLink->id]);
+
+            return;
+        }
+
+        Repository::serviceRequest()->trackSubmission($this->eHealthLink, $data, $jobLink['href']);
+        $this->stillPending = true;
+        $this->release(self::TIME_TO_RETRY);
+    }
+
+    /**
+     * Leave the refused service request a draft, so that the user can fix it and sign it again under the created activity.
+     *
+     * @param  array  $error
+     * @param  int|null  $statusCode
+     * @return void
+     * @throws Throwable
+     */
+    protected function rejectServiceRequest(array $error, ?int $statusCode = null): void
+    {
+        self::finishSubmission(
+            $this->eHealthLink,
+            ['status' => JobStatus::FAILED->value, 'status_code' => $statusCode, 'error' => $error],
+            $this->user,
+        );
+    }
+
+    /**
      * Store or update data in the database.
      *
      * @param  EHealthResponse|null  $response
@@ -292,6 +430,12 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     protected function processResponse(?EHealthResponse $response): void
     {
         if (\is_null($response)) {
+            return;
+        }
+
+        if ($this->pendingSignedContent() !== null) {
+            $this->processSentServiceRequest($response);
+
             return;
         }
 
@@ -422,7 +566,13 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         $this->user->notify(new RemoteEHealthLinksNotification(__('EhealthLink: система eHealth відхилила запит'), (string) $statusCode));
     }
 
-    /** Finish a failed SMS resend so the modal does not keep waiting for an exhausted job. */
+    /**
+     * Finish a failed SMS resend, so that the modal does not keep waiting for an exhausted job, and a service request
+     * that could not be sent after its activity, so that it can be signed again.
+     *
+     * @param  Throwable|null  $exception
+     * @return void
+     */
     public function failed(?Throwable $exception): void
     {
         if (data_get($this->eHealthLink->job?->request_data, 'operation') === 'resendSms') {
@@ -432,6 +582,14 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
             return;
         }
+
+        if ($this->pendingSignedContent() !== null) {
+            $this->user ??= $this->batch()->options['user'];
+            $this->rejectServiceRequest(['message' => __('referrals.request_not_sent')]);
+
+            return;
+        }
+
         parent::failed($exception);
     }
 
@@ -557,7 +715,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     {
         $link = $record instanceof ServiceRequestRequest
             ? Repository::serviceRequest()->beginSubmission($record, $changes, $requiredScope ?? 'service_request:write', $operationContext)
-            : \App\Repositories\Repository::carePlan()->beginSubmission($record, $changes);
+            : \App\Repositories\Repository::carePlan()->beginSubmission($record, $changes, $operationContext);
         try {
             $response = $send();
         } catch (Throwable $exception) {

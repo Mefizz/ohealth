@@ -97,10 +97,36 @@ class CarePlan extends Model implements SubmittedToEHealth
     #[Scope]
     protected function openForRequests(Builder $query): Builder
     {
-        return $query->whereStatus(CarePlanStatus::ACTIVE->value)
-            ->where(static fn (Builder $period): Builder => $period
-                ->whereNull('period_end')
-                ->orWhereDate('period_end', '>=', today()));
+        return $query->whereStatus(CarePlanStatus::ACTIVE->value)->notExpired();
+    }
+
+    /**
+     * Filter the care plans new activities can be added to: signed, not finished and with all their details stored.
+     * The first activity makes a new care plan active.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function openForActivities(Builder $query): Builder
+    {
+        return $query->whereIn('status', [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value])
+            ->whereNotNull('details_synced_at')
+            ->notExpired();
+    }
+
+    /**
+     * Filter the care plans whose period has not ended.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function notExpired(Builder $query): Builder
+    {
+        return $query->where(static fn (Builder $period): Builder => $period
+            ->whereNull('period_end')
+            ->orWhereDate('period_end', '>=', today()));
     }
 
     /**
@@ -125,6 +151,30 @@ class CarePlan extends Model implements SubmittedToEHealth
                 ->active()
                 ->grantedToEmployeesOrLegalEntity($user, $legalEntity)
                 ->select('approvable_id')));
+    }
+
+    /**
+     * Filter the care plans the user can add activities to: the ones managed by the legal entity with an active approval
+     * for writing granted to an employee of the user.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function writableFor(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('care_plan:write')) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->whereLegalEntityId($legalEntity->id)
+            ->whereIn('id', Approval::whereApprovableType(self::class)
+                ->active()
+                ->whereAccessLevel('write')
+                ->grantedToEmployees($user, $legalEntity)
+                ->select('approvable_id'));
     }
 
     public function requiresFhirImport(): bool

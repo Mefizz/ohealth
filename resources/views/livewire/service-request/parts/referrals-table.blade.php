@@ -84,7 +84,7 @@
                 ?? (data_get($referral, 'requester_legal_entity.identifier.value') ?? data_get($referral, 'requesterLegalEntity.identifier.value'));
             $isIssuedReferral = in_array($status, ['active', 'new'], true)
                 && filled($requesterUuid)
-                && $requesterUuid === $legalEntity->uuid
+                && $requesterUuid === legalEntity()->uuid
                 && auth()->user()?->can('service_request:read');
             $hasActions = $hasActions || $isDraft || $isIssuedReferral;
         @endphp

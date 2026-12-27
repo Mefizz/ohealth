@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace App\Livewire\ServiceRequestRequest;
 
 use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
+use App\Dto\CarePlanActivity\Ehealth as ActivityEhealthData;
 use App\Dto\ServiceRequest\DraftForm as DraftFormData;
 use App\Dto\ServiceRequest\Ehealth as EhealthData;
+use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Enums\ProgramQualificationStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -17,13 +20,18 @@ use App\Exceptions\EHealth\EHealthValidationException;
 use App\Exceptions\Signature\SignatureException;
 use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm;
+use App\Models\CarePlan;
+use App\Models\CarePlanActivity;
+use App\Models\EhealthLink;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\MedicalEvents\Repository;
 use App\Traits\LogsExceptions;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
@@ -90,15 +98,17 @@ class ServiceRequestRequestSubmission extends Component
         }
 
         $this->fillForm($serviceRequest);
+        $activity = $this->draftActivity($serviceRequest);
 
-        if ($this->isSubmittable() && $this->isQualified()) {
+        if ($this->isSubmittable($activity) && $this->isQualified($activity)) {
             $this->resetValidation();
             $this->showSignatureModal = true;
         }
     }
 
     /**
-     * Sign the draft as it is stored and submit it to eHealth.
+     * Sign the draft as it is stored and submit it to eHealth. An unsigned activity the draft is based on is signed
+     * with the same key and submitted first.
      *
      * @param  string  $keyContainer  Key container in base64
      * @param  string  $password
@@ -121,20 +131,19 @@ class ServiceRequestRequestSubmission extends Component
 
         $this->fillForm($serviceRequest);
 
-        if (!$this->isSubmittable()) {
+        $activity = $this->draftActivity($serviceRequest);
+
+        if (!$this->isSubmittable($activity)) {
             $this->showSignatureModal = false;
 
             return;
         }
 
         try {
-            $signedContent = signatureService()->signData(
-                objectMapper()->map($this->form, EhealthData::class)->toArray(),
-                $signingData['knedp'],
-                $signingData['keyContainer'],
-                $signingData['password'],
-                Auth::user()->party->taxId,
-            );
+            $signedContent = $this->signPayload(objectMapper()->map($this->form, EhealthData::class)->toArray(), $signingData);
+            $signedActivity = $activity === null
+                ? null
+                : $this->signPayload(objectMapper()->map($activity, ActivityEhealthData::class)->toArray(), $signingData);
         } catch (SignatureException $exception) {
             $exception->handle('Error when signing service request');
 
@@ -142,7 +151,12 @@ class ServiceRequestRequestSubmission extends Component
         }
 
         $this->showSignatureModal = false;
-        $this->submit($serviceRequest, $signedContent);
+
+        if ($activity === null) {
+            $this->submit($serviceRequest, $signedContent);
+        } else {
+            $this->submitWithActivity($serviceRequest, $signedContent, $activity, $signedActivity);
+        }
     }
 
     /**
@@ -215,14 +229,64 @@ class ServiceRequestRequestSubmission extends Component
     }
 
     /**
-     * Validate the stored draft, flashing the first error; the user corrects it on the page of the draft.
+     * Unsigned care plan activity the draft was stored along with, null when the draft is based on no such activity.
      *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @return CarePlanActivity|null
+     */
+    protected function draftActivity(ServiceRequestRequest $serviceRequest): ?CarePlanActivity
+    {
+        $activity = Repository::serviceRequest()->relatedCarePlanActivity($serviceRequest, legalEntity()->id);
+
+        return $activity?->isDraft() ? $activity->loadMissing(CarePlanActivityRepository::FHIR_RELATIONS) : null;
+    }
+
+    /**
+     * Sign the payload with the key the user has given.
+     *
+     * @param  array  $payload
+     * @param  array{knedp: string, keyContainer: string, password: string}  $signingData
+     * @return string
+     * @throws SignatureException
+     */
+    protected function signPayload(array $payload, array $signingData): string
+    {
+        return signatureService()->signData(
+            $payload,
+            $signingData['knedp'],
+            $signingData['keyContainer'],
+            $signingData['password'],
+            Auth::user()->party->taxId,
+        );
+    }
+
+    /**
+     * Validate the stored draft, flashing the first error; the user corrects it on the page of the draft.
+     * An activity signed along with it has to request the same and to belong to a care plan the user can still change.
+     *
+     * @param  CarePlanActivity|null  $activity
      * @return bool
      */
-    protected function isSubmittable(): bool
+    protected function isSubmittable(?CarePlanActivity $activity): bool
     {
+        if ($activity !== null && !$this->isCarePlanWritable($activity)) {
+            Session::flash('error', __('referrals.care_plan_not_writable'));
+
+            return false;
+        }
+
+        $rules = $this->form->rulesForSubmission();
+
+        if ($activity !== null) {
+            $rules = [...$rules, ...$this->form->rulesForActivity($activity)];
+
+            if ($activity->plannedQuantity() !== null) {
+                $rules['quantity'][] = 'max:' . $activity->plannedQuantity();
+            }
+        }
+
         try {
-            $this->form->validateWithPeriod($this->form->rulesForSubmission());
+            $this->form->validateWithPeriod($rules);
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
 
@@ -233,24 +297,35 @@ class ServiceRequestRequestSubmission extends Component
     }
 
     /**
-     * Check with eHealth that the medical program covers the service request.
-     * A transfer is checked even without a program, since eHealth checks the division along with it.
+     * Whether the user can still add the activity to its care plan.
      *
+     * @param  CarePlanActivity  $activity
      * @return bool
      */
-    protected function isQualified(): bool
+    protected function isCarePlanWritable(CarePlanActivity $activity): bool
     {
-        if ($this->form->programId === '' && !$this->form->isTransferOfCare()) {
+        return CarePlan::whereKey($activity->carePlanId)
+            ->openForActivities()
+            ->writableFor(Auth::user(), legalEntity())
+            ->exists();
+    }
+
+    /**
+     * Check with eHealth that the medical program covers the service request, or the activity signed along with it:
+     * eHealth cannot check a service request based on an activity it does not have yet.
+     * A transfer is checked even without a program, since eHealth checks the division along with it.
+     *
+     * @param  CarePlanActivity|null  $activity
+     * @return bool
+     */
+    protected function isQualified(?CarePlanActivity $activity): bool
+    {
+        if ($this->form->programId === '' && ($activity !== null || !$this->form->isTransferOfCare())) {
             return true;
         }
 
-        $payload = objectMapper()->map($this->form, EhealthData::class)->toArray();
-
         try {
-            $programs = EHealth::serviceRequest()->prequalify($this->form->patientUuid, [
-                'service_request' => Arr::except($payload, ['id', 'program']),
-                'programs' => isset($payload['program']) ? [$payload['program']] : [],
-            ])->validate();
+            $programs = $activity === null ? $this->qualifyServiceRequest() : $this->qualifyActivity($activity);
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while prequalifying a service request');
 
@@ -275,6 +350,117 @@ class ServiceRequestRequestSubmission extends Component
         }
 
         return $rejectedProgram === null;
+    }
+
+    /**
+     * Results of checking the medical program of the service request.
+     *
+     * @return ProgramQualificationGetMany
+     * @throws EHealthException|EHealthConnectionException|ValidationException
+     */
+    protected function qualifyServiceRequest(): ProgramQualificationGetMany
+    {
+        $payload = objectMapper()->map($this->form, EhealthData::class)->toArray();
+
+        return EHealth::serviceRequest()->prequalify($this->form->patientUuid, [
+            'service_request' => Arr::except($payload, ['id', 'program']),
+            'programs' => isset($payload['program']) ? [$payload['program']] : [],
+        ])->validate();
+    }
+
+    /**
+     * Results of checking the medical program of the activity.
+     *
+     * @param  CarePlanActivity  $activity
+     * @return ProgramQualificationGetMany
+     * @throws EHealthException|EHealthConnectionException|ValidationException
+     */
+    protected function qualifyActivity(CarePlanActivity $activity): ProgramQualificationGetMany
+    {
+        $payload = objectMapper()->map($activity, ActivityEhealthData::class)->toArray();
+
+        return EHealth::carePlanActivity()->prequalify($this->form->patientUuid, $activity->carePlan->uuid, [
+            'activity' => Arr::except($payload, ['id', 'detail.program']),
+            'programs' => [$payload['detail']['program']],
+        ])->validate();
+    }
+
+    /**
+     * Submit the signed activity. The signed service request is kept encrypted and is sent by the queue as soon as
+     * eHealth has created the activity; it stays a draft when the activity is not created.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @param  string  $signedContent
+     * @param  CarePlanActivity  $activity
+     * @param  string  $signedActivity
+     * @return void
+     */
+    protected function submitWithActivity(
+        ServiceRequestRequest $serviceRequest,
+        string $signedContent,
+        CarePlanActivity $activity,
+        string $signedActivity
+    ): void {
+        $requestLink = null;
+
+        try {
+            $requestLink = Repository::serviceRequest()->beginSubmission(
+                $serviceRequest,
+                ['status' => ServiceRequestStatus::ACTIVE->value],
+                operationContext: ['signedContent' => Crypt::encryptString($signedContent)],
+            );
+
+            RemoteEHealthLinksProcessing::submitOperation(
+                $activity,
+                ['status' => CarePlanActivity::STATUS_SCHEDULED],
+                fn(): EHealthResponse => EHealth::carePlanActivity()->create($this->form->patientUuid, $activity->carePlan->uuid, [
+                    'signed_data' => $signedActivity,
+                    'signed_data_encoding' => 'base64',
+                ]),
+                operationContext: ['requestLinkId' => $requestLink->id],
+            );
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $this->cancelSubmission($requestLink);
+            $exception->handle('Error while creating a care plan activity with a service request');
+
+            return;
+        } catch (ValidationException $exception) {
+            $this->cancelSubmission($requestLink);
+            Session::flash('warning', $exception->validator->errors()->first());
+
+            return;
+        } catch (Throwable $exception) {
+            $this->cancelSubmission($requestLink);
+            $this->handleDatabaseErrors($exception, 'Submitted care plan activity is not stored', __('referrals.messages.operation_failed'));
+
+            return;
+        }
+
+        $activityLink = $activity->ehealthLinks()->latest('id')->first();
+
+        if ($activityLink->status === JobStatus::PENDING->value && $activityLink->href === null) {
+            $this->cancelSubmission($requestLink);
+        } else {
+            Session::flash('info', __('referrals.submission_with_activity_pending'));
+        }
+
+        $this->dispatch('service-request-updated');
+    }
+
+    /**
+     * Leave the service request a draft, since the activity it is based on is not created.
+     *
+     * @param  EhealthLink|null  $requestLink
+     * @return void
+     */
+    protected function cancelSubmission(?EhealthLink $requestLink): void
+    {
+        if ($requestLink !== null) {
+            Repository::serviceRequest()->finishSubmission($requestLink, [
+                'status' => JobStatus::FAILED->value,
+                'error' => ['message' => __('referrals.activity_not_created')],
+            ]);
+        }
     }
 
     /**

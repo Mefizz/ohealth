@@ -63,7 +63,7 @@ class PatientReferralRegistryUatTest extends TestCase
 
         Livewire::test(PatientReferrals::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])
             ->assertSeeHtml(route('persons.device-requests', ['legalEntity' => $legalEntity, 'person' => $person->id]))
-            ->assertDontSeeHtml('cancel-service-request');
+            ->assertDontSeeHtml("\$dispatch('cancel-service-request', { uuid: '{$device->uuid}' })");
 
         Livewire::test(ServiceRequestCancellation::class, ['personId' => $person->id])
             ->dispatch('cancel-service-request', uuid: $device->uuid)

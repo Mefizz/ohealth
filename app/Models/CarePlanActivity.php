@@ -6,6 +6,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanStatus;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Identifier;
@@ -258,6 +259,16 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     public function plannedQuantity(): ?float
     {
         return $this->quantityQuantity?->value ?? $this->quantity;
+    }
+
+    /**
+     * Whether the activity is not signed yet.
+     *
+     * @return bool
+     */
+    public function isDraft(): bool
+    {
+        return $this->status === CarePlanStatus::DRAFT->value;
     }
 
     /**

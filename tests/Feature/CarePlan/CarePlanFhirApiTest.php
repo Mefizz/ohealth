@@ -151,7 +151,7 @@ class CarePlanFhirApiTest extends TestCase
         $actual = (new CarePlanFhirSynchronizationHarness())->fetchAllActivityResources('patient-test', $fixture['carePlan']['identifier']['value']);
 
         $this->assertInstanceOf(CarePlanActivityGetMany::class, $actual);
-        $this->assertSame([$fixture['id'], $secondId], $actual->pluck('id')->all());
+        $this->assertSame([$fixture['id'], $secondId], $actual->toBase()->pluck('id')->all());
         $this->assertSame(1.2345, $actual[1]['detail']['quantity']['value']);
         Http::assertSentCount(4);
     }
@@ -331,7 +331,7 @@ class CarePlanFhirApiTest extends TestCase
         $this->instance(CarePlanApi::class, $api);
         $harness = Mockery::mock(CarePlanFhirSynchronizationHarness::class)->makePartial();
         $harness->shouldReceive('synchronizeResources')->once()->with(
-            Mockery::on(static fn (CarePlanGetMany $carePlans): bool => $carePlans->pluck('id')->all() === $ids),
+            Mockery::on(static fn (CarePlanGetMany $carePlans): bool => $carePlans->toBase()->pluck('id')->all() === $ids),
             null,
             1
         );

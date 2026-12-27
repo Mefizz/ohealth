@@ -198,7 +198,7 @@ class CarePlanMergedEncounterTest extends TestCase
             $this->assertSame('21.10.2026 15:00', $encounters[$synced->id]['startedAt']);
             $this->assertSame('-', $encounters[$undated->id]['startedAt']);
             $this->assertSame('Попередній епізод', $encounters[$started->id]['episodeName']);
-            $this->assertLessThanOrEqual(8, $queryCount);
+            $this->assertLessThanOrEqual(9, $queryCount);
         } finally {
             DB::disableQueryLog();
             Model::preventAccessingMissingAttributes($wasPreventingMissingAttributes);

@@ -6,7 +6,11 @@ namespace App\Livewire\ClinicalRequest\Forms;
 
 use App\Core\BaseForm;
 use App\Dto\Transform\LocalDateTime;
+use App\Enums\CarePlanActivityKind;
 use App\Enums\ResourceType;
+use App\Models\CarePlan;
+use App\Models\CarePlanActivity;
+use App\Repositories\Repository;
 use Carbon\CarbonImmutable;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -71,6 +75,16 @@ abstract class ClinicalRequestDraftForm extends BaseForm
 
     public int|float|string|null $quantity = 1;
 
+    /**
+     * Dictionary of the units the quantity is counted in.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $quantitySystem = '';
+
+    public string $quantityCode = '';
+
     public string $startedAt = '';
 
     public string $startTime = '';
@@ -87,6 +101,118 @@ abstract class ClinicalRequestDraftForm extends BaseForm
      * @var string
      */
     public string $informWith = '';
+
+    /**
+     * Kind of the care plan activities the request can be based on.
+     *
+     * @return CarePlanActivityKind
+     */
+    abstract public function activityKind(): CarePlanActivityKind;
+
+    /**
+     * Requested service, medication or device with its resource type.
+     *
+     * @return array{uuid: string, type: string}
+     */
+    abstract public function requestedProduct(): array;
+
+    /**
+     * Fill the period of the request. It starts no earlier than in half an hour, so that the request can be signed in time,
+     * and lasts three months when no end is given.
+     *
+     * @param  CarbonImmutable|null  $start
+     * @param  CarbonImmutable|null  $end
+     * @return void
+     */
+    protected function fillPeriod(?CarbonImmutable $start, ?CarbonImmutable $end): void
+    {
+        $earliestStart = CarbonImmutable::now()->addMinutes(30)->startOfMinute();
+        $start = $start !== null && $start->greaterThan($earliestStart) ? $start : $earliestStart;
+        $end ??= $start->addMonths(3);
+
+        $this->startedAt = $start->format(config('app.date_format'));
+        $this->startTime = $start->format('H:i');
+        $this->endedAt = $end->format(config('app.date_format'));
+        $this->endTime = $end->format('H:i');
+    }
+
+    /**
+     * Fit the period of the request issued along with a new activity into the period of the care plan.
+     *
+     * @param  CarePlan  $carePlan
+     * @return void
+     */
+    public function fitPeriodInto(CarePlan $carePlan): void
+    {
+        ['start' => $start, 'end' => $end] = $this->periodOf($carePlan);
+
+        $this->fillPeriod($start, null);
+
+        if ($end !== null && $end->isBefore(CarbonImmutable::parse(LocalDateTime::toUtc($this->endedAt, $this->endTime)))) {
+            $this->fillPeriod($start, $end);
+        }
+    }
+
+    /**
+     * Rules a request issued along with a new activity adds to the ones for storing: its period has to be within the one
+     * of the care plan.
+     *
+     * @param  CarePlan  $carePlan
+     * @return array
+     */
+    public function rulesForNewActivity(CarePlan $carePlan): array
+    {
+        ['start' => $start, 'end' => $end] = $this->periodOf($carePlan);
+        $format = config('app.date_format');
+        $rules = $this->periodRules();
+
+        return [
+            'startedAt' => [
+                ...$rules['startedAt'],
+                ...($start === null ? [] : ['after_or_equal:' . $start->format($format)]),
+            ],
+            'endedAt' => [
+                ...$rules['endedAt'],
+                ...($end === null ? [] : ['before_or_equal:' . $end->format($format)]),
+            ],
+        ];
+    }
+
+    /**
+     * Products the care plan already has open activities for: eHealth accepts no second activity for them.
+     *
+     * @param  CarePlan  $carePlan
+     * @return list<string>
+     */
+    protected function productsWithActivity(CarePlan $carePlan): array
+    {
+        return $carePlan->activities()
+            ->with('productReferenceIdentifier')
+            ->get()
+            ->filter(static fn(CarePlanActivity $activity): bool => $activity->isOpenForRequests())
+            ->map(static fn(CarePlanActivity $activity): ?string => $activity->productUuid())
+            ->filter()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Period of the care plan in the application timezone.
+     *
+     * @param  CarePlan  $carePlan
+     * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
+     */
+    protected function periodOf(CarePlan $carePlan): array
+    {
+        $period = Repository::carePlan()->getResource($carePlan)['period'] ?? [];
+
+        return array_map(
+            static fn(?string $moment): ?CarbonImmutable => $moment === null
+                ? null
+                : CarbonImmutable::parse($moment)->setTimezone(config('app.timezone')),
+            ['start' => $period['start'] ?? null, 'end' => $period['end'] ?? null],
+        );
+    }
 
     /**
      * Rules of the fields the user does not enter.

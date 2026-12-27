@@ -26,6 +26,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as ClientResponse;
 use Illuminate\Support\Str;
 use Mockery;
+use Mockery\MockInterface;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
 use Tests\Concerns\MocksBasicDictionaries;
@@ -237,6 +238,13 @@ class ReferralLifecycleTest extends TestCase
             'product_reference' => 'D-707', // Assistive device code
             'quantity' => 1.0,
         ]);
+    }
+
+    private function mockProgramCoverage(MockInterface $api): void
+    {
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('validate')->andReturn($this->qualifiedPrograms());
+        $api->shouldReceive('prequalify')->once()->andReturn($response);
     }
 
     private function mockActivityRegisteredInEHealth(): void
@@ -647,15 +655,17 @@ class ReferralLifecycleTest extends TestCase
         $this->actingAs($this->user);
         $this->mockActivityRegisteredInEHealth();
         $draftUuid = (string) Str::uuid();
+        $serviceId = (string) Str::uuid();
         $this->createCanonicalReferral([
             'uuid' => $draftUuid, 'employee_id' => $this->employee->id,
             'person_id' => $this->person->id, 'status' => 'draft',
-            'service_id' => '59300-00', 'quantity' => 1.0,
+            'service_id' => $serviceId, 'quantity' => 1.0,
             'intent' => 'order', 'category' => 'procedure', 'priority' => 'routine',
             ...$this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid),
             'started_at' => '2026-10-23T09:00:00Z', 'ended_at' => '2026-11-02T21:59:00Z',
         ]);
         $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $this->mockProgramCoverage($api);
         $this->mockReferralMissingInEHealth($api, $this->person->uuid, $draftUuid);
         $api->shouldNotReceive('createSigned');
         $this->instance(ServiceRequestApi::class, $api);
@@ -808,6 +818,7 @@ class ReferralLifecycleTest extends TestCase
         $this->mockActivityRegisteredInEHealth();
 
         $draftUuid = (string) Str::uuid();
+        $serviceId = (string) Str::uuid();
         $signedUuid = $draftUuid;
         $fhirRefs = $this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid);
         $this->createCanonicalReferral([
@@ -815,9 +826,10 @@ class ReferralLifecycleTest extends TestCase
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => 'draft',
-            'service_id' => '59300-00',
+            'service_id' => $serviceId,
             'quantity' => 1.0,
             'intent' => 'order',
+            'category' => 'procedure',
             ...$fhirRefs,
             'priority' => 'routine',
             'started_at' => now()->addHour()->toIso8601String(),
@@ -825,6 +837,7 @@ class ReferralLifecycleTest extends TestCase
         ]);
 
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $this->mockProgramCoverage($mockServiceApi);
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
         $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
@@ -873,14 +886,16 @@ class ReferralLifecycleTest extends TestCase
         $this->mockActivityRegisteredInEHealth();
 
         $draftUuid = (string) Str::uuid();
+        $serviceId = (string) Str::uuid();
         $this->createCanonicalReferral([
             'uuid' => $draftUuid,
             'employee_id' => $this->employee->id,
             'person_id' => $this->person->id,
             'status' => 'draft',
-            'service_id' => '59300-00',
+            'service_id' => $serviceId,
             'quantity' => 1.0,
             'intent' => 'order',
+            'category' => 'procedure',
             ...$this->fhirBasedOnContextIds((string) $this->serviceActivity->uuid, (string) $this->encounter->uuid),
             'priority' => 'routine',
             'started_at' => now()->addHour()->toIso8601String(),
@@ -888,22 +903,18 @@ class ReferralLifecycleTest extends TestCase
         ]);
 
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
+        $this->mockProgramCoverage($mockServiceApi);
         $this->instance(ServiceRequestApi::class, $mockServiceApi);
 
         $getResponse = Mockery::mock(EHealthResponse::class);
-        $getResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
-            'id' => $draftUuid,
-            'status' => 'active',
-            'requisition' => 'SR-EXISTING-99',
-            'code' => [
-                'identifier' => ['value' => '59300-00'],
-            ],
-            'quantity' => ['value' => 1.0],
-            'occurrence_period' => [
-                'start' => '2026-06-01T00:00:00Z',
-                'end' => '2026-09-01T00:00:00Z',
-            ],
-        ]));
+        $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
+        $resource['id'] = $draftUuid;
+        $resource['requisition'] = 'SR-EXISTING-99';
+        $resource['code']['identifier']['value'] = $serviceId;
+        $resource['subject']['identifier']['value'] = $this->person->uuid;
+        $resource['requesterEmployee']['identifier']['value'] = $this->employee->uuid;
+        $resource['requesterLegalEntity']['identifier']['value'] = legalEntity()->uuid;
+        $getResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails($resource));
         $mockServiceApi->shouldReceive('getById')->once()
             ->with($this->person->uuid, $draftUuid)
             ->andReturn($getResponse);

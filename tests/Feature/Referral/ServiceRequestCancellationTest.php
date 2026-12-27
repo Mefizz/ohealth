@@ -88,7 +88,7 @@ class ServiceRequestCancellationTest extends TestCase
             ->with($this->person->uuid, $this->record->uuid, ['signed_data' => 'signed', 'signed_data_encoding' => 'base64'])
             ->andReturn($response);
 
-        $this->sign($this->component('cancel-service-request'), 'entered-in-error')
+        $this->sign($this->cancellationComponent('cancel-service-request'), 'entered-in-error')
             ->assertHasNoErrors()
             ->assertSet('showSignatureModal', false)
             ->assertDispatched('service-request-updated')
@@ -107,7 +107,7 @@ class ServiceRequestCancellationTest extends TestCase
             ->with($this->person->uuid, $this->record->uuid, ['signed_data' => 'signed', 'signed_data_encoding' => 'base64'])
             ->andReturn($this->submittedJobResponse('synthetic-recall'));
 
-        $this->sign($this->component('recall-service-request'), 'synthetic-reason')
+        $this->sign($this->cancellationComponent('recall-service-request'), 'synthetic-reason')
             ->assertSet('showSignatureModal', false)
             ->assertSee(__('care-plan.submission_pending'));
 
@@ -135,7 +135,7 @@ class ServiceRequestCancellationTest extends TestCase
         $this->fakeSigner()->shouldNotReceive('signData');
         $this->api->shouldNotReceive('cancel');
 
-        $this->sign($this->component('cancel-service-request'), 'entered-in-error')
+        $this->sign($this->cancellationComponent('cancel-service-request'), 'entered-in-error')
             ->assertSet('showSignatureModal', false)
             ->assertSee(__('referrals.messages.action_unavailable'));
 
@@ -157,7 +157,7 @@ class ServiceRequestCancellationTest extends TestCase
         $this->api->shouldReceive('getById')->once()->andThrow($this->refusal(503));
         $this->api->shouldNotReceive('cancel');
 
-        $this->sign($this->component('cancel-service-request'), 'entered-in-error')
+        $this->sign($this->cancellationComponent('cancel-service-request'), 'entered-in-error')
             ->assertSet('showSignatureModal', true)
             ->assertNotDispatched('service-request-updated');
     }
@@ -167,7 +167,7 @@ class ServiceRequestCancellationTest extends TestCase
         $this->fakeSigner()->shouldNotReceive('signData');
         $this->api->shouldNotReceive('getById', 'cancel');
 
-        $this->component('cancel-service-request')
+        $this->cancellationComponent('cancel-service-request')
             ->set('form.knedp', 'synthetic-knedp')
             ->set('form.statusReason', 'synthetic-reason')
             ->set('form.explanatoryLetter', '  ')
@@ -181,7 +181,7 @@ class ServiceRequestCancellationTest extends TestCase
         $this->fakeSigner();
         $foreign = $this->storeRecord((string) Str::uuid());
 
-        $this->component('cancel-service-request', $foreign->uuid)
+        $this->cancellationComponent('cancel-service-request', $foreign->uuid)
             ->assertSet('showSignatureModal', false)
             ->assertSet('form.cancellingId', '')
             ->assertSee(__('referrals.messages.action_unavailable'));
@@ -279,7 +279,7 @@ class ServiceRequestCancellationTest extends TestCase
             ->andReturn('signed');
     }
 
-    private function component(string $event, ?string $uuid = null): Testable
+    protected function cancellationComponent(string $event, ?string $uuid = null): Testable
     {
         return Livewire::test(ServiceRequestCancellation::class, ['personId' => $this->person->id])
             ->dispatch($event, uuid: $uuid ?? $this->record->uuid);

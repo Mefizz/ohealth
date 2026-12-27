@@ -8,32 +8,41 @@ use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Dto\CodeableConcept\Model as CodeableConceptModel;
 use App\Dto\Quantity\Model as QuantityModel;
 use App\Dto\Reference\Model as ReferenceModel;
+use App\Dto\Transform\LocalDateTime;
+use App\Enums\CarePlanStatus;
+use App\Enums\ResourceType;
+use App\Livewire\ClinicalRequest\Forms\ClinicalRequestDraftForm;
 use App\Models\CarePlanActivity;
 use Symfony\Component\ObjectMapper\Attribute\Map;
 use Symfony\Component\ObjectMapper\Condition\SourceClass;
 use Symfony\Component\ObjectMapper\Condition\TargetClass;
 
 /**
- * Validated eHealth response of a care plan activity mapped to model attributes, which are then mapped to the activity model.
+ * Validated eHealth response of a care plan activity or the draft of a request issued along with a new activity
+ * mapped to model attributes, which are then mapped to the activity model.
+ * Properties without a mapping for the source keep their defaults, so an activity of a draft keeps the draft status.
  * Every property stored on the activity has a #[Map] for the model, since Eloquent attributes are not declared properties
  * and the mapper copies a property without #[Map] only to a declared property of the same name.
  * The concepts, the references, the quantities and the period have none, since they are stored as related records.
  */
 #[Map(source: CarePlanActivityDetails::class)]
+#[Map(source: ClinicalRequestDraftForm::class)]
 #[Map(target: CarePlanActivity::class)]
 class Model
 {
     #[Map(source: '[id]', if: new SourceClass(CarePlanActivityDetails::class))]
+    #[Map(source: 'basedOn', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'activityUuid'])]
     #[Map(if: new TargetClass(CarePlanActivity::class))]
     public string $uuid;
 
     #[Map(source: '[detail][kind]', if: new SourceClass(CarePlanActivityDetails::class))]
+    #[Map(source: 'uuid', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'kind'])]
     #[Map(if: new TargetClass(CarePlanActivity::class))]
     public string $kind;
 
     #[Map(source: '[detail][status]', if: new SourceClass(CarePlanActivityDetails::class))]
     #[Map(if: new TargetClass(CarePlanActivity::class))]
-    public string $status;
+    public string $status = CarePlanStatus::DRAFT->value;
 
     #[Map(source: '[detail][description]', if: new SourceClass(CarePlanActivityDetails::class))]
     #[Map(if: new TargetClass(CarePlanActivity::class))]
@@ -56,15 +65,19 @@ class Model
     public ?string $scheduledString = null;
 
     #[Map(source: '[detail][scheduled_period?][start]', if: new SourceClass(CarePlanActivityDetails::class))]
+    #[Map(source: 'startedAt', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'periodStart'])]
     public ?string $periodStart = null;
 
     #[Map(source: '[detail][scheduled_period?][end]', if: new SourceClass(CarePlanActivityDetails::class))]
+    #[Map(source: 'endedAt', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'periodEnd'])]
     public ?string $periodEnd = null;
 
     #[Map(source: '[care_plan]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'map'])]
+    #[Map(source: 'basedOn', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'carePlan'])]
     public ReferenceModel $carePlanReference;
 
     #[Map(source: '[detail][product_reference]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'map'])]
+    #[Map(source: 'uuid', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'product'])]
     public ?ReferenceModel $productReference = null;
 
     #[Map(source: '[detail][location]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'map'])]
@@ -74,6 +87,7 @@ class Model
     public ?ReferenceModel $performer = null;
 
     #[Map(source: '[detail][program]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'map'])]
+    #[Map(source: 'programId', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'medicalProgram'])]
     public ?ReferenceModel $program = null;
 
     #[Map(source: '[detail][product_codeable_concept]', if: new SourceClass(CarePlanActivityDetails::class), transform: [CodeableConceptModel::class, 'map'])]
@@ -83,6 +97,7 @@ class Model
     public ?CodeableConceptModel $statusReasonConcept = null;
 
     #[Map(source: '[detail][quantity]', if: new SourceClass(CarePlanActivityDetails::class), transform: [QuantityModel::class, 'map'])]
+    #[Map(source: 'quantity', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'plannedQuantity'])]
     public ?QuantityModel $quantity = null;
 
     #[Map(source: '[detail][daily_amount]', if: new SourceClass(CarePlanActivityDetails::class), transform: [QuantityModel::class, 'map'])]
@@ -93,10 +108,12 @@ class Model
 
     /** @var list<ReferenceModel> */
     #[Map(source: '[author]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'mapMany'])]
+    #[Map(source: 'requesterEmployeeUuid', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [self::class, 'authors'])]
     public array $authorReferences = [];
 
     /** @var list<ReferenceModel> */
     #[Map(source: '[detail][reason_reference]', if: new SourceClass(CarePlanActivityDetails::class), transform: [ReferenceModel::class, 'mapMany'])]
+    #[Map(source: 'reasonReference', if: new SourceClass(ClinicalRequestDraftForm::class), transform: [ReferenceModel::class, 'resources'])]
     public array $reasonReferences = [];
 
     /** @var list<ReferenceModel> */
@@ -114,4 +131,115 @@ class Model
     /** @var list<CodeableConceptModel> */
     #[Map(source: '[outcome_codeable_concept]', if: new SourceClass(CarePlanActivityDetails::class), transform: [CodeableConceptModel::class, 'mapMany'])]
     public array $outcomeConcepts = [];
+
+    /**
+     * UUID of the new activity the request is based on.
+     *
+     * @param  list<array{uuid: string, type: string}>  $basedOn
+     * @return string
+     */
+    public static function activityUuid(array $basedOn): string
+    {
+        return array_column($basedOn, 'uuid', 'type')[ResourceType::ACTIVITY->value];
+    }
+
+    /**
+     * Reference to the care plan the new activity is added to.
+     *
+     * @param  list<array{uuid: string, type: string}>  $basedOn
+     * @return ReferenceModel
+     */
+    public static function carePlan(array $basedOn): ReferenceModel
+    {
+        return ReferenceModel::resources(array_values(array_filter(
+            $basedOn,
+            static fn(array $resource): bool => $resource['type'] === ResourceType::CARE_PLAN->value,
+        )))[0];
+    }
+
+    /**
+     * Kind of the activity the request is issued along with.
+     *
+     * @param  string  $uuid
+     * @param  ClinicalRequestDraftForm  $form
+     * @return string
+     */
+    public static function kind(string $uuid, ClinicalRequestDraftForm $form): string
+    {
+        return $form->activityKind()->value;
+    }
+
+    /**
+     * Reference to the requested service, medication or device.
+     *
+     * @param  string  $uuid
+     * @param  ClinicalRequestDraftForm  $form
+     * @return ReferenceModel
+     */
+    public static function product(string $uuid, ClinicalRequestDraftForm $form): ReferenceModel
+    {
+        return ReferenceModel::resources([$form->requestedProduct()])[0];
+    }
+
+    /**
+     * Reference to the selected medical program, null when none is selected.
+     *
+     * @param  string  $programId
+     * @return ReferenceModel|null
+     */
+    public static function medicalProgram(string $programId): ?ReferenceModel
+    {
+        return $programId === '' ? null : ReferenceModel::medicalProgram($programId);
+    }
+
+    /**
+     * Quantity of the request, which the activity is planned for, in the units it is counted in.
+     *
+     * @param  int|float|string  $quantity
+     * @param  ClinicalRequestDraftForm  $form
+     * @return QuantityModel|null
+     */
+    public static function plannedQuantity(int|float|string $quantity, ClinicalRequestDraftForm $form): ?QuantityModel
+    {
+        return QuantityModel::map([
+            'value' => (float) $quantity,
+            'system' => $form->quantitySystem,
+            'code' => $form->quantityCode,
+        ]);
+    }
+
+    /**
+     * Start of the period from the form as an ISO 8601 date-time in UTC.
+     *
+     * @param  string  $startedAt
+     * @param  ClinicalRequestDraftForm  $form
+     * @return string
+     */
+    public static function periodStart(string $startedAt, ClinicalRequestDraftForm $form): string
+    {
+        return LocalDateTime::toUtc($startedAt, $form->startTime);
+    }
+
+    /**
+     * End of the period from the form as an ISO 8601 date-time in UTC.
+     *
+     * @param  string  $endedAt
+     * @param  ClinicalRequestDraftForm  $form
+     * @return string
+     */
+    public static function periodEnd(string $endedAt, ClinicalRequestDraftForm $form): string
+    {
+        return LocalDateTime::toUtc($endedAt, $form->endTime);
+    }
+
+    /**
+     * Employee who issues the request as the only author of the activity.
+     *
+     * @param  string  $employeeUuid
+     * @return list<ReferenceModel>
+     */
+    public static function authors(string $employeeUuid): array
+    {
+        return [ReferenceModel::employee($employeeUuid)];
+    }
 }

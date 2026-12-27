@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api;
 
+use App\Classes\eHealth\Api\Responses\Collections\ConfigurationGetMany;
 use App\Classes\eHealth\EHealthRequest as Request;
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class Configuration extends Request
 {
@@ -82,6 +86,7 @@ class Configuration extends Request
     public function getDevices(array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setDefaultPageSize();
+        $this->setValidator($this->validateMany(...));
 
         return $this->get(self::URL_DEVICES, $this->normalizeActiveFilter($query));
     }
@@ -108,6 +113,7 @@ class Configuration extends Request
     public function getDeviceParameters(array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setDefaultPageSize();
+        $this->setValidator($this->validateMany(...));
 
         return $this->get(self::URL_DEVICE_PARAMETERS, $this->normalizeActiveFilter($query));
     }
@@ -133,6 +139,7 @@ class Configuration extends Request
     public function getDictionaries(array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setDefaultPageSize();
+        $this->setValidator($this->validateMany(...));
 
         return $this->get(self::URL_DICTIONARIES, $this->normalizeActiveFilter($query));
     }
@@ -163,4 +170,38 @@ class Configuration extends Request
         return $this->get(self::URL_OBSERVATIONS, $query);
     }
 
+    /**
+     * Validate the list of configurations of devices, of their parameters or of dictionaries. eHealth returns
+     * the settings as a JSON string.
+     *
+     * @param  EHealthResponse  $response
+     * @return ConfigurationGetMany
+     * @throws ValidationException
+     */
+    protected function validateMany(EHealthResponse $response): ConfigurationGetMany
+    {
+        $validator = Validator::make(['configurations' => $response->getData()], [
+            'configurations' => ['present', 'array', 'list'],
+            'configurations.*.id' => ['required', 'uuid'],
+            'configurations.*.name' => ['required_without:configurations.*.code', 'string'],
+            'configurations.*.code' => ['required_without:configurations.*.name', 'string'],
+            'configurations.*.system' => ['required_with:configurations.*.code', 'string'],
+            'configurations.*.is_active' => ['required', 'boolean'],
+            'configurations.*.settings' => ['required', 'json'],
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Configuration validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return new ConfigurationGetMany(array_map(
+            static fn(array $configuration): array => [
+                ...$configuration,
+                'settings' => json_decode($configuration['settings'], true, flags: JSON_THROW_ON_ERROR),
+            ],
+            $validator->validate()['configurations'],
+        ));
+    }
 }

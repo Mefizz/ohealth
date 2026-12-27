@@ -4,138 +4,143 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api\Patient;
 
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestGetMany;
 use App\Classes\eHealth\EHealthResponse;
+use App\Classes\eHealth\ValidationRuleBuilder;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class DeviceRequest extends PatientApiBase
 {
     /**
-     * Create a signed Device Request in eHealth (PKCS#7).
+     * Check the medical programs of a device request before it is created.
      *
-     * @see REST API Create Device Request [API-007-020-0003]
+     * @param  string  $patientId
+     * @param  array{device_request: array, programs: list<array>}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function prequalify(string $patientId, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePrograms(...));
+
+        return $this->post(self::URL . "/$patientId/device_requests/prequalify", $payload);
+    }
+
+    /**
+     * Create a device request from its signed content.
+     *
+     * @param  string  $patientId
+     * @param  array{signed_data: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
     public function createSigned(string $patientId, array $payload): PromiseInterface|EHealthResponse
     {
-        return $this->post(self::URL . "/{$patientId}/device_requests", $payload);
+        $this->setValidator($this->validateSubmittedJob(...));
+
+        return $this->post(self::URL . "/$patientId/device_requests", $payload);
     }
 
     /**
-     * Cancel a Device Request (Скасування направлення на виріб).
+     * Get a device request of the patient by its ID.
+     *
+     * @param  string  $patientId
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function cancel(string $patientId, string $id, array $payload): PromiseInterface|EHealthResponse
+    public function getById(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
-        return $this->patch(self::URL . "/{$patientId}/device_requests/{$id}/actions/cancel", $payload);
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->get(self::URL . "/$patientId/device_requests/$id");
     }
 
     /**
-     * Get a specific Device Request by ID.
-     */
-    public function getById(string $patientId, string $id, array $query = []): PromiseInterface|EHealthResponse
-    {
-        return $this->get(self::URL . "/{$patientId}/device_requests/{$id}", $query);
-    }
-
-    /**
-     * Get Device Requests by search parameters in patient context.
+     * Get a page of the device requests of the patient.
      *
      * @param  string  $patientId
      * @param  array  $query
      * @return PromiseInterface|EHealthResponse
-     *
-     * @see REST API Get Device Requests by Search Params [API-007-020-0002]
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
     public function getBySearchParams(string $patientId, array $query = []): PromiseInterface|EHealthResponse
     {
-        $this->setValidator($this->validateMany(...));
         $this->setDefaultPageSize();
+        $this->setValidator($this->validateMany(...));
 
-        $query = array_merge($this->options['query'], $query);
-
-        return $this->get(self::URL . "/{$patientId}/device_requests", $query);
+        return $this->get(self::URL . "/$patientId/device_requests", array_merge($this->options['query'], $query));
     }
 
     /**
-     * Validate Device Requests collection.
+     * Send the patient the SMS about an active device request again.
      *
-     * @param  EHealthResponse  $response
-     * @return array
-     */
-    protected function validateMany(EHealthResponse $response): array
-    {
-        $items = $response->getData();
-        $transformedData = [];
-
-        foreach ($items as $item) {
-            if (is_array($item)) {
-                $transformedData[] = $this->replaceEHealthPropNames($item);
-            }
-        }
-
-        $validator = Validator::make($transformedData, [
-            '*.uuid' => ['required', 'uuid'],
-            '*.status' => ['required', 'string'],
-            '*.intent' => ['required', 'string'],
-            '*.requisition' => ['nullable', 'string'],
-            '*.code' => ['nullable', 'array'],
-            '*.code.coding' => ['nullable', 'array'],
-            '*.code.coding.*.system' => ['nullable', 'string'],
-            '*.code.coding.*.code' => ['nullable', 'string'],
-            '*.code_reference' => ['nullable', 'array'],
-            '*.code_reference.identifier.value' => ['nullable', 'uuid'],
-            '*.code_reference.display_value' => ['nullable', 'string'],
-            '*.program' => ['nullable', 'array'],
-            '*.program.identifier.value' => ['nullable', 'uuid'],
-            '*.quantity' => ['nullable', 'array'],
-            '*.quantity.value' => ['nullable', 'numeric'],
-            '*.quantity.code' => ['nullable', 'string'],
-            '*.based_on' => ['nullable', 'array'],
-            '*.based_on.identifier.value' => ['nullable', 'uuid'],
-            '*.dispense_valid_to' => ['nullable', 'date'],
-            '*.authored_on' => ['nullable', 'date'],
-            '*.occurrence_period' => ['nullable', 'array'],
-            '*.requester_legal_entity' => ['nullable', 'array'],
-            '*.requester' => ['nullable', 'array'],
-            '*.encounter' => ['nullable', 'array'],
-            '*.context' => ['nullable', 'array'],
-        ]);
-
-        return $validator->validate();
-    }
-
-    /**
-     * Pre-qualify device request data before creation.
-     *
-     * @see REST API PreQualify Device Request [API-007-020-0009]
-     */
-    public function prequalify(string $patientId, array $payload): PromiseInterface|EHealthResponse
-    {
-        return $this->post(self::URL . "/{$patientId}/device_requests/prequalify", $payload);
-    }
-
-    /**
-     * Resend SMS with OTP for an active device request.
-     *
-     * @see REST API Resend SMS on Device Request [API-007-020-0005]
+     * @param  string  $patientId
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
     public function resendSms(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
-        return $this->patch(self::URL . "/{$patientId}/device_requests/{$id}/actions/resend", []);
+        $this->setValidator($this->validateSubmittedJob(...));
+
+        return $this->patch(self::URL . "/$patientId/device_requests/$id/actions/resend");
     }
 
+    /**
+     * Revoke an active device request. The signed content is the device request as eHealth keeps it with the status
+     * reason added.
+     *
+     * @param  string  $patientId
+     * @param  string  $id
+     * @param  array{signed_data: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
     public function revoke(string $patientId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        return $this->patch(self::URL . "/{$patientId}/device_requests/{$id}/actions/revoke", $payload);
+        $this->setValidator($this->validateSubmittedJob(...));
+
+        return $this->patch(self::URL . "/$patientId/device_requests/$id/actions/revoke", $payload);
     }
 
-    public function complete(string $patientId, string $id): PromiseInterface|EHealthResponse
-    {
-        return $this->patch(self::URL . "/{$patientId}/device_requests/{$id}/actions/complete", []);
-    }
-
+    /**
+     * Mark a device request as entered in error. The signed content is the device request as eHealth keeps it with
+     * the status reason added.
+     *
+     * @param  string  $patientId
+     * @param  string  $id
+     * @param  array{signed_data: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
     public function markInError(string $patientId, string $id, array $payload): PromiseInterface|EHealthResponse
     {
-        return $this->patch(self::URL . "/{$patientId}/device_requests/{$id}/actions/mark_in_error", $payload);
+        $this->setValidator($this->validateSubmittedJob(...));
+
+        return $this->patch(self::URL . "/$patientId/device_requests/$id/actions/mark_in_error", $payload);
+    }
+
+    /**
+     * Complete an active device request issued without a quantity.
+     *
+     * @param  string  $patientId
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function complete(string $patientId, string $id): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateSubmittedJob(...));
+
+        return $this->patch(self::URL . "/$patientId/device_requests/$id/actions/complete");
     }
 
     public function getDispenses(string $patientId, array $query = []): PromiseInterface|EHealthResponse
@@ -148,5 +153,137 @@ class DeviceRequest extends PatientApiBase
     public function getDispense(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
         return $this->get(self::URL . "/{$patientId}/device_dispenses/{$id}");
+    }
+
+    /**
+     * Validate the device request returned by its ID.
+     *
+     * @param  EHealthResponse  $response
+     * @return DeviceRequestDetails
+     * @throws ValidationException
+     */
+    protected function validateResponse(EHealthResponse $response): DeviceRequestDetails
+    {
+        return new DeviceRequestDetails($this->validateDeviceRequest($response->getData()));
+    }
+
+    /**
+     * Validate the list of device requests.
+     *
+     * @param  EHealthResponse  $response
+     * @return DeviceRequestGetMany
+     * @throws ValidationException
+     */
+    protected function validateMany(EHealthResponse $response): DeviceRequestGetMany
+    {
+        return new DeviceRequestGetMany(array_map($this->validateDeviceRequest(...), $response->getData()));
+    }
+
+    /**
+     * Validate a device request against the documented fields.
+     *
+     * @param  array  $deviceRequest
+     * @return array
+     * @throws ValidationException
+     */
+    protected function validateDeviceRequest(array $deviceRequest): array
+    {
+        $validator = Validator::make($deviceRequest, $this->validationRules());
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Device request validation failed: ' . implode(', ', $validator->errors()->all()),
+            );
+        }
+
+        return $validator->validate();
+    }
+
+    /**
+     * List of validation rules for the device request. The device is given either by its type or by its model.
+     *
+     * @return array
+     */
+    protected function validationRules(): array
+    {
+        return array_replace(
+            ValidationRuleBuilder::merge(
+                [
+                    'id' => ['required', 'uuid'],
+                    'requisition' => ['required', 'string'],
+                    'status' => ['required', 'string'],
+                    'intent' => ['required', 'string'],
+                    'priority' => ['nullable', 'string'],
+                    'note' => ['nullable', 'string'],
+                    'authored_on' => ['required', 'date'],
+                    'dispense_valid_to' => ['nullable', 'date'],
+                    'occurrence_period' => ['required', 'array'],
+                    'occurrence_period.start' => ['required', 'date'],
+                    'occurrence_period.end' => ['nullable', 'date'],
+                    'inform_with' => ['nullable', 'string'],
+                    'inserted_at' => ['nullable', 'date'],
+                    'updated_at' => ['nullable', 'date'],
+                ],
+                ValidationRuleBuilder::codeableConceptRules('code'),
+                ValidationRuleBuilder::codeableConceptRules('status_reason'),
+                ValidationRuleBuilder::identifierRules('code_reference'),
+                ValidationRuleBuilder::identifierRules('encounter', true),
+                ValidationRuleBuilder::identifierRules('subject', true),
+                ValidationRuleBuilder::identifierRules('requester', true),
+                ValidationRuleBuilder::identifierRules('requester_legal_entity', true),
+                ValidationRuleBuilder::identifierRules('program'),
+                ValidationRuleBuilder::identifierRules('performer'),
+                ValidationRuleBuilder::identifierCollectionRules('based_on'),
+                ValidationRuleBuilder::identifierCollectionRules('reason'),
+                ValidationRuleBuilder::identifierCollectionRules('supporting_info'),
+                $this->quantityRules('quantity'),
+                $this->quantityRules('remaining_quantity'),
+                $this->parameterRules(),
+            ),
+            [
+                'code' => ['required_without:code_reference', 'array'],
+                'code_reference' => ['required_without:code', 'array'],
+            ],
+        );
+    }
+
+    /**
+     * List of validation rules for the parameters of the device. A parameter has one of the values.
+     *
+     * @return array
+     */
+    protected function parameterRules(): array
+    {
+        return ValidationRuleBuilder::merge(
+            [
+                'parameter' => ['nullable', 'array'],
+                'parameter.*.value_boolean' => ['nullable', 'boolean'],
+                'parameter.*.value_string' => ['nullable', 'string'],
+                'parameter.*.value_range' => ['nullable', 'array'],
+            ],
+            ValidationRuleBuilder::codeableConceptRules('parameter.*.code', true),
+            ValidationRuleBuilder::codeableConceptRules('parameter.*.value_codeable_concept'),
+            $this->quantityRules('parameter.*.value_quantity'),
+            $this->quantityRules('parameter.*.value_range.low'),
+            $this->quantityRules('parameter.*.value_range.high'),
+        );
+    }
+
+    /**
+     * List of validation rules for a quantity.
+     *
+     * @param  string  $field
+     * @return array
+     */
+    protected function quantityRules(string $field): array
+    {
+        return [
+            $field => ['nullable', 'array'],
+            "$field.value" => ["required_with:$field", 'numeric'],
+            "$field.comparator" => ['nullable', 'string'],
+            "$field.system" => ["required_with:$field", 'string'],
+            "$field.code" => ["required_with:$field", 'string'],
+            "$field.unit" => ['nullable', 'string'],
+        ];
     }
 }

@@ -717,14 +717,11 @@ class EncounterPackageEdit extends EncounterPackageComponent
             }
 
             try {
-                $request = EHealth::deviceRequest()
+                $this->savedDeviceRequestNumbers[$uuid] = EHealth::deviceRequest()
                     ->getById($this->patientUuid, $uuid)
-                    ->getData();
-
-                if (filled($request['requisition'] ?? null)) {
-                    $this->savedDeviceRequestNumbers[$uuid] = $request['requisition'];
-                }
-            } catch (EHealthException|EHealthConnectionException $exception) {
+                    ->validate()
+                    ->get('requisition');
+            } catch (EHealthException|EHealthConnectionException|ValidationException $exception) {
                 Log::warning('Unable to load saved Device Request number', [
                     'exceptionType' => $exception::class,
                 ]);

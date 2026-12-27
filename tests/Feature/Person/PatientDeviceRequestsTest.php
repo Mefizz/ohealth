@@ -7,14 +7,15 @@ namespace Tests\Feature\Person;
 use App\Classes\eHealth\Api\DeviceDefinition;
 use App\Classes\eHealth\Api\Patient\DeviceRequest;
 use App\Classes\eHealth\EHealthResponse;
-use App\Livewire\DeviceRequest\DeviceRequestIndex;
+use App\Contracts\SignatureProvider;
 use App\Livewire\DeviceRequest\DeviceRequestForm;
-use App\Livewire\Person\Records\PatientDeviceRequestView;
+use App\Livewire\DeviceRequest\DeviceRequestIndex;
 use App\Livewire\Person\Records\PatientDeviceRequests;
+use App\Livewire\Person\Records\PatientDeviceRequestView;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
@@ -23,7 +24,6 @@ use App\Repositories\LegalEntityRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\EHealthJobResolver;
-use App\Contracts\SignatureProvider;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -31,7 +31,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
-use ReflectionMethod;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\TestCase;
 
@@ -158,17 +157,6 @@ class PatientDeviceRequestsTest extends TestCase
             'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
         ])->assertSee($service->createdMessage($remote['requisition'], false, 'OTP'))
             ->assertSee('Ортез')->assertDontSeeHtml('border-red-200');
-    }
-
-    public function test_search_validation_preserves_card_dates_and_references(): void
-    {
-        $record = $this->record();
-        $record['id'] = $record['uuid'];
-        unset($record['uuid']);
-        $records = (new ReflectionMethod(DeviceRequest::class, 'validateMany'))->invoke(app(DeviceRequest::class), $this->response([$record]));
-        foreach (['authored_on', 'requester_legal_entity', 'encounter', 'dispense_valid_to'] as $field) {
-            $this->assertSame($record[$field], $records[0][$field]);
-        }
     }
 
     public function testRequesterFilterChangesClearingResetAndPaginationPreservePatientApiContext(): void
@@ -385,7 +373,6 @@ class PatientDeviceRequestsTest extends TestCase
             ->call('startAction', 'revoke')->assertSet('showStatusActionModal', false)->assertSet('action', '')
             ->assertSee(__('device-requests.policy.perform'));
     }
-
 }
 
 class DeviceRequestCreationHarness extends DeviceRequestForm

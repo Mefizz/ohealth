@@ -6,6 +6,7 @@ namespace App\Livewire\ServiceRequest;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
+use App\Dto\ServiceRequest\RegistryRow;
 use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -14,7 +15,6 @@ use App\Models\EhealthLink;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestRegistryMapper;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -86,22 +86,20 @@ class ServiceRequestSelection extends ServiceRequestComponent
             return;
         }
 
-        $mapper = new ServiceRequestRegistryMapper();
-
         $this->options = ServiceRequestRequest::forPerson($this->personId)
             ->offeredForEncounter()
-            ->with(['category.coding', 'priority', 'programReference', 'basedOn', 'context'])
+            ->withRegistryDetails()
             ->latest('id')
             ->get()
-            ->map(function (ServiceRequestRequest $record) use ($mapper): array {
-                $row = $mapper->map($record);
+            ->map(static function (ServiceRequestRequest $record): array {
+                $row = objectMapper()->map($record, RegistryRow::class);
 
                 return [
                     'id' => $record->uuid,
-                    'requisition' => $row['requestNumber'],
-                    'serviceName' => $row['itemName'],
-                    'description' => implode(' · ', [$row['categoryLabel'], $row['priorityLabel'], $row['statusLabel']]),
-                    'programName' => implode(' · ', [$row['programName'], $row['periodLabel']]),
+                    'requisition' => $row->requestNumber,
+                    'serviceName' => $row->itemName,
+                    'description' => implode(' · ', [$row->categoryLabel, $row->priorityLabel, $row->statusLabel]),
+                    'programName' => implode(' · ', [$row->programName, $row->periodLabel]),
                     'identity' => null,
                 ];
             })
@@ -205,7 +203,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $record = $this->pendingRecord();
 
         if ($record !== null) {
-            $this->showUseResult($record, Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE));
+            $this->showUseResult($record, $record->latestSubmission(self::USE_SCOPE));
         }
     }
 
@@ -228,7 +226,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
             return;
         }
 
-        $submission = Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE);
+        $submission = $record->latestSubmission(self::USE_SCOPE);
 
         try {
             if ($submission?->status === JobStatus::PENDING->value && $submission->href) {
@@ -363,7 +361,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $record = Repository::serviceRequest()->findByUuid($uuid);
 
         return $record !== null
-            && Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE)?->status === JobStatus::PENDING->value;
+            && $record->latestSubmission(self::USE_SCOPE)?->status === JobStatus::PENDING->value;
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Classes\eHealth\Api\Job;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\CompositionErrorTranslator;
+use App\Dto\ServiceRequest\RegistryRow;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -83,7 +84,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $link = $record->ehealthLinks()->firstOrFail();
         $this->assertSame('/jobs/synthetic-job', $link->href);
         $this->assertSame('service_request:cancel', $link->job->request_data['requiredScope']);
-        $this->assertFalse($repository->toPatientRegistryRow($record)['canCancel']);
+        $this->assertFalse(objectMapper()->map($record->fresh(), RegistryRow::class)->canCancel);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
         foreach (['submit', 'edit'] as $operation) {
             try {

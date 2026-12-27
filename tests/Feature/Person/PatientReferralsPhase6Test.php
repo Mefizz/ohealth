@@ -6,6 +6,7 @@ namespace Tests\Feature\Person;
 
 use App\Enums\Person\ServiceRequestStatus;
 use App\Livewire\DiagnosticReport\DiagnosticReportEdit;
+use App\Livewire\Person\Records\PatientReferrals;
 use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
@@ -135,9 +136,6 @@ class PatientReferralsPhase6Test extends TestCase
 
         $record = ServiceRequestRequest::findOrFail($id);
         $this->assertSame($this->encounter->uuid, $record->context->value);
-        $this->assertSame([$uuid], $repo->getByPersonIdAndStatus($this->person->id, 'active', ['uuid'])->pluck('uuid')->all());
-        $this->assertTrue($repo->getByPersonIdAndStatus($this->person->id, 'draft')->isEmpty());
-        $this->assertTrue($repo->getByPersonIdAndStatus($this->person->id + 1000, 'active')->isEmpty());
 
         $procedure = ['basedOn' => [['identifier' => ['value' => $uuid]]]];
         $encounter = ['incomingReferral' => ['identifier' => ['value' => $uuid]]];
@@ -256,12 +254,10 @@ class PatientReferralsPhase6Test extends TestCase
             'context_id' => Identifier::create(['value' => $this->encounter->uuid])->id,
         ]);
 
-        $repo = app(ServiceRequestRequestRepository::class);
-
-        $active = $repo->searchByPersonId($this->person->id, [
-            'status' => 'active',
-            'started_at_from' => '2026-01-01',
-            'started_at_to' => '2026-01-31',
+        $active = $this->registryRows([
+            'filterStatus' => 'active',
+            'filterStartedAtFrom' => '2026-01-01',
+            'filterStartedAtTo' => '2026-01-31',
         ]);
 
         $this->assertCount(1, $active);
@@ -295,7 +291,7 @@ class PatientReferralsPhase6Test extends TestCase
             'note' => 'обстеження',
         ]);
 
-        $rows = app(ServiceRequestRequestRepository::class)->searchByPersonId($this->person->id);
+        $rows = $this->registryRows();
 
         $this->assertCount(1, $rows);
         $this->assertSame($uuid, $rows[0]['uuid']);
@@ -330,12 +326,45 @@ class PatientReferralsPhase6Test extends TestCase
             'context_id' => Identifier::create(['value' => $this->encounter->uuid])->id,
         ]);
 
-        $rows = app(ServiceRequestRequestRepository::class)->searchByPersonId($this->person->id);
+        $rows = $this->registryRows();
 
         $this->assertCount(1, $rows);
         $this->assertSame('0000-SMS1-NUMB-ER01', $rows[0]['requestNumber']);
         $this->assertSame($uuid, $rows[0]['uuid']);
         $this->assertNotSame($rows[0]['requestNumber'], $rows[0]['uuid']);
+    }
+
+    /**
+     * Rows of the list on the page of the patient.
+     *
+     * @param  array<string, string>  $filters
+     * @return list<array<string, mixed>>
+     */
+    private function registryRows(array $filters = []): array
+    {
+        $this->actingAs($this->user);
+
+        return Livewire::test(PatientReferrals::class, ['legalEntity' => $this->legalEntity, 'personId' => $this->person->id])
+            ->set($filters)
+            ->call('applyFilters')
+            ->get('referrals');
+    }
+
+    public function test_status_filter_finds_both_spellings_of_an_erroneous_service_request(): void
+    {
+        $this->grantRegistryReadAccess();
+
+        foreach (['entered_in_error', 'entered-in-error', 'active'] as $status) {
+            ServiceRequestRequest::create([
+                'uuid' => (string) Str::uuid(),
+                'employee_id' => $this->employee->id,
+                'person_id' => $this->person->id,
+                'status' => $status,
+                'service_id' => '37003-00',
+            ]);
+        }
+
+        $this->assertCount(2, $this->registryRows(['filterStatus' => 'entered-in-error']));
     }
 
     private function grantRegistryReadAccess(): void

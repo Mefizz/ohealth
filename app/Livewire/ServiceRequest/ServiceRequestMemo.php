@@ -9,7 +9,6 @@ use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
-use App\Repositories\MedicalEvents\Repository;
 use App\Traits\LogsExceptions;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Response;
@@ -120,7 +119,7 @@ class ServiceRequestMemo extends Component
                 'serviceRequest' => $record,
                 'requisition' => $requisition,
                 'barcode' => $this->barcode($requisition),
-                'doctorName' => Repository::serviceRequest()->requesterName($record),
+                'doctorName' => $record->requesterName(),
             ])->render();
         } catch (Throwable $exception) {
             $this->handleDatabaseErrors(

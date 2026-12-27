@@ -10,7 +10,6 @@ use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
@@ -153,13 +152,21 @@ class ServiceRequestIndex extends ServiceRequestComponent
      */
     protected function restoreCompletionTracking(): void
     {
-        $statuses = Repository::serviceRequest()->completionStates(array_column($this->searchResults, 'id'));
+        $serviceRequests = ServiceRequestRequest::whereIn('uuid', array_column($this->searchResults, 'id'))
+            ->withSubmissionsBy(legalEntity(), self::COMPLETE_SCOPE)
+            ->get();
 
-        foreach ($statuses as $uuid => $status) {
-            $this->updateServiceRequest($uuid, ['hasCompletion' => true]);
+        foreach ($serviceRequests as $serviceRequest) {
+            $completion = $serviceRequest->ehealthLinks->first();
 
-            if ($status === JobStatus::PENDING->value) {
-                $this->pendingCompletions[$uuid] = true;
+            if ($completion === null) {
+                continue;
+            }
+
+            $this->updateServiceRequest($serviceRequest->uuid, ['hasCompletion' => true]);
+
+            if ($completion->status === JobStatus::PENDING->value) {
+                $this->pendingCompletions[$serviceRequest->uuid] = true;
             }
         }
     }

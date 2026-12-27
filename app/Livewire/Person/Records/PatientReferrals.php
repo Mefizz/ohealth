@@ -5,30 +5,34 @@ declare(strict_types=1);
 namespace App\Livewire\Person\Records;
 
 use App\Classes\eHealth\EHealth as SubmissionApi;
+use App\Dto\ServiceRequest\RegistryRow;
+use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\ServiceRequestSync;
+use App\Models\CarePlanActivity;
 use App\Models\Declaration;
+use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\User;
 use App\Notifications\RemoteEHealthLinksNotification;
-use App\Models\MedicalEvents\Sql\Approval;
-use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
-use Illuminate\Contracts\View\View;
+use App\Traits\BatchLegalEntityQueries;
 use Illuminate\Bus\Batch;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
-use App\Traits\BatchLegalEntityQueries;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
-use Livewire\WithFileUploads;
-use App\Enums\JobStatus;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
+use Livewire\WithFileUploads;
 use Throwable;
 
 class PatientReferrals extends BasePatientComponent
@@ -103,34 +107,66 @@ class PatientReferrals extends BasePatientComponent
             'ended_at_to' => $this->filterEndedAtTo !== '' ? $this->filterEndedAtTo : null,
         ];
 
-        $rows = array_merge(
-            MedicalEventsRepository::serviceRequest()->searchByPersonId($this->personId, $filters),
-            MedicalEventsRepository::deviceRequest()->searchByPersonId($this->personId, $filters),
-        );
-
-        usort(
-            $rows,
-            static function (array $left, array $right): int {
-                $leftDate = (string) ($left['startedAt'] ?? '');
-                $rightDate = (string) ($right['startedAt'] ?? '');
-
-                return [$rightDate, (int) ($right['id'] ?? 0)] <=> [$leftDate, (int) ($left['id'] ?? 0)];
-            }
-        );
-
-        $states = $rows === [] ? [] : MedicalEventsRepository::serviceRequest()->completionStates(array_column($rows, 'uuid'));
         $this->pendingCompletions = [];
-        foreach ($rows as &$row) {
-            $row['hasCompletion'] = isset($states[$row['uuid']]);
-            if (($states[$row['uuid']] ?? null) === JobStatus::PENDING->value) {
-                $this->pendingCompletions[$row['uuid']] = true;
+
+        $this->referrals = collect($this->serviceRequestRows($filters))
+            ->merge(MedicalEventsRepository::deviceRequest()->searchByPersonId($this->personId, $filters))
+            ->sortByDesc(static fn (array $row): array => [(string) ($row['startedAt'] ?? ''), (int) ($row['id'] ?? 0)])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Rows of the service requests of the patient that meet the filters. Follows the completions eHealth has not
+     * confirmed yet.
+     *
+     * @param  array<string, string|null>  $filters
+     * @return list<array<string, mixed>>
+     */
+    protected function serviceRequestRows(array $filters): array
+    {
+        $serviceRequests = ServiceRequestRequest::listedFor($this->patient(), Auth::user(), legalEntity())
+            ->matching($filters)
+            ->withRegistryDetails()
+            ->withSubmissionsBy(legalEntity(), 'service_request:complete')
+            ->get();
+
+        $activities = CarePlanActivity::whereIn('uuid', $this->referencedUuids($serviceRequests, 'basedOn'))
+            ->get(['id', 'uuid', 'care_plan_id'])
+            ->keyBy('uuid');
+        $encounterIds = Encounter::whereIn('uuid', $this->referencedUuids($serviceRequests, 'context'))->pluck('id', 'uuid');
+
+        return $serviceRequests->map(function (ServiceRequestRequest $serviceRequest) use ($activities, $encounterIds): array {
+            $completion = $serviceRequest->ehealthLinks->first();
+
+            if ($completion?->status === JobStatus::PENDING->value) {
+                $this->pendingCompletions[$serviceRequest->uuid] = true;
             }
-            $row['canComplete'] = $row['kind'] === 'service_request'
-                && !isset($this->pendingCompletions[$row['uuid']])
-                && ($row['canComplete'] ?? false);
-        }
-        unset($row);
-        $this->referrals = $rows;
+
+            $row = objectMapper()->map($serviceRequest, RegistryRow::class)->withBasis(
+                $activities->get($serviceRequest->basedOn?->value),
+                $encounterIds->get($serviceRequest->context?->value),
+            );
+
+            return [...(array) $row, 'hasCompletion' => $completion !== null];
+        })->all();
+    }
+
+    /**
+     * UUIDs of the records the service requests refer to.
+     *
+     * @param  Collection<int, ServiceRequestRequest>  $serviceRequests
+     * @param  string  $relation
+     * @return list<string>
+     */
+    protected function referencedUuids(Collection $serviceRequests, string $relation): array
+    {
+        return $serviceRequests
+            ->map(static fn (ServiceRequestRequest $serviceRequest): ?string => $serviceRequest->{$relation}?->value)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
     }
 
     public function applyFilters(): void

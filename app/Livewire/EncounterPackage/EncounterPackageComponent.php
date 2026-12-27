@@ -713,9 +713,7 @@ class EncounterPackageComponent extends Component
             return false;
         }
 
-        $record = ServiceRequestRequest::forPerson($this->personId)->whereUuid($uuid)->first();
-
-        return $record !== null && MedicalEventsRepository::serviceRequest()->canComplete($record);
+        return ServiceRequestRequest::forPerson($this->personId)->whereUuid($uuid)->first()?->isInWork() ?? false;
     }
 
     /**

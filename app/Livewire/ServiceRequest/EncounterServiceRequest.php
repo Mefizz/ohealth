@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\ServiceRequest;
 
 use App\Classes\eHealth\EHealth;
+use App\Dto\ServiceRequest\RegistryRow;
 use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -13,7 +14,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestRegistryMapper;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
@@ -68,17 +68,17 @@ class EncounterServiceRequest extends ServiceRequestComponent
     public function serviceRequest(): ?array
     {
         $encounter = $this->encounter();
-        $record = Repository::serviceRequest()->incomingForEncounter($encounter);
+        $record = $this->record($encounter);
 
         if ($record === null) {
             return null;
         }
 
-        $submission = Repository::serviceRequest()->latestCompletion($record);
+        $submission = $record->latestSubmission(self::COMPLETE_SCOPE);
 
         return [
-            ...(new ServiceRequestRegistryMapper())->map($record),
-            'doctorName' => Repository::serviceRequest()->requesterName($record),
+            ...(array) objectMapper()->map($record, RegistryRow::class),
+            'doctorName' => $record->requesterName(),
             'createdLabel' => $record->authoredOn !== null
                 ? CarbonImmutable::parse($record->authoredOn, 'UTC')
                     ->setTimezone(config('app.timezone'))
@@ -131,8 +131,8 @@ class EncounterServiceRequest extends ServiceRequestComponent
             return;
         }
 
-        $record = Repository::serviceRequest()->incomingForEncounter($this->encounter());
-        $submission = $record === null ? null : Repository::serviceRequest()->latestCompletion($record);
+        $record = $this->record($this->encounter());
+        $submission = $record?->latestSubmission(self::COMPLETE_SCOPE);
 
         if ($submission === null) {
             Session::flash('info', __('referrals.messages.completion_job_missing'));
@@ -190,7 +190,7 @@ class EncounterServiceRequest extends ServiceRequestComponent
     protected function findServiceRequest(string $uuid): ?array
     {
         $encounter = $this->encounter();
-        $record = Repository::serviceRequest()->incomingForEncounter($encounter);
+        $record = $this->record($encounter);
 
         return $encounter->status === EncounterStatus::FINISHED && $record?->uuid === $uuid
             ? $this->toServiceRequest($record)
@@ -216,5 +216,19 @@ class EncounterServiceRequest extends ServiceRequestComponent
             $this->encounterId,
             Person::findOrFail($this->personId),
         );
+    }
+
+    /**
+     * Stored service request the encounter was provided by.
+     *
+     * @param  Encounter  $encounter
+     * @return ServiceRequestRequest|null
+     */
+    protected function record(Encounter $encounter): ?ServiceRequestRequest
+    {
+        return ServiceRequestRequest::incomingFor($encounter)
+            ->withRegistryDetails()
+            ->with(['requesterEmployee', 'employee.party', 'person'])
+            ->first();
     }
 }

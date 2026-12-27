@@ -213,7 +213,9 @@ class ClinicalReferralCompletionTest extends TestCase
         $this->encounter($context['person'], $context['record']->uuid, 'draft');
         $other = Person::create(['uuid' => (string) Str::uuid(), 'birth_date' => '1990-01-01', 'gender' => 'MALE']);
         $this->encounter($other, $context['record']->uuid);
-        $choices = Repository::serviceRequest()->completionResources($context['person'], $context['record']->uuid, 'encounter');
+        $choices = Livewire::test(EncounterServiceRequest::class, [
+            'personId' => $context['person']->id, 'encounterId' => $context['encounter']->id,
+        ])->set('completionForm.resourceType', 'encounter')->get('completionResources');
         $this->assertCount(1, $choices);
         $this->assertStringContainsString('Амбулаторний', $choices[0]['label']);
         $this->assertStringContainsString('06.11.2026', $choices[0]['label']);

@@ -282,6 +282,21 @@ class DiagnosticReport extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Filter the finished diagnostic reports provided by the service request in the current legal entity.
+     *
+     * @param  Builder  $query
+     * @param  string  $serviceRequestUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function providedBy(Builder $query, string $serviceRequestUuid): Builder
+    {
+        return $query->whereStatus(DiagnosticReportStatus::FINAL->value)
+            ->whereHas('managingOrganization', static fn (Builder $identifier): Builder => $identifier->whereValue(legalEntity()->uuid))
+            ->whereHas('basedOn', static fn (Builder $identifier): Builder => $identifier->whereValue($serviceRequestUuid));
+    }
+
+    /**
      * Leave out the records of an encounter package eHealth has not accepted yet, which is still a draft, including the
      * draft encounters of the persons and prepersons merged into a person.
      *

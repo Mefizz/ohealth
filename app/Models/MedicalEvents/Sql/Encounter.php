@@ -256,6 +256,20 @@ class Encounter extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Filter the finished encounters provided by the service request.
+     *
+     * @param  Builder  $query
+     * @param  string  $serviceRequestUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function providedBy(Builder $query, string $serviceRequestUuid): Builder
+    {
+        return $query->whereStatus(EncounterStatus::FINISHED)
+            ->whereHas('incomingReferral', static fn (Builder $identifier): Builder => $identifier->whereValue($serviceRequestUuid));
+    }
+
+    /**
      * Filter the patient's encounters of the current legal entity. Of the managing organizations the rule names,
      * only the episode's one is stored for an encounter.
      *

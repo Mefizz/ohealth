@@ -28,6 +28,7 @@ use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Immunization;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\MedicalEvents\Sql\Procedure;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Person\Person;
 use App\Models\Preperson;
@@ -180,7 +181,7 @@ class EncounterPackageEdit extends EncounterPackageComponent
 
         $encounter = Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
 
-        return Repository::serviceRequest()->incomingForEncounter($encounter) !== null;
+        return ServiceRequestRequest::incomingFor($encounter)->exists();
     }
 
     public function mount(LegalEntity $legalEntity, Encounter $encounter, ?Person $person = null, ?Preperson $preperson = null): void

@@ -22,9 +22,13 @@ use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Livewire\ServiceRequest\Forms\ServiceRequestCompletionForm;
 use App\Livewire\ServiceRequest\Forms\ServiceRequestReleaseForm;
 use App\Models\EhealthLink;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Procedure;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
@@ -41,6 +45,11 @@ use Throwable;
  */
 abstract class ServiceRequestComponent extends Component
 {
+    /**
+     * Scope of the submissions that complete a service request.
+     */
+    protected const string COMPLETE_SCOPE = 'service_request:complete';
+
     public ServiceRequestReleaseForm $releaseForm;
 
     public ServiceRequestCompletionForm $completionForm;
@@ -86,7 +95,7 @@ abstract class ServiceRequestComponent extends Component
         $record = $uuid === '' ? null : Repository::serviceRequest()->findByUuid($uuid);
 
         return $record !== null
-            ? Repository::serviceRequest()->completionTypes($record)
+            ? $record->completionTypes()
             : [
                 ResourceType::ENCOUNTER->value,
                 ResourceType::PROCEDURE->value,
@@ -323,7 +332,7 @@ abstract class ServiceRequestComponent extends Component
                     'programProcessingStatus' => ServiceRequestProgramStatus::COMPLETED->value,
                 ],
                 static fn (): EHealthResponse => EHealth::serviceRequest()->complete($uuid, $requestData),
-                'service_request:complete',
+                self::COMPLETE_SCOPE,
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while completing a service request');
@@ -370,7 +379,7 @@ abstract class ServiceRequestComponent extends Component
                 continue;
             }
 
-            $this->showCompletionResult($record, Repository::serviceRequest()->latestCompletion($record));
+            $this->showCompletionResult($record, $record->latestSubmission(self::COMPLETE_SCOPE));
         }
     }
 
@@ -398,7 +407,7 @@ abstract class ServiceRequestComponent extends Component
             return;
         }
 
-        $submission = Repository::serviceRequest()->latestCompletion($record);
+        $submission = $record->latestSubmission(self::COMPLETE_SCOPE);
 
         try {
             if ($submission?->status === JobStatus::PENDING->value && $submission->href) {
@@ -549,7 +558,8 @@ abstract class ServiceRequestComponent extends Component
     }
 
     /**
-     * Medical records of the given type that refer to the service request being completed.
+     * Medical records of the given type the service request being completed was provided with. Only the finished ones of
+     * the current legal entity are offered.
      *
      * @param  string  $type
      * @return list<array{uuid: string, label: string}>
@@ -560,7 +570,71 @@ abstract class ServiceRequestComponent extends Component
         $patientUuid = data_get($this->findServiceRequest($uuid), 'subject.identifier.value');
         $patient = $patientUuid === null ? null : Person::whereUuid($patientUuid)->first();
 
-        return $patient === null ? [] : Repository::serviceRequest()->completionResources($patient, $uuid, $type);
+        if ($patient === null || !in_array($type, $this->completionTypes, true)) {
+            return [];
+        }
+
+        return match (ResourceType::from($type)) {
+            ResourceType::ENCOUNTER => Encounter::wherePersonId($patient->id)
+                ->providedBy($uuid)
+                ->with(['type.coding', 'class', 'period', 'episode'])
+                ->latest('id')
+                ->get()
+                ->filter(static fn (Encounter $encounter): bool => $encounter->belongsToCurrentLegalEntity())
+                ->map(fn (Encounter $encounter): array => [
+                    'uuid' => $encounter->uuid,
+                    'label' => $this->completionLabel($this->encounterName($encounter), $encounter->period?->start),
+                ])
+                ->values()
+                ->all(),
+            ResourceType::PROCEDURE => $this->describeResources(Procedure::wherePersonId($patient->id)->providedBy($uuid), $type),
+            ResourceType::DIAGNOSTIC_REPORT => $this->describeResources(DiagnosticReport::wherePersonId($patient->id)->providedBy($uuid), $type),
+        };
+    }
+
+    /**
+     * Describe the procedures or diagnostic reports by their type and creation time.
+     *
+     * @param  Builder  $resources
+     * @param  string  $type
+     * @return list<array{uuid: string, label: string}>
+     */
+    protected function describeResources(Builder $resources, string $type): array
+    {
+        return $resources->latest('id')->get()
+            ->map(fn (Procedure|DiagnosticReport $resource): array => [
+                'uuid' => $resource->uuid,
+                'label' => $this->completionLabel(__("care-plan.emz_type.$type"), $resource->created_at?->format('d.m.Y H:i')),
+            ])
+            ->all();
+    }
+
+    /**
+     * Name of the encounter by its type or class.
+     *
+     * @param  Encounter  $encounter
+     * @return string
+     */
+    protected function encounterName(Encounter $encounter): string
+    {
+        $dictionaries = dictionary()->basics()
+            ->getMultipleFormatted(['eHealth/encounter_types', 'eHealth/encounter_classes'], onlyActive: false)
+            ->toArray();
+
+        return $dictionaries['eHealth/encounter_types'][$encounter->type?->coding->first()?->code ?? '']
+            ?? ($dictionaries['eHealth/encounter_classes'][$encounter->class?->code ?? ''] ?? __('encounters.label'));
+    }
+
+    /**
+     * Name of the medical record with its date when there is one.
+     *
+     * @param  string  $name
+     * @param  string|null  $date
+     * @return string
+     */
+    protected function completionLabel(string $name, ?string $date): string
+    {
+        return implode(' · ', array_filter([$name, $date]));
     }
 
     /**
@@ -600,7 +674,7 @@ abstract class ServiceRequestComponent extends Component
         }
 
         if ($record !== null
-            && ($record->detailsSyncedAt !== null || Repository::serviceRequest()->hasPendingSubmission($record))) {
+            && ($record->detailsSyncedAt !== null || $record->isSubmissionPending())) {
             return $record;
         }
 

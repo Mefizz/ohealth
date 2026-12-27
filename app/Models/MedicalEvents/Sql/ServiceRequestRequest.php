@@ -27,6 +27,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\DB;
 
 class ServiceRequestRequest extends Model implements SubmittedToEHealth
 {
@@ -122,19 +123,6 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     }
 
     /**
-     * Filter the service requests based on the care plan activity.
-     *
-     * @param  Builder  $query
-     * @param  string  $activityUuid
-     * @return Builder
-     */
-    #[Scope]
-    protected function basedOnActivity(Builder $query, string $activityUuid): Builder
-    {
-        return $query->whereHas('basedOn', static fn (Builder $identifier): Builder => $identifier->whereValue($activityUuid));
-    }
-
-    /**
      * Filter the service requests by the status and the bounds of the period they are valid in.
      *
      * @param  Builder  $query
@@ -153,7 +141,10 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
         return $query
             ->when(
                 trim($filters['status'] ?? ''),
-                static fn (Builder $requests, string $status): Builder => $requests->whereRaw('LOWER(status) = ?', [strtolower($status)]),
+                static fn (Builder $requests, string $status): Builder => $requests->whereIn(
+                    DB::raw('LOWER(status)'),
+                    [strtolower($status), str_replace('-', '_', strtolower($status))],
+                ),
             )
             ->when(
                 $filters['started_at_from'] ?? null,
@@ -215,6 +206,74 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
                     ->orWhere(static fn (Builder $referrals) => $referrals->basedOnApprovedCarePlan($patient, $user, $legalEntity));
             }
         });
+    }
+
+    /**
+     * Filter the service requests of the patient listed for the user, none without the permission to view the list.
+     * The ones the user may edit as their author are marked as request_author.
+     *
+     * @param  Builder  $query
+     * @param  Person  $patient
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function listedFor(Builder $query, Person $patient, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('viewAny', self::class)) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->readableFor($patient, $user, $legalEntity)->when(
+            $user->can('updateAny', [self::class, $legalEntity]),
+            static fn (Builder $requests): Builder => $requests->withExists([
+                'employee as request_author' => static fn (Builder $employees): Builder => $employees->forUserInLegalEntity($user, $legalEntity),
+            ]),
+        );
+    }
+
+    /**
+     * Load everything shown in a row of a list, with an unfinished submission marked as submission_pending.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function withRegistryDetails(Builder $query): Builder
+    {
+        return $query
+            ->with(['basedOn', 'context', 'category.coding', 'priority', 'programReference'])
+            ->withExists(['ehealthLinks as submission_pending' => static fn (Builder $links): Builder => $links->whereStatus(JobStatus::PENDING->value)]);
+    }
+
+    /**
+     * Load the submissions the legal entity made with the scope, the last one first.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @param  string  $requiredScope
+     * @return Builder
+     */
+    #[Scope]
+    protected function withSubmissionsBy(Builder $query, LegalEntity $legalEntity, string $requiredScope): Builder
+    {
+        return $query->with(['ehealthLinks' => static fn (MorphMany $links) => $links
+            ->submittedBy($legalEntity, $requiredScope)
+            ->latest('id')]);
+    }
+
+    /**
+     * Filter the service request the encounter was provided by.
+     *
+     * @param  Builder  $query
+     * @param  Encounter  $encounter
+     * @return Builder
+     */
+    #[Scope]
+    protected function incomingFor(Builder $query, Encounter $encounter): Builder
+    {
+        return $query->wherePersonId($encounter->getAttribute('person_id'))->whereUuid($encounter->incomingReferral?->value);
     }
 
     /**

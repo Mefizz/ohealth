@@ -143,7 +143,7 @@ class DeviceRequestPatientUiTest extends TestCase
         }
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, $filters + ['page' => 1])
             ->andReturn($this->deviceRequestResponse([]));
-        $component->set('requesterEntitySearch', $filters['requester_legal_entity'])
+        $component->set('filters.requesterEntitySearch', $filters['requester_legal_entity'])
             ->set('filters.parameters', $filters + ['person_id' => (string) Str::uuid(), 'unknown' => 'ignored'])
             ->call('search')->assertHasNoErrors();
     }
@@ -157,7 +157,7 @@ class DeviceRequestPatientUiTest extends TestCase
             ->andReturn($this->deviceRequestResponse([]));
 
         $component->assertSeeHtml('list="device-request-entities"')
-            ->set('requesterEntitySearch', 'інший ЗАКЛАД')->call('search')->assertHasNoErrors()
+            ->set('filters.requesterEntitySearch', 'інший ЗАКЛАД')->call('search')->assertHasNoErrors()
             ->assertSet('filters.parameters.requester_legal_entity', $otherClinic->uuid)
             ->assertSet('personId', $this->person->id);
     }
@@ -167,8 +167,8 @@ class DeviceRequestPatientUiTest extends TestCase
         $component = $this->patientComponent();
         $this->api->shouldNotReceive('getBySearchParams');
 
-        $component->set('requesterEntitySearch', 'Невідомий заклад')->call('search')
-            ->assertHasErrors(['requesterEntitySearch']);
+        $component->set('filters.requesterEntitySearch', 'Невідомий заклад')->call('search')
+            ->assertHasErrors(['filters.requesterEntitySearch']);
     }
 
     public function testInvalidFilterAndReversedDateRangeDoNotCallTheApi(): void
@@ -201,7 +201,7 @@ class DeviceRequestPatientUiTest extends TestCase
         $component = Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity])
             ->assertSet('personId', null)->assertSet('isPatientFixed', false)
             ->assertSee(__('device-requests.labels.patient_required_hint'));
-        $component->set('patientSearch', 'Пацієнт')->call('searchPatients')->assertCount('patients', 1)
+        $component->set('filters.patientSearch', 'Пацієнт')->call('searchPatients')->assertCount('patients', 1)
             ->call('openPatient', $this->person->id)->assertSet('personId', $this->person->id)
             ->assertSee('PATIENT-ONLY')->assertDontSeeHtml('summary-tab-active')
             ->assertSeeHtml(route('persons.device-requests.view', [$this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestUuid]))
@@ -225,7 +225,7 @@ class DeviceRequestPatientUiTest extends TestCase
     public function testPatientSurnameSearchIsCaseInsensitive(): void
     {
         Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity])
-            ->set('patientSearch', 'пацієнт')->call('searchPatients')
+            ->set('filters.patientSearch', 'пацієнт')->call('searchPatients')
             ->assertCount('patients', 1);
     }
 
@@ -235,10 +235,10 @@ class DeviceRequestPatientUiTest extends TestCase
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['page' => 1])
             ->andReturn($this->deviceRequestResponse([]));
         $component->set('filters.parameters.requester', (string) Str::uuid())
-            ->set('requesterEntitySearch', (string) Str::uuid())
+            ->set('filters.requesterEntitySearch', (string) Str::uuid())
             ->set('filters.parameters.authored_on_from', '2026-10-20')
             ->call('resetFilters')->assertSet('filters.parameters.requester', '')
-            ->assertSet('requesterEntitySearch', '')
+            ->assertSet('filters.requesterEntitySearch', '')
             ->assertSet('filters.parameters.requester_legal_entity', '')
             ->assertSet('filters.parameters.authored_on_from', '')
             ->assertSet('personId', $this->person->id)->assertHasNoErrors();

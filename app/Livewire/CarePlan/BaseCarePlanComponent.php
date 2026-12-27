@@ -306,6 +306,13 @@ abstract class BaseCarePlanComponent extends BasePatientComponent
             return;
         }
 
+        if ($submission === null) {
+            Session::flash('error', __('care-plan.submission_pending'));
+            $this->redirectToCarePlan($carePlan->id);
+
+            return;
+        }
+
         try {
             $response = EHealth::carePlan()->create($this->uuid, [
                 'signed_data' => $signedContent,

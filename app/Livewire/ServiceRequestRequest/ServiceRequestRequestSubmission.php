@@ -441,6 +441,12 @@ class ServiceRequestRequestSubmission extends Component
                 operationContext: ['signedContent' => Crypt::encryptString($signedContent)],
             );
 
+            if ($requestLink === null) {
+                Session::flash('warning', __('care-plan.submission_pending'));
+
+                return;
+            }
+
             RemoteEHealthLinksProcessing::submitOperation(
                 $activity,
                 ['status' => CarePlanActivity::STATUS_SCHEDULED],

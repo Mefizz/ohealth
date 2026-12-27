@@ -36,8 +36,6 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
 
     public ?string $actionType = null;
 
-    abstract protected function documentAbility(): string;
-
     /**
      * Whether the page can be opened without an encounter, which the user chooses there.
      *
@@ -50,7 +48,6 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
 
     public function mount(LegalEntity $legalEntity, ?Person $person = null, ?Preperson $preperson = null, ?Encounter $encounter = null): void
     {
-        abort_unless($person !== null && $preperson === null && ($encounter !== null || $this->isEncounterOptional()), 404);
         $this->legalEntityId = $legalEntity->id;
         $this->personId = $person->id;
         $this->encounterId = $encounter?->id;
@@ -59,21 +56,18 @@ abstract class EncounterDocumentCreate extends BasePatientComponent
         parent::mount($legalEntity, $person);
     }
 
-    public function hydrate(): void
-    {
-        $this->resolveEncounterModelForStandalone();
-    }
-
+    /**
+     * Encounter of the patient the document is issued in, null until it is chosen.
+     *
+     * @return Encounter|null
+     */
     protected function resolveEncounterModelForStandalone(): ?Encounter
     {
         if ($this->encounterId === null) {
             return null;
         }
 
-        $encounter = Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
-        $this->authorize($this->documentAbility(), [$encounter, $this->patient(), $this->legalEntityId]);
-
-        return $encounter;
+        return Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
     }
 
     #[Computed]

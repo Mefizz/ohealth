@@ -512,7 +512,7 @@ class MedicationRequestRepository extends BaseRepository
                 'action' => $record->detailsSyncedAt !== null ? 'ready' : 'importFullDetails'])->all();
     }
 
-    private function assertResource(array $resource, int $personId, string $resourceType): void
+    protected function assertResource(array $resource, int $personId, string $resourceType): void
     {
         if (!Str::isUuid($resource['id'] ?? '') || empty($resource['status'])) {
             throw new InvalidArgumentException('A complete medication resource requires id and status.');
@@ -749,12 +749,12 @@ class MedicationRequestRepository extends BaseRepository
         ];
     }
 
-    private function statusLabel(string $status): string
+    protected function statusLabel(string $status): string
     {
         return MedicationRequestStatus::labelFor($status);
     }
 
-    private function statusBadge(string $status): string
+    protected function statusBadge(string $status): string
     {
         return MedicationRequestStatus::colorFor($status);
     }
@@ -803,7 +803,7 @@ class MedicationRequestRepository extends BaseRepository
     }
 
     /** Prefer the linked MR's current status and quantity over its signed MRR. */
-    private function quantityRecords(string $activityUuid): \Illuminate\Database\Eloquent\Builder
+    protected function quantityRecords(string $activityUuid): \Illuminate\Database\Eloquent\Builder
     {
         return $this->model->newQuery()->whereHas('basedOn', fn ($query) => $query->whereValue($activityUuid))
             ->where(function ($query) use ($activityUuid): void {

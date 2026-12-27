@@ -27,7 +27,6 @@ use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\ObjectMapper\ObjectMapperInterface;
 use Throwable;
@@ -44,24 +43,8 @@ class ServiceRequestRequestRepository extends BaseRepository
         parent::__construct($model);
     }
 
-    private const FHIR_REFERENCES = ['code' => ['codeReference', 'codeIdentifierId'], 'program' => ['programReference', 'programIdentifierId'], 'context' => ['context', 'contextId'], 'requesterEmployee' => ['requesterEmployee', 'requesterEmployeeId'], 'requesterLegalEntity' => ['requesterLegalEntity', 'requesterLegalEntityId'], 'subject' => ['subjectReference', 'subjectIdentifierId'], 'performer' => ['performer', 'performerId'], 'locationReference' => ['locationReference', 'locationReferenceId']];
-    private const FHIR_COLLECTIONS = ['basedOn' => 'basedOnReferences', 'supportingInfo' => 'supportingInfoReferences', 'reasonReference' => 'reasonReferences', 'permittedResources' => 'permittedReferences', 'specimens' => 'specimenReferences', 'focus' => 'focusReferences'];
-
-    public function store(array $resource, int $personId, ?int $employeeId = null, ?int $divisionId = null): int
-    {
-        if (empty($resource['id'])) {
-            throw new InvalidArgumentException('A mapped Service Request requires its identity.');
-        }
-
-        return $this->storageTransaction(function () use ($resource, $personId, $employeeId, $divisionId): int {
-            $existing = $this->model->newQuery()->whereUuid($resource['id'])->lockForUpdate()->first();
-            if ($existing !== null && $this->hasPendingSubmission($existing)) {
-                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-            }
-
-            return $this->storeResource($resource, $personId, $employeeId ?? $existing?->employeeId, $divisionId ?? $existing?->divisionId)->id;
-        });
-    }
+    protected const array FHIR_REFERENCES = ['code' => ['codeReference', 'codeIdentifierId'], 'program' => ['programReference', 'programIdentifierId'], 'context' => ['context', 'contextId'], 'requesterEmployee' => ['requesterEmployee', 'requesterEmployeeId'], 'requesterLegalEntity' => ['requesterLegalEntity', 'requesterLegalEntityId'], 'subject' => ['subjectReference', 'subjectIdentifierId'], 'performer' => ['performer', 'performerId'], 'locationReference' => ['locationReference', 'locationReferenceId']];
+    protected const array FHIR_COLLECTIONS = ['basedOn' => 'basedOnReferences', 'supportingInfo' => 'supportingInfoReferences', 'reasonReference' => 'reasonReferences', 'permittedResources' => 'permittedReferences', 'specimens' => 'specimenReferences', 'focus' => 'focusReferences'];
 
     public function assertFhirStorageReady(bool $beforeSubmission = false): void
     {
@@ -387,7 +370,7 @@ class ServiceRequestRequestRepository extends BaseRepository
         $serviceRequest->save();
     }
 
-    private function fhirRelations(): array
+    protected function fhirRelations(): array
     {
         return ['statusReasonConcept.coding', 'intent', 'priority', 'category.coding', 'performerType.coding', 'quantityQuantity', 'remainingQuantity', 'occurrencePeriod', ...array_map(static fn (array $entry): string => $entry[0].'.type.coding', array_values(self::FHIR_REFERENCES)), ...array_map(static fn (string $name): string => $name.'.type.coding', array_values(self::FHIR_COLLECTIONS))];
     }
@@ -468,7 +451,7 @@ class ServiceRequestRequestRepository extends BaseRepository
     }
 
     /** A referral priority is a scalar code stored as the text of its own concept. */
-    private function syncPriority(ServiceRequestRequest $request, ?string $priority): void
+    protected function syncPriority(ServiceRequestRequest $request, ?string $priority): void
     {
         if ($priority === null) {
             $request->priority()->dissociate();
@@ -664,7 +647,7 @@ class ServiceRequestRequestRepository extends BaseRepository
     /**
      * @param  array<string, mixed>  $encounter
      */
-    private function incomingReferralUuid(array $encounter): ?string
+    protected function incomingReferralUuid(array $encounter): ?string
     {
         $uuid = data_get($encounter, 'incomingReferral.identifier.value')
             ?: data_get($encounter, 'incomingReferral.value');
@@ -683,12 +666,26 @@ class ServiceRequestRequestRepository extends BaseRepository
         return $record->ehealthLinks()->where('status', JobStatus::PENDING->value)->exists();
     }
 
-    public function beginSubmission(ServiceRequestRequest $record, array $changes, string $requiredScope = 'service_request:write', array $operationContext = []): EhealthLink
-    {
-        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext) {
+    /**
+     * Mark the service request as submitted before it is sent to eHealth.
+     *
+     * @param  ServiceRequestRequest  $record
+     * @param  array  $changes
+     * @param  string  $requiredScope
+     * @param  array  $operationContext  Data the result of the submission is processed with
+     * @return EhealthLink|null  Null when the previous submission is not finished yet
+     * @throws Throwable
+     */
+    public function beginSubmission(
+        ServiceRequestRequest $record,
+        array $changes,
+        string $requiredScope = 'service_request:write',
+        array $operationContext = [],
+    ): ?EhealthLink {
+        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext): ?EhealthLink {
             $record = ServiceRequestRequest::whereKey($record->id)->lockForUpdate()->firstOrFail();
             if ($this->hasPendingSubmission($record)) {
-                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+                return null;
             }
 
             return RemoteEHealthLinksProcessing::startSubmission($record, [

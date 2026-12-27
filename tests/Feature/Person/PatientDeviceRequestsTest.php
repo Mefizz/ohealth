@@ -146,11 +146,11 @@ class PatientDeviceRequestsTest extends TestCase
             ->assertSet('filters.parameters.requester_legal_entity', '')
             ->set('filters.parameters.requester_legal_entity', $otherEntityUuid)
             ->set('filters.parameters.status', 'active')->set('filters.parameters.context_episode_id', $episodeUuid)
-            ->call('search')->assertHasNoErrors()->assertSet('requesterEntitySearch', $otherEntityUuid)
+            ->call('search')->assertHasNoErrors()->assertSet('filters.requesterEntitySearch', $otherEntityUuid)
             ->call('goToPage', 2)->assertSet('page', 2)->assertSet('filters.parameters.requester_legal_entity', $otherEntityUuid)
-            ->set('filters.parameters.requester_legal_entity', '')->call('search')->assertSet('requesterEntitySearch', '')
+            ->set('filters.parameters.requester_legal_entity', '')->call('search')->assertSet('filters.requesterEntitySearch', '')
             ->set('filters.parameters.requester_legal_entity', $otherEntityUuid)->call('search')
-            ->call('resetFilters')->assertSet('requesterEntitySearch', '')->assertSet('page', 1)
+            ->call('resetFilters')->assertSet('filters.requesterEntitySearch', '')->assertSet('page', 1)
             ->assertSet('personId', $this->person->id)->assertHasNoErrors();
     }
 
@@ -220,7 +220,7 @@ class PatientDeviceRequestsTest extends TestCase
             ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
         Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
-            ->set('requesterEntitySearch', 'інша лікарня')->call('search')->assertHasNoErrors()
+            ->set('filters.requesterEntitySearch', 'інша лікарня')->call('search')->assertHasNoErrors()
             ->assertSet('filters.parameters.requester_legal_entity', $otherEntityUuid);
     }
 

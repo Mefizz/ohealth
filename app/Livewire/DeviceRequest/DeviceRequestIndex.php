@@ -19,7 +19,6 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -46,19 +45,10 @@ class DeviceRequestIndex extends Component
     #[Locked]
     public bool $isPatientFixed = false;
 
-    public string $patientSearch = '';
-
     #[Locked]
     public array $patients = [];
 
     public DeviceRequestSearchForm $filters;
-
-    /**
-     * Name or UUID of the legal entity that issued the device requests.
-     *
-     * @var string
-     */
-    public string $requesterEntitySearch = '';
 
     /**
      * Device requests on the current page as eHealth keeps them.
@@ -148,8 +138,8 @@ class DeviceRequestIndex extends Component
             return;
         }
 
-        $this->validate(['patientSearch' => ['required', 'string', 'min:3', 'max:100']]);
-        $this->patients = Repository::person()->searchBySurname(trim($this->patientSearch));
+        $this->filters->validate($this->filters->rulesForPatient());
+        $this->patients = Repository::person()->searchBySurname(trim($this->filters->patientSearch));
     }
 
     /**
@@ -181,8 +171,8 @@ class DeviceRequestIndex extends Component
             return;
         }
 
-        $this->reset('personId', 'requests', 'page', 'totalPages', 'patients', 'requesterEntitySearch');
-        $this->filters->reset();
+        $this->reset('personId', 'requests', 'page', 'totalPages', 'patients');
+        $this->filters->clear();
         $this->resetValidation();
         unset($this->person, $this->drafts);
     }
@@ -194,8 +184,7 @@ class DeviceRequestIndex extends Component
      */
     public function resetFilters(): void
     {
-        $this->filters->reset();
-        $this->reset('requesterEntitySearch');
+        $this->filters->clear();
         $this->search();
     }
 
@@ -243,8 +232,6 @@ class DeviceRequestIndex extends Component
      */
     protected function loadPage(): void
     {
-        abort_if($this->personId === null, 404);
-
         $this->requests = [];
         $this->selectRequesterEntity();
         $filters = $this->filters->toQuery();
@@ -281,27 +268,8 @@ class DeviceRequestIndex extends Component
      */
     protected function selectRequesterEntity(): void
     {
-        $this->validate(['requesterEntitySearch' => ['nullable', 'string', 'max:500']]);
-        $search = trim($this->requesterEntitySearch);
-
-        if ($search === '' || Str::isUuid($search)) {
-            $this->filters->parameters['requester_legal_entity'] = $search;
-
-            return;
-        }
-
-        $matches = array_filter(
-            $this->legalEntityOptions,
-            static fn(array $entity): bool => mb_strtolower($entity['name']) === mb_strtolower($search),
-        );
-
-        if (count($matches) !== 1) {
-            throw ValidationException::withMessages([
-                'requesterEntitySearch' => __('device-requests.labels.choose_entity_from_list'),
-            ]);
-        }
-
-        $this->filters->parameters['requester_legal_entity'] = array_first($matches)['uuid'];
+        $this->filters->validate($this->filters->rulesForRequesterEntity());
+        $this->filters->parameters['requester_legal_entity'] = $this->filters->requesterEntityUuid();
     }
 
     /**
@@ -319,7 +287,7 @@ class DeviceRequestIndex extends Component
 
         if ($selected !== '') {
             $message = __('device-requests.policy.patient_access_required');
-            $this->addError('requesterEntitySearch', $message);
+            $this->addError('filters.requesterEntitySearch', $message);
             $this->addError('filters.parameters.requester_legal_entity', $message);
             Session::flash('error', $message);
 
@@ -327,7 +295,7 @@ class DeviceRequestIndex extends Component
         }
 
         $this->filters->parameters['requester_legal_entity'] = legalEntity()->uuid;
-        $this->requesterEntitySearch = legalEntity()->uuid;
+        $this->filters->requesterEntitySearch = legalEntity()->uuid;
 
         return true;
     }

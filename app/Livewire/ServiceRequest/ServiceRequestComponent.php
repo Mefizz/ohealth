@@ -205,10 +205,7 @@ abstract class ServiceRequestComponent extends Component
                 ],
                 static fn (): EHealthResponse => EHealth::serviceRequest()->cancelUsage($uuid),
                 'service_request:use',
-                [
-                    'localStatus' => ServiceRequestStatus::ACTIVE->value,
-                    'releaseExplanation' => trim($this->releaseForm->explanatoryLetter),
-                ],
+                ['releaseExplanation' => trim($this->releaseForm->explanatoryLetter)],
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while releasing a service request');
@@ -327,7 +324,6 @@ abstract class ServiceRequestComponent extends Component
                 ],
                 static fn (): EHealthResponse => EHealth::serviceRequest()->complete($uuid, $requestData),
                 'service_request:complete',
-                ['localStatus' => ServiceRequestStatus::COMPLETED->value],
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while completing a service request');
@@ -487,13 +483,13 @@ abstract class ServiceRequestComponent extends Component
                 return false;
             }
 
-            if ($record?->detailsSyncedAt === null) {
+            if ($isUsedByLegalEntity || $record?->detailsSyncedAt === null) {
                 $record = $this->storeDetails($details, $record, $patientUuid);
             }
 
             if ($isUsedByLegalEntity) {
                 if ($record !== null) {
-                    Repository::serviceRequest()->applyExecutionResult($record, $details->all(), $programUuid);
+                    Repository::serviceRequest()->saveStatus($record, ServiceRequestStatus::IN_PROGRESS->value);
                 }
 
                 $response = $details;
@@ -507,7 +503,7 @@ abstract class ServiceRequestComponent extends Component
                     ],
                     static fn (): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
                     'service_request:use',
-                    ['execution' => true, 'programId' => $programUuid],
+                    ['localStatus' => ServiceRequestStatus::IN_PROGRESS->value],
                 );
             }
         } catch (EHealthException|EHealthConnectionException $exception) {
@@ -734,7 +730,7 @@ abstract class ServiceRequestComponent extends Component
         array $changes,
         callable $send,
         string $requiredScope,
-        array $operationContext
+        array $operationContext = []
     ): ServiceRequestDetails|array|null {
         if ($record !== null) {
             return RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope, $operationContext);

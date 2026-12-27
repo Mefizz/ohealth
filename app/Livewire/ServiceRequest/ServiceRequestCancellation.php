@@ -247,19 +247,12 @@ class ServiceRequestCancellation extends Component
             Auth::user()->party->taxId,
         );
 
-        $response = RemoteEHealthLinksProcessing::submitOperation(
+        return RemoteEHealthLinksProcessing::submitOperation(
             $record,
             ['status' => $this->form->status->value, ...Arr::toCamelCase($requestData)],
             fn (): EHealthResponse => $this->send($record, $signedContent),
             $this->form->isRecall() ? 'service_request:recall' : 'service_request:cancel',
         );
-
-        if ($response !== null) {
-            $status = ServiceRequestStatus::resolve(data_get($response, 'status')) ?? $this->form->status;
-            Repository::serviceRequest()->updateClinicalStatus($record, $status->value);
-        }
-
-        return $response;
     }
 
     /**

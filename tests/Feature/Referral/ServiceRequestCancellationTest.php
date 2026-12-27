@@ -83,7 +83,12 @@ class ServiceRequestCancellationTest extends TestCase
         ]);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('getStatusCode')->andReturn(201);
-        $response->shouldReceive('validate')->andReturn($this->serviceRequestDetails(['status' => 'entered_in_error']));
+        $response->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
+            ...$snapshot,
+            'status' => 'entered_in_error',
+            'status_reason' => $reason,
+            'explanatory_letter' => 'Synthetic explanation',
+        ]));
         $this->api->shouldReceive('cancel')->once()
             ->with($this->person->uuid, $this->record->uuid, ['signed_data' => 'signed', 'signed_data_encoding' => 'base64'])
             ->andReturn($response);
@@ -95,7 +100,7 @@ class ServiceRequestCancellationTest extends TestCase
             ->assertSee(__('care-plan.referral_cancel_success'));
 
         $record = $this->record->fresh();
-        $this->assertSame('entered-in-error', $record->status);
+        $this->assertSame('entered_in_error', $record->status);
         $this->assertSame('Synthetic explanation', $record->explanatoryLetter);
     }
 

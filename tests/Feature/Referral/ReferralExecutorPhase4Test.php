@@ -7,9 +7,10 @@ namespace Tests\Feature\Referral;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
-use App\Exceptions\EHealth\EHealthValidationException;
 use App\Enums\JobStatus;
 use App\Enums\ProgramQualificationStatus;
+use App\Exceptions\EHealth\EHealthValidationException;
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Livewire\ServiceRequest\EncounterServiceRequest;
 use App\Livewire\ServiceRequest\ServiceRequestCompletion;
 use App\Livewire\ServiceRequest\ServiceRequestSelection;
@@ -21,25 +22,25 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Hash;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
+use App\Policies\EncounterPolicy;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
+use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
-use Illuminate\Support\Str;
+use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
+use Illuminate\Auth\Access\Response;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
 use Tests\Concerns\BuildsServiceRequestResponses;
-use Tests\TestCase;
 use Tests\Support\ServiceRequestIndexFixture;
-use App\Policies\EncounterPolicy;
-use App\Services\Dictionary\Dictionaries\BasicDictionary;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Auth\Access\Response;
+use Tests\TestCase;
 
 class ReferralExecutorPhase4Test extends TestCase
 {
@@ -554,7 +555,7 @@ class ReferralExecutorPhase4Test extends TestCase
             ->call('checkPendingUse')
             ->assertSet('pendingId', $record->uuid);
 
-        MedicalEventsRepository::serviceRequest()->finishSubmission($link, ['status' => 'processed', 'result' => ['status' => 'active']]);
+        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, ['status' => 'processed', 'result' => ['status' => 'active']]);
 
         $component->call('checkPendingUse')
             ->assertSet('pendingId', null)
@@ -567,7 +568,7 @@ class ReferralExecutorPhase4Test extends TestCase
         [$record, $link] = $this->referralWithPendingUse();
         $component = $this->selectionComponent()->call('select', $record->uuid);
 
-        MedicalEventsRepository::serviceRequest()->finishSubmission($link, [
+        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, [
             'status' => 'failed', 'error' => ['message' => 'Synthetic rejected use'],
         ]);
 
@@ -659,7 +660,7 @@ class ReferralExecutorPhase4Test extends TestCase
             $this->person,
         );
         $link = $repository->beginSubmission(
-            $record, ['programProcessingStatus' => 'in_progress'], 'service_request:use', ['execution' => true],
+            $record, ['programProcessingStatus' => 'in_progress'], 'service_request:use', ['localStatus' => 'in_progress'],
         );
 
         return [$record, $link];
@@ -826,7 +827,11 @@ class ReferralExecutorPhase4Test extends TestCase
                 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'encounter']]],
                 'value' => $encounterUuid,
             ]]])
-            ->andReturn($this->remoteResponse($this->serviceRequestDetails(['id' => $referralUuid, 'status' => 'completed'])));
+            ->andReturn($this->remoteResponse($this->serviceRequestDetails([
+                ...$this->fullReferralForNumber($referralUuid),
+                'status' => 'completed',
+                'programProcessingStatus' => 'completed',
+            ])));
 
         Livewire::test(ServiceRequestIndexFixture::class)
             ->call('seedResults', [[

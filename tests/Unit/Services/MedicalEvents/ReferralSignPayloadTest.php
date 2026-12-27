@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Services\MedicalEvents;
 
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
@@ -334,7 +335,7 @@ class ReferralSignPayloadTest extends TestCase
         $signing = Fhir::serviceRequest()->toCreateSignedContent($repository->formData($record), ['resource' => $resource]);
         $this->assertSame($this->employee->uuid, data_get($signing, 'requester_employee.identifier.value'));
         $link = $repository->beginSubmission($record, ['status' => 'active']);
-        $repository->finishSubmission($link, ['status' => 'processed', 'result' => ['id' => $uuid, 'status' => 'active', 'request_number' => 'synthetic-referral']]);
+        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, ['status' => 'processed', 'result' => ['id' => $uuid, 'status' => 'active', 'request_number' => 'synthetic-referral']]);
         $this->assertSame($this->employee->id, $record->fresh()->employeeId);
         $this->assertSame($resource['requesterEmployee'], $repository->getResource($record->fresh())['requesterEmployee']);
     }

@@ -841,7 +841,7 @@ class ReferralLifecycleTest extends TestCase
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
         $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
-            'id' => $signedUuid,
+            ...Repository::serviceRequest()->getResource(ServiceRequestRequest::whereUuid($draftUuid)->firstOrFail()),
             'status' => 'active',
             'requisition' => 'SR-12345678',
         ]));

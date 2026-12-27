@@ -236,7 +236,7 @@ class ServiceRequestRequestSubmission extends Component
      */
     protected function draftActivity(ServiceRequestRequest $serviceRequest): ?CarePlanActivity
     {
-        $activity = Repository::serviceRequest()->relatedCarePlanActivity($serviceRequest, legalEntity()->id);
+        $activity = $serviceRequest->carePlanActivity(legalEntity()->id);
 
         return $activity?->isDraft() ? $activity->loadMissing(CarePlanActivityRepository::FHIR_RELATIONS) : null;
     }
@@ -456,7 +456,7 @@ class ServiceRequestRequestSubmission extends Component
     protected function cancelSubmission(?EhealthLink $requestLink): void
     {
         if ($requestLink !== null) {
-            Repository::serviceRequest()->finishSubmission($requestLink, [
+            RemoteEHealthLinksProcessing::finishServiceRequestSubmission($requestLink, [
                 'status' => JobStatus::FAILED->value,
                 'error' => ['message' => __('referrals.activity_not_created')],
             ]);
@@ -531,7 +531,7 @@ class ServiceRequestRequestSubmission extends Component
      */
     protected function startRelatedActivity(ServiceRequestRequest $serviceRequest): void
     {
-        Repository::serviceRequest()->relatedCarePlanActivity($serviceRequest, legalEntity()->id)?->markInProgress();
+        $serviceRequest->carePlanActivity(legalEntity()->id)?->markInProgress();
     }
 
     /**

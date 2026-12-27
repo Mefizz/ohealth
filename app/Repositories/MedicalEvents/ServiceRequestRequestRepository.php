@@ -6,12 +6,11 @@ namespace App\Repositories\MedicalEvents;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Core\Arr;
-use App\Dto\Reference\Model as ReferenceData;
 use App\Dto\ServiceRequest\Model as ServiceRequestData;
+use App\Dto\ServiceRequest\ModelProcessed as ServiceRequestProcessedData;
 use App\Dto\ServiceRequest\ModelUpdate as ServiceRequestUpdateData;
 use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
-use App\Enums\Person\ServiceRequestProgramStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\MedicalEvents\ClinicalStorageException;
 use App\Jobs\RemoteEHealthLinksProcessing;
@@ -34,7 +33,6 @@ use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\ObjectMapper\ObjectMapperInterface;
@@ -363,32 +361,66 @@ class ServiceRequestRequestRepository extends BaseRepository
         $this->model->newQuery()->whereUuid($uuid)->update(['request_number' => $number]);
     }
 
-    public function updateClinicalStatus(ServiceRequestRequest $record, string $status): void
-    {
-        $attributes = ['status' => $status, 'clinicalStatus' => $status];
-        if ($status === ServiceRequestStatus::COMPLETED->value && $record->programProcessingStatus !== null) {
-            $attributes['programProcessingStatus'] = ServiceRequestProgramStatus::COMPLETED->value;
-        }
-        $record->forceFill($attributes)->save();
+    /**
+     * Store the change of the service request eHealth has processed. The details eHealth returned are stored as they are,
+     * without them the service request gets the values the change was requested with. The local status refines only an
+     * active service request, since any other status eHealth returned is final.
+     *
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @param  ServiceRequestProcessedData  $data
+     * @param  ServiceRequestDetails|null  $details
+     * @return void
+     * @throws Throwable
+     */
+    public function storeProcessed(
+        ServiceRequestRequest $serviceRequest,
+        ServiceRequestProcessedData $data,
+        ?ServiceRequestDetails $details = null
+    ): void {
+        $this->storageTransaction(function () use ($serviceRequest, $data, $details): void {
+            if ($details !== null) {
+                $this->sync($details, $serviceRequest->person);
+                $serviceRequest->refresh();
+            } else {
+                $this->storeRequested($serviceRequest, $data);
+            }
+
+            if ($data->localStatus !== null && $serviceRequest->status === ServiceRequestStatus::ACTIVE->value) {
+                $this->saveStatus($serviceRequest, $data->localStatus);
+            }
+        });
     }
 
     /**
-     * Store that the service request is taken into work, with the medical program it is used within.
+     * Store the values the change of the service request was requested with, leaving the other ones as they are.
      *
-     * @param  ServiceRequestRequest  $record
-     * @param  array<string, mixed>  $response
-     * @param  string|null  $programId
+     * @param  ServiceRequestRequest  $serviceRequest
+     * @param  ServiceRequestProcessedData  $data
      * @return void
      */
-    public function applyExecutionResult(ServiceRequestRequest $record, array $response, ?string $programId): void
+    protected function storeRequested(ServiceRequestRequest $serviceRequest, ServiceRequestProcessedData $data): void
     {
-        $programProcessingStatus = $response['program_processing_status'] ?? ($response['programProcessingStatus'] ?? ServiceRequestProgramStatus::IN_PROGRESS->value);
-        $record->forceFill(['status' => ServiceRequestStatus::IN_PROGRESS->value, 'programProcessingStatus' => $programProcessingStatus]);
-        if ($programId !== null) {
-            $record->programReference()->associate($this->storeReference($record->programReference, ReferenceData::medicalProgram($programId)));
-            $record->programId = $programId;
+        $serviceRequest->fill(array_filter([
+            'status' => $data->status,
+            'clinical_status' => $data->status,
+            'program_processing_status' => $data->programProcessingStatus,
+            'explanatory_letter' => $data->explanatoryLetter,
+            'program_id' => $data->program?->identifier->value,
+        ]));
+
+        if ($data->statusReason !== null) {
+            $serviceRequest->statusReasonConcept()->associate(
+                $this->syncCodeableConcept($serviceRequest, $data->statusReason, 'statusReasonConcept'),
+            );
         }
-        $record->save();
+
+        if ($data->program !== null) {
+            $serviceRequest->programReference()->associate(
+                $this->storeReference($serviceRequest->programReference, $data->program),
+            );
+        }
+
+        $serviceRequest->save();
     }
 
     public function activityContext(string $uuid, int $personId): array
@@ -964,105 +996,5 @@ class ServiceRequestRequestRepository extends BaseRepository
                 'requiredScope' => $requiredScope, 'operationContext' => $operationContext, 'legalEntityId' => legalEntity()->id,
             ]);
         });
-    }
-
-    /**
-     * Signed content of the service request that waits for the activity it is based on, null once it has been sent.
-     *
-     * @param  EhealthLink  $link
-     * @return string|null
-     */
-    public function pendingSignedContent(EhealthLink $link): ?string
-    {
-        $signedContent = data_get($link->job->request_data, 'operationContext.signedContent');
-
-        return $link->href === null && $signedContent !== null ? Crypt::decryptString($signedContent) : null;
-    }
-
-    /**
-     * Keep the job eHealth processes the service request with. The signed content is not needed any more.
-     *
-     * @param  EhealthLink  $link
-     * @param  array  $responseData
-     * @param  string  $href
-     * @return void
-     * @throws Throwable
-     */
-    public function trackSubmission(EhealthLink $link, array $responseData, string $href): void
-    {
-        $this->storageTransaction(static function () use ($link, $responseData, $href): void {
-            $link->job->update([
-                'request_data' => Arr::except($link->job->request_data, 'operationContext.signedContent'),
-                'response_data' => $responseData,
-            ]);
-            $link->update(['href' => $href]);
-        });
-    }
-
-    public function finishSubmission(EhealthLink $link, array $jobData): bool
-    {
-        return $this->storageTransaction(function () use ($link, $jobData): bool {
-            $link = EhealthLink::whereKey($link->id)->lockForUpdate()->firstOrFail();
-            if ($link->status !== JobStatus::PENDING->value) {
-                return false;
-            }
-            $processed = strtolower((string) ($jobData['status'] ?? '')) === 'processed';
-            if ($processed) {
-                $record = $link->linkable;
-                $data = $jobData['response_data'] ?? $jobData['result'] ?? $jobData['data'] ?? [];
-                if ($data instanceof ServiceRequestDetails) {
-                    $data = $data->all();
-                }
-                $data = $data[0] ?? $data;
-                $data = $data['response_data'] ?? $data['result'] ?? $data['data'] ?? $data;
-                $data = $data[0] ?? $data;
-                $data = (new ServiceRequestMapper())->normalize($data);
-                if (isset($data['id']) && $data['id'] !== $record->uuid) {
-                    throw new InvalidArgumentException('The processed Service Request does not match the submitted record.');
-                }
-                if (isset($data['status']) && in_array(strtolower($data['status']), ['processed', 'pending', 'processing', 'success', 'failed', 'accepted', 'queued'], true)) {
-                    unset($data['status']);
-                    $data = array_diff_key($data, array_flip(['links', 'eta', 'jobId', 'statusCode', 'detailSyncPending', 'carePlanActivityResource']));
-                }
-                $submitted = $link->job->request_data;
-                $resource = array_replace($submitted['resource'], $submitted['changes'], $data);
-                $record = $this->storeResource($resource, $record->personId, $record->employeeId, $record->divisionId);
-                $context = $submitted['operationContext'] ?? [];
-                if (($context['execution'] ?? false) && ($resource['status'] ?? null) === 'active' && ($resource['programProcessingStatus'] ?? null) !== 'completed') {
-                    $this->applyExecutionResult($record, $resource, $context['programId'] ?? null);
-                }
-                if (isset($jobData['carePlanActivityResource'])) {
-                    $activity = $this->relatedCarePlanActivity($record, $link->job->request_data['legalEntityId']);
-                    if ($activity !== null) {
-                        Repository::carePlanActivity()->sync($jobData['carePlanActivityResource'], $activity->carePlan);
-                    }
-                }
-                if (isset($context['localStatus'])) {
-                    $record->forceFill(['status' => $context['localStatus']])->save();
-                }
-            }
-            $status = $processed ? JobStatus::PROCESSED->value : JobStatus::FAILED->value;
-            $link->job()->update([
-                'status' => $status,
-                'request_data' => Arr::except($link->job->request_data, 'operationContext.signedContent'),
-                'response_data' => $jobData,
-            ]);
-            $link->update([
-                'status' => $status,
-                'error' => $processed ? null : (is_array($jobData['error'] ?? null) ? $jobData['error'] : ['message' => $jobData['error'] ?? __('errors.ehealth.messages.request_error')]),
-                'error_code' => $processed ? null : ($jobData['status_code'] ?? null),
-            ]);
-
-            return true;
-        });
-    }
-
-    public function relatedCarePlanActivity(ServiceRequestRequest $record, int $legalEntityId): ?CarePlanActivity
-    {
-        $uuids = $record->basedOnReferences()->whereHas('type.coding', static fn ($query) => $query->whereIn('code', ['activity', 'care_plan_activity']))->pluck('value');
-
-        return CarePlanActivity::whereIn('uuid', $uuids)
-            ->whereHas('carePlan', static fn ($query) => $query->wherePersonId($record->personId)->whereLegalEntityId($legalEntityId))
-            ->with('carePlan.person')->first();
     }
 }

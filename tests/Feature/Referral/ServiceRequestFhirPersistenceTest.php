@@ -7,12 +7,13 @@ namespace Tests\Feature\Referral;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
+use App\Dto\ServiceRequest\ModelProcessed;
 use App\Livewire\DiagnosticReport\DiagnosticReportCreate;
 use App\Livewire\EncounterPackage\EncounterPackageComponent;
 use App\Livewire\Procedure\ProcedureCreate;
 use App\Models\Employee\Employee;
-use App\Models\Person\Person;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
@@ -193,11 +194,17 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     {
         $repo = app(ServiceRequestRequestRepository::class);
         $record = $repo->storeResource($this->resource(), $this->person()->id);
-        $repo->applyExecutionResult($record, ['status' => 'processed'], null);
+        $processed = new ModelProcessed();
+        $processed->localStatus = 'in_progress';
+        $processed->programProcessingStatus = 'in_progress';
+        $repo->storeProcessed($record, $processed);
+        $this->assertSame('in_progress', $record->status);
         $actual = $repo->getResource($record);
         $this->assertSame('active', $actual['status']);
         $this->assertSame('in_progress', $actual['programProcessingStatus']);
-        $repo->updateClinicalStatus($record, 'recalled');
+        $recalled = new ModelProcessed();
+        $recalled->status = 'recalled';
+        $repo->storeProcessed($record, $recalled);
         $this->assertSame('recalled', $repo->getResource($record)['status']);
     }
 

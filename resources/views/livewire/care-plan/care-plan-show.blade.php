@@ -44,7 +44,7 @@
 
     <div
         class="shift-content mt-6 pl-4"
-        data-livewire-background-actions="checkPlanSubmissionStatus checkApprovalJobStatus checkPlanSyncStatus checkSmsResendStatus event:care-plan-approvals-changed event:submission-processed event:submission-rejected event:care-plan-submission-status-updated"
+        data-livewire-background-actions="checkPlanSubmissionStatus checkPlanSyncStatus event:care-plan-approvals-changed event:submission-processed event:submission-rejected event:care-plan-submission-status-updated"
         x-data="{
             activeTab: 'info',
             openDropdown: false
@@ -468,7 +468,7 @@
 
                 <div
                     class="mb-6"
-                    @if (in_array($planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true) || in_array($inpatientApprovalStatus, ['queued', 'pending'], true)) wire:poll.3s="checkPlanSubmissionStatus" @endif
+                    @if (in_array($planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true)) wire:poll.3s="checkPlanSubmissionStatus" @endif
                 >
                     <livewire:components.submission-status
                         :record-type="CarePlan::class"
@@ -480,15 +480,6 @@
                 </div>
 
                 {{-- Approvals --}}
-                @if (in_array($inpatientApprovalStatus, ['queued', 'pending'], true))
-                    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300" role="status">
-                        {{ __('care-plan.inpatient_access_processing') }}
-                    </p>
-                @elseif ($inpatientApprovalStatus === 'failed')
-                    <p class="mb-4 text-sm text-red-600 dark:text-red-400" role="alert">
-                        {{ __('care-plan.inpatient_access_failed') }}
-                    </p>
-                @endif
                 @if ($this->isInpatientPlanOfCurrentOrganization && $carePlan->status === CarePlanStatus::PENDING->value)
                     <p class="mb-4 text-sm text-gray-600 dark:text-gray-300" role="status">
                         {{ __('care-plan.inpatient_registered') }}
@@ -526,14 +517,12 @@
                             <button
                                 type="button"
                                 class="button-primary"
-                                wire:click="openMethodSelectionModal"
-                                wire:loading.attr="disabled"
-                                wire:target="openMethodSelectionModal"
+                                wire:click="$dispatch('request-care-plan-approval')"
                             >
-                                {{ __($inpatientApprovalStatus === 'failed' ? 'care-plan.inpatient_retry_access' : 'care-plan.inpatient_get_access') }}
+                                {{ __('care-plan.inpatient_get_access') }}
                             </button>
                         @elseif ($this->canRequestPatientApproval)
-                            <button type="button" class="button-primary" wire:click="openMethodSelectionModal">
+                            <button type="button" class="button-primary" wire:click="$dispatch('request-care-plan-approval')">
                                 {{ __('care-plan.activate_plan_patient_approval') }}
                             </button>
                         @endif
@@ -823,22 +812,10 @@
             />
         @endcan
 
-        @if ($isPolling)
-            <div wire:poll.3s.keep-alive="checkApprovalJobStatus" class="hidden"></div>
-        @endif
-
         @if ($planSyncBatchId !== null)
             <div wire:poll.3s="checkPlanSyncStatus" role="status" class="text-sm">
                 {{ __('care-plan.sync_processing') }}
             </div>
-        @endif
-
-        @if ($showAuthModal)
-            @include('livewire.care-plan.modals.authentication')
-        @endif
-
-        @if ($showMethodSelectionModal)
-            @include('livewire.care-plan.modals.method-selection')
         @endif
 
         <x-confirmation-modal wire:model.live="showActivationPrompt">

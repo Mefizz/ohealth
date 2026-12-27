@@ -6,7 +6,6 @@ namespace Tests\Unit\Livewire;
 
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanShow;
-use App\Traits\InteractsWithApprovals;
 use Livewire\Attributes\Locked;
 use ReflectionClass;
 use Tests\TestCase;
@@ -31,21 +30,19 @@ class CarePlanLockedStateTest extends TestCase
                 'activePrescriptions',
                 'activeReferrals',
                 'availableConditions',
-                'approvalId',
-                'pollingLinkId',
-                'currentAuthMethod',
-                'authMethods',
+                'planSyncBatchId',
+                'remotePlanDetails',
+                'activateAfterSubmission',
             ],
             CarePlanApprovals::class => [
                 'carePlanId',
-                'carePlanUuid',
-                'patientUuid',
-                'approvals',
-                'employees',
-                'approvalId',
-                'pollingLinkId',
-                'currentAuthMethod',
                 'authMethods',
+                'approvalUuid',
+                'confirmationMethod',
+                'requestLinkId',
+                'smsLinkId',
+                'smsResent',
+                'isReplacing',
             ],
         ];
 
@@ -86,10 +83,9 @@ class CarePlanLockedStateTest extends TestCase
     {
         $writable = [
             CarePlanApprovals::class => [
-                'newApproval',
-                'selectedAuthMethodUuid',
-                'verificationCode',
-                'offlineAcknowledged',
+                'form',
+                'showMethodSelectionModal',
+                'showAuthModal',
             ],
         ];
 
@@ -103,15 +99,5 @@ class CarePlanLockedStateTest extends TestCase
                 );
             }
         }
-    }
-
-    /**
-     * Alpine entangles these, and entangling a locked property throws at runtime.
-     */
-    public function test_alpine_entangled_properties_are_not_locked(): void
-    {
-        $this->assertEmpty(
-            (new ReflectionClass(InteractsWithApprovals::class))->getProperty('smsResent')->getAttributes(Locked::class)
-        );
     }
 }

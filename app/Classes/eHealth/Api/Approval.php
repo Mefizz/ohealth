@@ -387,6 +387,18 @@ class Approval extends Request
         return Validator::make($data, $rules)->validate();
     }
 
+    /**
+     * Whether eHealth refused the request because the approval is already verified.
+     *
+     * @param  EHealthResponseException  $exception
+     * @return bool
+     */
+    public static function isAlreadyVerified(EHealthResponseException $exception): bool
+    {
+        return $exception->response->status() === 409
+            && self::errorMessage($exception->response) === 'Approval is already verified';
+    }
+
     public static function errorMessage(Response $response): ?string
     {
         $data = Validator::make($response->json() ?? [], [

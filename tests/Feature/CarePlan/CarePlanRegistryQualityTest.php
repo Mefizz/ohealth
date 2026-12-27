@@ -7,7 +7,6 @@ namespace Tests\Feature\CarePlan;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Person\ApprovalStatus;
-use App\Exceptions\EHealth\EHealthJobTimeoutException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanIndex;
@@ -17,9 +16,8 @@ use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Repositories\Repository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
-use App\Services\MedicalEvents\EHealthJobResolver;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -157,23 +155,15 @@ class CarePlanRegistryQualityTest extends TestCase
         Http::assertNothingSent();
     }
 
-    #[DataProvider('cancellationResponses')]
-    public function test_recipient_can_revoke_without_care_plan_write_permission_and_sees_confirmed_result(int $statusCode): void
+    public function test_recipient_can_revoke_without_care_plan_write_permission_and_sees_confirmed_result(): void
     {
         [$plan, $approval, $legalEntity] = $this->approvalContext(['care_plan:read', 'approval:cancel']);
         $api = Mockery::mock(ApprovalApi::class);
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($statusCode === 201
-            ? ['id' => $approval->uuid, 'is_verified' => true]
-            : ['links' => [['href' => '/api/jobs/test-cancel']]]);
-        $response->shouldReceive('status')->once()->andReturn($statusCode);
+        $response->shouldReceive('validate')->once()->andReturn(['id' => $approval->uuid, 'is_verified' => true]);
+        $response->shouldReceive('getStatusCode')->once()->andReturn(201);
         $api->shouldReceive('cancelApproval')->once()->with($plan->person->uuid, $approval->uuid)->andReturn($response);
         $this->instance(ApprovalApi::class, $api);
-        if ($statusCode === 202) {
-            $resolver = Mockery::mock(EHealthJobResolver::class);
-            $resolver->shouldReceive('resolve')->once()->andReturn(['status' => 'processed']);
-            $this->instance(EHealthJobResolver::class, $resolver);
-        }
 
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $legalEntity, 'carePlan' => $plan])
             ->assertSee(__('care-plan.revoke_approval'))
@@ -182,11 +172,6 @@ class CarePlanRegistryQualityTest extends TestCase
         $this->assertSame(ApprovalStatus::TERMINATED->value, $approval->fresh()->status);
         $this->assertTrue($approval->fresh()->getAttribute('is_verified'));
         $this->assertFalse($approval->fresh()->expiresAt->isFuture());
-    }
-
-    public static function cancellationResponses(): array
-    {
-        return ['synchronous' => [201], 'asynchronous' => [202]];
     }
 
     public function test_previously_expired_approval_is_not_displayed_as_active(): void
@@ -230,21 +215,19 @@ class CarePlanRegistryQualityTest extends TestCase
     {
         [$plan, $approval, $legalEntity] = $this->approvalContext(['care_plan:read', 'approval:cancel']);
         $before = $approval->fresh()->getAttributes();
+        session()->put(config('ehealth.api.oauth.bearer_token'), 'synthetic-token');
+        Bus::fake();
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn(['links' => [['href' => '/api/jobs/test-cancel']]]);
-        $response->shouldReceive('status')->once()->andReturn(202);
-        $api = Mockery::mock(ApprovalApi::class);
-        $api->shouldReceive('cancelApproval')->once()->andReturn($response);
-        $this->instance(ApprovalApi::class, $api);
-        $resolver = Mockery::mock(EHealthJobResolver::class);
-        $resolver->shouldReceive('resolve')->once()->andThrow($pending
-            ? new EHealthJobTimeoutException('test-cancel', 1, 'pending')
-            : new EHealthValidationException(['error' => ['message' => 'Rejected cancellation']]));
-        $this->instance(EHealthJobResolver::class, $resolver);
+        $response->shouldReceive('validate')->andReturn(['links' => [['href' => '/api/jobs/test-cancel']]]);
+        $response->shouldReceive('getStatusCode')->andReturn(202);
+        $request = $this->mock(ApprovalApi::class)->shouldReceive('cancelApproval')->once();
+        $pending
+            ? $request->andReturn($response)
+            : $request->andThrow(new EHealthValidationException(['error' => ['message' => 'Rejected cancellation']]));
 
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $legalEntity, 'carePlan' => $plan])
             ->call('cancelApproval', $approval->uuid)
-            ->assertSee(__($pending ? 'care-plan.approval_cancel_unconfirmed' : 'care-plan.approval_cancel_error'))
+            ->assertSee($pending ? __('care-plan.approval_cancel_processing') : 'Rejected cancellation')
             ->assertDontSee(__('care-plan.approval_cancelled'))->assertNotDispatched('care-plan-approvals-changed');
         $this->assertSame($before, $approval->fresh()->getAttributes());
     }
@@ -273,10 +256,6 @@ class CarePlanRegistryQualityTest extends TestCase
             'granted_to_type' => 'employee',
             'status' => 'active', 'is_verified' => true, 'access_level' => 'write', 'expires_at' => now()->addDay(),
         ]);
-        $service = Mockery::mock(CarePlanApprovalService::class)->makePartial();
-        $service->shouldReceive('skipsPatientOtp')->andReturn(true);
-        $this->instance(CarePlanApprovalService::class, $service);
-
         return [$plan, $approval, $legalEntity];
     }
 }

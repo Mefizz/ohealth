@@ -19,11 +19,8 @@ use App\Models\Person\Person;
 use App\Models\Role;
 use App\Policies\ApprovalPolicy;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
-use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Services\MedicalEvents\PatientApprovalService;
 use GuzzleHttp\Psr7\Response;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as HttpResponse;
 use Illuminate\Support\Facades\Bus;
@@ -243,16 +240,10 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         Repository::approval()->syncApprovals($plans[0], 'care_plan');
 
         foreach ($plans as $plan) {
-            $this->assertSame($approval->id, Repository::approval()->carePlanApprovalForCancellation($plan, $approval->uuid)->id);
-            $this->assertSame([], Repository::approval()->localForCarePlan($plan));
+            $this->assertSame([$approval->id], Approval::openingCarePlan($plan)->pluck('id')->all());
+            $this->assertSame([], Livewire::test(CarePlanApprovals::class, ['carePlan' => $plan])->instance()->approvals->modelKeys());
         }
-        $unrelated = $this->plan($context);
-        try {
-            Repository::approval()->carePlanApprovalForCancellation($unrelated, $approval->uuid);
-            $this->fail('A shared approval must not be available on an unrelated plan.');
-        } catch (ModelNotFoundException) {
-            $this->assertTrue(true);
-        }
+        $this->assertFalse(Approval::openingCarePlan($this->plan($context))->exists());
 
         try {
             $pollStatus = app(PatientApprovalService::class)->jobStatus($link->id, $context['person'])['status'];
@@ -331,13 +322,8 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$this->plan($context)]);
         Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
         $plan = CarePlan::whereUuid($payload['resources'][0]['identifier']['value'])->firstOrFail();
-        $this->assertSame([$approval->uuid], array_column(Repository::approval()->localForCarePlan($plan), 'uuid'));
-        try {
-            app(MedicalRequestOwnership::class)->approvalForCarePlan($plan, $approval->uuid);
-            $this->fail('Patient-owned consent must use PatientApproval for verification, not the plan write/OTP workflow.');
-        } catch (ModelNotFoundException) {
-            $this->assertTrue(true);
-        }
+        $this->assertSame([$approval->id], Approval::openingCarePlan($plan)->reusable()->pluck('id')->all());
+        $this->assertFalse($plan->approvals()->exists());
         $otherClinic = LegalEntity::factory()->create();
         $policy = app(ApprovalPolicy::class);
 
@@ -355,15 +341,16 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $plan = $this->plan($context);
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan, $this->plan($context)]);
         Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
-        $this->mock(CarePlanApprovalService::class)->makePartial()->shouldReceive('skipsPatientOtp')->andReturn(true);
-        $service = $this->mock(PatientApprovalService::class)->makePartial();
-        $service->shouldReceive('cancel')->once()->withArgs(fn (Approval $candidate): bool => $candidate->id === $approval->id && $candidate->approvable->is($context['person']));
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('validate')->andReturn(['id' => $approval->uuid]);
+        $response->shouldReceive('getStatusCode')->andReturn(201);
+        $this->mock(ApprovalApi::class)->shouldReceive('cancelApproval')->once()
+            ->with($context['person']->uuid, $approval->uuid)->andReturn($response);
 
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $context['legalEntity'], 'carePlan' => $plan])
             ->assertSee(__('care-plan.shared_approval'))
             ->assertSee(__('care-plan.confirm_cancel_shared_approval'))
-            ->assertDontSeeHtml('wire:click="resumeApprovalRequest')
-            ->assertDontSeeHtml('wire:click="verifyExistingApproval')
+            ->assertDontSeeHtml('wire:click="resumeApproval')
             ->assertDontSeeHtml('wire:click="recreateApproval')
             ->call('cancelApproval', $approval->uuid)->assertSee(__('care-plan.approval_cancelled'));
     }

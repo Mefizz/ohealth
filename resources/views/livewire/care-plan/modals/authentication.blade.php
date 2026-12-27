@@ -5,7 +5,7 @@
         showAuthModal: $wire.entangle('showAuthModal'),
     }"
 >
-    @if ($smsResendLinkId !== null)
+    @if ($smsLinkId !== null)
         <div wire:poll.3s="checkSmsResendStatus" class="hidden"></div>
     @endif
     <template x-teleport="body">
@@ -33,10 +33,10 @@
                             {{ __('care-plan.auth_modal_title') }}
                         </legend>
 
-                        @if ($this->isOfflineAuthMethod())
+                        @if ($this->isOffline)
                             <div class="space-y-4 text-sm text-gray-700 dark:text-gray-200">
                                 @include('livewire.person.parts.patient-leaflet', [
-                                    'isThirdPerson' => ($this->currentAuthMethod['type'] ?? null) === AuthenticationMethod::THIRD_PERSON->value,
+                                    'isThirdPerson' => ($confirmationMethod['type'] ?? null) === AuthenticationMethod::THIRD_PERSON->value,
                                 ])
 
                                 <p>{{ __('care-plan.approval_offline_help') }}</p>
@@ -52,7 +52,7 @@
                                     <div class="form-group group flex items-start gap-3">
                                         <input
                                             type="checkbox"
-                                            wire:model="offlineAcknowledged"
+                                            wire:model="form.offlineAcknowledged"
                                             id="offlineAcknowledged"
                                             name="offlineAcknowledged"
                                             class="default-checkbox mt-1"
@@ -62,10 +62,10 @@
                                         </label>
                                     </div>
                                 </div>
-                                @error('offlineAcknowledged')
+                                @error('form.offlineAcknowledged')
                                     <p class="text-error">{{ $message }}</p>
                                 @enderror
-                                @error('verificationCode')
+                                @error('form.verificationCode')
                                     <p class="text-error">{{ $message }}</p>
                                 @enderror
                             </div>
@@ -73,7 +73,7 @@
                             <div class="mb-6">
                                 <p class="text-sm text-gray-600 dark:text-gray-400">
                                     {{ __('care-plan.sms_sent_to_number') }}
-                                    <strong class="ml-1 text-gray-900 dark:text-white">{{ $phoneNumber ?? '-' }}</strong>
+                                    <strong class="ml-1 text-gray-900 dark:text-white">{{ AuthenticationMethod::confirmationPhone($confirmationMethod) ?? '-' }}</strong>
                                 </p>
                             </div>
 
@@ -90,8 +90,8 @@
                                         <input
                                             type="text"
                                             placeholder=" "
-                                            class="peer input @error('verificationCode') input-error @enderror"
-                                            wire:model="verificationCode"
+                                            class="peer input @error('form.verificationCode') input-error @enderror"
+                                            wire:model="form.verificationCode"
                                             id="verificationCode"
                                             autocomplete="one-time-code"
                                             inputmode="numeric"
@@ -100,7 +100,7 @@
                                         <label class="label" for="verificationCode">
                                             {{ __('forms.confirmation_code_from_SMS') }}
                                         </label>
-                                        @error('verificationCode')
+                                        @error('form.verificationCode')
                                             <p class="text-error">{{ $message }}</p>
                                         @enderror
                                     </div>
@@ -130,7 +130,7 @@
                                                 }, 1000);
                                             },
                                             resetTimer() {
-                                                if (this.timer === 0 && ! $wire.isSmsResending && ! $wire.smsResent) {
+                                                if (this.timer === 0 && ! $wire.smsLinkId && ! $wire.smsResent) {
                                                     $wire.resendSms();
                                                 }
                                             },
@@ -139,24 +139,24 @@
                                     >
                                         <button
                                             type="button"
-                                            :disabled="timer > 0 || $wire.isSmsResending || $wire.smsResent"
+                                            :disabled="timer > 0 || $wire.smsLinkId || $wire.smsResent"
                                             @click="resetTimer()"
                                             wire:loading.attr="disabled"
                                             wire:target="resendSms"
                                             class="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm whitespace-nowrap transition-colors disabled:opacity-70 dark:border-gray-600 dark:bg-gray-700"
-                                            :class="timer > 0 || $wire.isSmsResending || $wire.smsResent
+                                            :class="timer > 0 || $wire.smsLinkId || $wire.smsResent
                                                 ? 'cursor-not-allowed text-gray-400 dark:text-gray-400'
                                                 : 'hover:bg-gray-50 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 cursor-pointer'"
                                         >
                                             @icon('mail', 'w-4 h-4 text-gray-600 dark:text-gray-300')
                                             <span>
-                                                <span x-show="$wire.isSmsResending">{{ __('care-plan.sms_resend_processing') }}</span>
-                                                <span x-show="$wire.smsResent && ! $wire.isSmsResending">{{ __('care-plan.sms_resent') }}</span>
-                                                <span x-show="timer > 0 && ! $wire.isSmsResending && ! $wire.smsResent"
+                                                <span x-show="$wire.smsLinkId">{{ __('care-plan.sms_resend_processing') }}</span>
+                                                <span x-show="$wire.smsResent && ! $wire.smsLinkId">{{ __('care-plan.sms_resent') }}</span>
+                                                <span x-show="timer > 0 && ! $wire.smsLinkId && ! $wire.smsResent"
                                                     >{{ __('patients.resend_again_in_seconds') }}
                                                     <span x-text="timer"></span>
                                                     {{ __('patients.seconds_short') }}</span>
-                                                <span x-show="timer === 0 && ! $wire.isSmsResending && ! $wire.smsResent">{{ __('forms.send_again') }}</span>
+                                                <span x-show="timer === 0 && ! $wire.smsLinkId && ! $wire.smsResent">{{ __('forms.send_again') }}</span>
                                             </span>
                                         </button>
                                     </div>
@@ -175,9 +175,9 @@
                                 wire:click="verify"
                                 wire:loading.attr="disabled"
                                 wire:target="verify"
-                                @disabled($isSmsResending)
-                                @if ($this->isOfflineAuthMethod())
-                                    :disabled="! $wire.offlineAcknowledged"
+                                @disabled($smsLinkId !== null)
+                                @if ($this->isOffline)
+                                    :disabled="! $wire.form.offlineAcknowledged"
                                 @endif
                                 class="button-primary px-6 py-2.5 disabled:cursor-not-allowed disabled:opacity-50"
                             >

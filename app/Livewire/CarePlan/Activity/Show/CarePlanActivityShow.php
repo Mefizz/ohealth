@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan\Activity\Show;
 
 use App\Livewire\CarePlan\CarePlanComponent;
-use App\Livewire\CarePlan\Concerns\CarePlanManager;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Enums\JobStatus;
@@ -18,8 +17,6 @@ use Throwable;
 
 class CarePlanActivityShow extends CarePlanComponent
 {
-    use CarePlanManager;
-
     #[Locked]
     public CarePlanActivity $activity;
 

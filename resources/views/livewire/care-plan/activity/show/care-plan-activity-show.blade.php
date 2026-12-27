@@ -5,7 +5,7 @@
 
 <section
     class="section-form"
-    data-livewire-background-actions="checkSubmissionStatus checkPlanSyncStatus checkApprovalJobStatus checkSmsResendStatus event:care-plan-approvals-changed"
+    data-livewire-background-actions="checkSubmissionStatus checkPlanSyncStatus event:care-plan-approvals-changed"
 >
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
     <x-header-navigation class="breadcrumb-form">
@@ -213,16 +213,6 @@
                 :key="'care-plan-activity-completion-' . $carePlan->id"
             />
         @endcan
-
-        @if ($isPolling)
-            <div wire:poll.2s="checkApprovalJobStatus" class="hidden"></div>
-        @endif
-        @if ($showAuthModal)
-            @include('livewire.care-plan.modals.authentication')
-        @endif
-        @if ($showMethodSelectionModal)
-            @include('livewire.care-plan.modals.method-selection')
-        @endif
 
     </div>
 </section>

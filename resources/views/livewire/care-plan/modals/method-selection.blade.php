@@ -3,7 +3,6 @@
 <div
     x-data="{
         showMethodSelectionModal: $wire.entangle('showMethodSelectionModal'),
-        authenticationMethods: $wire.entangle('authMethods'),
     }"
 >
     <template x-teleport="body">
@@ -36,11 +35,11 @@
                         <p class="mb-6 text-sm text-gray-600 dark:text-gray-300">
                             {{ __('care-plan.approval_method_selection_help') }}
                         </p>
-                        @error('selectedAuthMethodUuid')
+                        @error('form.authMethodUuid')
                             <p class="text-error mb-4">{{ $message }}</p>
                         @enderror
 
-                        <template x-if="! authenticationMethods || authenticationMethods.length === 0">
+                        <template x-if="$wire.authMethods.length === 0">
                             <div class="mb-8 rounded-xl border border-red-200 bg-red-100 p-4 dark:border-red-800 dark:bg-red-900/20">
                                 <div class="flex items-center gap-2">
                                     @icon('alert-circle', 'w-5 h-5 text-red-700 dark:text-red-400')
@@ -51,9 +50,9 @@
                             </div>
                         </template>
 
-                        <template x-if="authenticationMethods && authenticationMethods.length > 0">
+                        <template x-if="$wire.authMethods.length > 0">
                             <div class="space-y-4">
-                                <template x-for="(method, methodIndex) in authenticationMethods" :key="methodIndex">
+                                <template x-for="(method, methodIndex) in $wire.authMethods" :key="methodIndex">
                                     <div class="fieldset mb-4 space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-none dark:border-gray-700 dark:bg-gray-800">
                                         <div class="flex items-start justify-between gap-4">
                                             <div
@@ -70,7 +69,7 @@
                                                 <button
                                                     type="button"
                                                     class="button-primary px-6 py-2 whitespace-nowrap"
-                                                    @click="$wire.selectAuthMethod(method.id || method.uuid)"
+                                                    @click="$wire.selectAuthMethod(method.uuid)"
                                                     wire:loading.attr="disabled"
                                                     wire:target="selectAuthMethod"
                                                 >
@@ -101,7 +100,7 @@
                                                         <input
                                                             type="tel"
                                                             class="input-modal w-full"
-                                                            :value="method.phoneNumber || method.phone_number"
+                                                            :value="method.phone_number"
                                                             readonly
                                                         />
                                                     </div>
@@ -134,7 +133,7 @@
                                                                 {{ __('patients.ended_at') }}
                                                             </label>
                                                             <input
-                                                                :value="method.endedAt || method.ended_at || '-'"
+                                                                :value="method.ehealth_ended_at || '-'"
                                                                 type="text"
                                                                 class="input-modal"
                                                                 readonly
@@ -142,7 +141,7 @@
                                                         </div>
                                                     </div>
 
-                                                    <template x-if="method.confidantPerson || method.confidant_person">
+                                                    <template x-if="method.confidant_person">
                                                         <div class="form-row-2">
                                                             <div class="form-group">
                                                                 <label class="label-modal !mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -150,10 +149,7 @@
                                                                 </label>
                                                                 <input
                                                                     type="text"
-                                                                    :value="(
-                                                                        method.confidantPerson ||
-                                                                        method.confidant_person
-                                                                    )?.name"
+                                                                    :value="method.confidant_person.name"
                                                                     class="input-modal"
                                                                     readonly
                                                                 />
@@ -164,12 +160,7 @@
                                                                     {{ __('forms.rnokpp') }}
                                                                 </label>
                                                                 <input
-                                                                    :value="(
-                                                                        method.confidantPerson ||
-                                                                        method.confidant_person
-                                                                    )?.taxId ||
-                                                                    (method.confidantPerson || method.confidant_person)
-                                                                        ?.tax_id"
+                                                                    :value="method.confidant_person.tax_id"
                                                                     type="text"
                                                                     class="input-modal"
                                                                     readonly

@@ -45,6 +45,19 @@
         @endcan
     @endif
 
+    @if ($resolvedKind === 'device_request')
+        @can('viewAny', DeviceRequestRequest::class)
+            <livewire:device-request-request.device-request-request-submission
+                :person-id="$carePlan->personId"
+                :key="'device-request-request-submission-' . $activity->id"
+            />
+            <livewire:device-request.device-request-memo
+                :person-id="$carePlan->personId"
+                :key="'device-request-memo-' . $activity->id"
+            />
+        @endcan
+    @endif
+
     @if ($resolvedKind === 'medication_request')
         @include('livewire.medication-request.parts.issued-components', ['personId' => $carePlan->personId, 'carePlanUuid' => $carePlan->uuid])
     @endif

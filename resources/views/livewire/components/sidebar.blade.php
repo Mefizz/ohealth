@@ -442,7 +442,7 @@
                     </li>
                 @endif
 
-                @can('viewAny', DeviceRequestRequest::class)
+                @if (Auth::user()->can('viewAny', DeviceRequestRequest::class) && Auth::user()->can('viewAny', Person::class))
                     <li>
                         <a
                             href="{{ route('device-requests.index', [legalEntity()]) }}"
@@ -452,7 +452,7 @@
                             <span>{{ __('device-requests.labels.registry') }}</span>
                         </a>
                     </li>
-                @endcan
+                @endif
 
                 @can('view', Specimen::class)
                     <li>

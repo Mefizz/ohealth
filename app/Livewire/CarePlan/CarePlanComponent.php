@@ -243,11 +243,6 @@ abstract class CarePlanComponent extends Component
         return app(\App\Repositories\CarePlanActivityRepository::class)->findOwned($this->carePlan->id, $activityId);
     }
 
-    protected function ownedActivityByBasedOnUuid(?string $activityUuid): CarePlanActivity
-    {
-        return app(\App\Repositories\CarePlanActivityRepository::class)->findOwnedByUuid($this->carePlan->id, $activityUuid);
-    }
-
     protected function bootCarePlan(CarePlan $carePlan): void
     {
         $this->authorize('view', $carePlan);

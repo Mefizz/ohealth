@@ -141,7 +141,7 @@ class Model
     }
 
     /**
-     * Whole response of eHealth.
+     * Whole response of eHealth without the authentication method and the redemption code of the patient.
      *
      * @param  string  $id
      * @param  DeviceRequestDetails  $details
@@ -149,7 +149,7 @@ class Model
      */
     public static function details(string $id, DeviceRequestDetails $details): array
     {
-        return $details->all();
+        return $details->except('urgent')->all();
     }
 
     /**

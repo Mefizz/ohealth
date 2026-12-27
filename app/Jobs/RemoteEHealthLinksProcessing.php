@@ -61,6 +61,8 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
     public const string SCOPE_REQUIRED = 'approval:create';
 
+    public const string SCOPE_DEVICE_REQUEST_SMS = 'device_request:resend'; // Scope of the SMS about a device request sent again
+
     protected const int TIME_TO_RETRY = 5; // Time in seconds to wait before retrying the job
 
     protected const int MAX_TIME_TO_RETRY = 300; // Longest time in seconds to wait between polls of a pending job
@@ -162,6 +164,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             };
             if ($finished) {
                 $message = $record instanceof DeviceRequestRequest && $status === 'processed'
+                        && data_get($link->job->request_data, 'requiredScope', 'device_request:write') === 'device_request:write'
                     ? $record->refresh()->creationMessage()
                     : __($status === 'processed' ? $processedMessage : $rejectedMessage);
                 $user->notify(new RemoteEHealthLinksNotification($message, $status === 'processed' ? 'success' : 'error'));
@@ -275,13 +278,19 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 return false;
             }
 
+            $request = $link->linkable;
+            $isSms = data_get($link->job->request_data, 'requiredScope') === self::SCOPE_DEVICE_REQUEST_SMS;
+
             if (strtolower((string) $jobData['status']) !== 'processed') {
                 $link->markAsRejected($jobData);
+
+                if ($isSms) {
+                    Repository::deviceRequest()->deleteSmsAttempt($request->uuid);
+                }
 
                 return true;
             }
 
-            $request = $link->linkable;
             $details = $jobData['response_data'] ?? ($jobData['result'] ?? null);
 
             if (($details instanceof ServiceRequestDetails || $details instanceof DeviceRequestDetails) && $details->get('id') !== $request->uuid) {
@@ -306,6 +315,10 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 if ($activity !== null) {
                     CoreRepository::carePlanActivity()->sync($jobData['carePlanActivityResource'], $activity->carePlan);
                 }
+            }
+
+            if ($isSms) {
+                Repository::deviceRequest()->markSmsAsResent($request);
             }
 
             $link->markAsProcessed($jobData);
@@ -552,7 +565,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 }
                 if ($status === 'processed' && $record instanceof DeviceRequestRequest) {
                     $responseData['response_data'] = EHealth::deviceRequest()->withToken($this->token)
-                        ->getById($record->person->uuid, $record->uuid)->validate();
+                        ->getById($record->person->uuid, $record->uuid)->validate()->except('urgent');
                 }
                 if ($status === 'processed' && $this->legalEntity !== null
                     && ($record instanceof ServiceRequestRequest || $record instanceof DeviceRequestRequest)) {
@@ -721,10 +734,18 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         $signedData = $link->job->request_data;
 
         return match ($record::class) {
-            CarePlan::class, CarePlanActivity::class, ServiceRequestRequest::class, DeviceRequestRequest::class => [
+            CarePlan::class, CarePlanActivity::class, ServiceRequestRequest::class => [
                 $signedData['changes']['status'],
                 'care-plan.submission_processed',
                 'care-plan.submission_rejected',
+            ],
+            DeviceRequestRequest::class => [
+                $signedData['changes']['status'],
+                ...match ($signedData['requiredScope'] ?? 'device_request:write') {
+                    'device_request:write' => ['care-plan.submission_processed', 'care-plan.submission_rejected'],
+                    self::SCOPE_DEVICE_REQUEST_SMS => ['device-requests.messages.sms_resent', 'device-requests.messages.sms_rejected'],
+                    default => ['device-requests.messages.status_changed', 'device-requests.messages.status_change_rejected'],
+                },
             ],
             Encounter::class => [
                 $signedData['encounter']['status'],

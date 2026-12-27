@@ -35,23 +35,17 @@
 <body>
     <h1>{{ __('device-requests.labels.memo_title') }}</h1>
     <p>{{ __('device-requests.labels.patient') }}: {{ $person->fullName }}</p>
-    @if (!empty($record['identity']))
-        <p>
-            {{ __('device-requests.labels.identity') }}:
-            @include('livewire.device-request.record-value', ['value' => $record['identity']])
-        </p>
-    @endif
     <p>{{ __('device-requests.labels.request_number') }}: <strong>{{ $record['requisition'] }}</strong></p>
     <img alt="{{ __('device-requests.labels.barcode') }}" src="data:image/png;base64,{{ $barcode }}" />
     @include('livewire.device-request.record-details', ['record' => $record])
     @if (!empty($record['program']))
         <p>{{ __('device-requests.labels.program_short') }}: {{ data_get($record, 'program.display_value') }}</p>
         <p>
-            {{ __('device-requests.labels.funding') }}: {{ is_array($program['funding_source'] ?? null) ? data_get($program, 'funding_source.display_value', '') : ($program['funding_source'] ?? '') }}
+            {{ __('device-requests.labels.funding') }}: {{ $program['funding_source'] ?? '' }}
         </p>
     @endif
-    @if (!empty($urgent['verification_code']))
-        <p>{{ __('device-requests.labels.verification_code') }}: <strong>{{ $urgent['verification_code'] }}</strong></p>
+    @if (filled($verificationCode))
+        <p>{{ __('device-requests.labels.verification_code') }}: <strong>{{ $verificationCode }}</strong></p>
     @endif
 </body>
 </html>

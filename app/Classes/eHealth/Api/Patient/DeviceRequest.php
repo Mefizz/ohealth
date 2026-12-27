@@ -143,20 +143,9 @@ class DeviceRequest extends PatientApiBase
         return $this->patch(self::URL . "/$patientId/device_requests/$id/actions/complete");
     }
 
-    public function getDispenses(string $patientId, array $query = []): PromiseInterface|EHealthResponse
-    {
-        $this->setDefaultPageSize();
-
-        return $this->get(self::URL . "/{$patientId}/device_dispenses", array_merge($this->options['query'], $query));
-    }
-
-    public function getDispense(string $patientId, string $id): PromiseInterface|EHealthResponse
-    {
-        return $this->get(self::URL . "/{$patientId}/device_dispenses/{$id}");
-    }
-
     /**
-     * Validate the device request returned by its ID.
+     * Validate the device request returned by its ID. The authentication method and the redemption code of the patient
+     * come beside the device request and are kept under the "urgent" key.
      *
      * @param  EHealthResponse  $response
      * @return DeviceRequestDetails
@@ -164,7 +153,28 @@ class DeviceRequest extends PatientApiBase
      */
     protected function validateResponse(EHealthResponse $response): DeviceRequestDetails
     {
-        return new DeviceRequestDetails($this->validateDeviceRequest($response->getData()));
+        return new DeviceRequestDetails([
+            ...$this->validateDeviceRequest($response->getData()),
+            ...$this->validateUrgent($response),
+        ]);
+    }
+
+    /**
+     * Validate the authentication method and the redemption code of the patient.
+     *
+     * @param  EHealthResponse  $response
+     * @return array{urgent?: array}
+     * @throws ValidationException
+     */
+    protected function validateUrgent(EHealthResponse $response): array
+    {
+        return Validator::validate(array_filter(['urgent' => $response->getUrgent()]), [
+            'urgent' => ['nullable', 'array'],
+            'urgent.authentication_method_current' => ['nullable', 'array'],
+            'urgent.authentication_method_current.type' => ['nullable', 'string'],
+            'urgent.authentication_method_current.phone_number' => ['nullable', 'string'],
+            'urgent.verification_code' => ['nullable', 'string'],
+        ]);
     }
 
     /**

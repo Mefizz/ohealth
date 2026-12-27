@@ -29,6 +29,12 @@
             :person-id="$personId"
             :key="'service-request-request-submission-' . $personId"
         />
+        @can('viewAny', DeviceRequestRequest::class)
+            <livewire:device-request.device-request-memo
+                :person-id="$personId"
+                :key="'device-request-memo-' . $personId"
+            />
+        @endcan
     @endif
     @if ($syncBatchId !== null)
         <div wire:poll.5s="checkSyncStatus" role="status">{{ __('referrals.messages.sync_running') }}</div>
@@ -308,10 +314,8 @@
                                                 <button
                                                     type="button"
                                                     class="dropdown-item"
-                                                    @click="
-                                                        close($refs.button);
-                                                        $wire.loadDeviceRequestMemo('{{ $referral['uuid'] }}').then((html) => html && window.printSandboxedHtml(html));
-                                                    "
+                                                    @click="close($refs.button)"
+                                                    wire:click="$dispatch('print-device-request', { uuid: '{{ $referral['uuid'] }}' })"
                                                 >
                                                     @icon('printer', 'w-5 h-5 text-gray-500')
                                                     {{ __('referrals.actions.print_memo') }}

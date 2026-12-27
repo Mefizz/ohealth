@@ -89,7 +89,7 @@
                                 @if ($referralKind === 'service_request')
                                     wire:click="$dispatch('sync-service-request-request', { uuid: '{{ $referral['uuid'] }}' })"
                                 @else
-                                    wire:click="syncDeviceRequest('{{ $referral['uuid'] }}')"
+                                    wire:click="$dispatch('sync-device-request-request', { uuid: '{{ $referral['uuid'] }}' })"
                                 @endif
                             >
                                 @icon('refresh', 'w-4 h-4')
@@ -126,7 +126,7 @@
                                     @if ($referralKind === 'service_request')
                                         wire:click="$dispatch('print-service-request', { uuid: '{{ $referral['uuid'] }}' })"
                                     @else
-                                        @click="$wire.loadDeviceRequestMemo('{{ $referral['uuid'] }}').then((html) => html && window.printSandboxedHtml(html))"
+                                        wire:click="$dispatch('print-device-request', { uuid: '{{ $referral['uuid'] }}' })"
                                     @endif
                                 >
                                     @icon('printer', 'w-4 h-4')

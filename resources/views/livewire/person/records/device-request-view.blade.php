@@ -1,39 +1,36 @@
 @use(App\Enums\Person\DeviceRequestStatus)
+@use(App\Models\MedicalEvents\Sql\DeviceRequestRequest)
 
 <x-layouts.patient
     :personId="$personId"
-    :patientFullName="$person->fullName"
+    :patientFullName="$this->person->fullName"
     :hideNavigation="true"
     :showLegacyMessages="false"
-    :title="__('device-requests.patient.request').' '.($selected['requisition'] ?? '')"
+    :title="__('device-requests.patient.request').' '.($details['requisition'] ?? '')"
 >
     <x-slot name="titleMarker">
         <x-ehealth-marker scope="mixed" />
     </x-slot>
     <x-slot name="headerActions"></x-slot>
-    @assets
-        <script src="{{ asset('js/print-sandboxed.js') }}"></script>
-    @endassets
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
     <div
         class="shift-content max-w-6xl p-4"
         x-data="{ deviceCatalog: $wire.entangle('showDeviceCatalog') }"
-        @print-device-request.window="window.printSandboxedHtml($event.detail.html)"
     >
-        @if ($selected)
+        @if ($details)
             <fieldset class="fieldset rounded-2xl shadow-none">
                 <legend class="legend">{{ __('device-requests.patient.general') }}</legend>
                 <div class="form-row-2">
                     <x-device-request-field
                         :label="__('forms.status.label')"
-                        :value="DeviceRequestStatus::tryFrom($selected['status'])?->label() ?? $selected['status']"
+                        :value="$this->status?->label() ?? $details['status']"
                     />
                     <x-device-request-field :label="__('device-requests.patient.status_reason')">
-                        <x-device-request-value :value="$selected['status_reason'] ?? '-'" />
+                        <x-device-request-value :value="$details['status_reason'] ?? '-'" />
                     </x-device-request-field>
                     <x-device-request-field
                         :label="__('device-requests.labels.number')"
-                        :value="$selected['requisition'] ?? '-'"
+                        :value="$details['requisition'] ?? '-'"
                     />
                 </div>
             </fieldset>
@@ -44,7 +41,7 @@
                         <x-device-request-field
                             class="flex-1"
                             :label="__('device-requests.labels.device')"
-                            :value="data_get($selected, 'code_reference.display_value') ?? data_get($selected, 'code.text') ?? data_get($selected, 'code.coding.0.display') ?? data_get($selected, 'code.coding.0.code', '-')"
+                            :value="data_get($details, 'code_reference.display_value') ?? data_get($details, 'code.text') ?? data_get($details, 'code.coding.0.display') ?? data_get($details, 'code.coding.0.code', '-')"
                         />
                         <button
                             type="button"
@@ -58,15 +55,15 @@
                     </div>
                     <x-device-request-field
                         :label="__('device-requests.labels.quantity')"
-                        :value="data_get($selected, 'quantity.value')"
+                        :value="data_get($details, 'quantity.value')"
                     />
                 </div>
                 <h3 class="mb-5 font-semibold text-gray-900 dark:text-gray-100">
                     {{ __('device-requests.characteristics') }}
                 </h3>
                 <div class="form-row-2">
-                    @forelse ($selected['parameter'] ?? [] as $parameter)
-                        <x-device-request-field :label="data_get($parameter, 'code.text') ?? data_get($parameter, 'code.coding.0.display') ?? $parameterNames[data_get($parameter, 'code.coding.0.code')] ?? data_get($parameter, 'code.coding.0.code', __('device-requests.labels.parameters'))">
+                    @forelse ($details['parameter'] ?? [] as $parameter)
+                        <x-device-request-field :label="data_get($parameter, 'code.text') ?? data_get($parameter, 'code.coding.0.display') ?? $this->parameterNames[data_get($parameter, 'code.coding.0.code')] ?? data_get($parameter, 'code.coding.0.code', __('device-requests.labels.parameters'))">
                             <x-device-request-value :value="$parameter['value_codeable_concept'] ?? $parameter['value_quantity'] ?? $parameter['value_range'] ?? $parameter['value_boolean'] ?? $parameter['value_integer'] ?? $parameter['value_decimal'] ?? $parameter['value_string'] ?? '-'" />
                         </x-device-request-field>
                     @empty
@@ -80,29 +77,35 @@
                     @foreach (['created_at' => 'authored_on', 'dispense_until' => 'dispense_valid_to', 'period_start' => 'occurrence_period.start', 'period_end' => 'occurrence_period.end'] as $label => $path)
                         <x-device-request-field
                             :label="__('device-requests.labels.'.$label)"
-                            :value="data_get($selected, $path)"
+                            :value="data_get($details, $path)"
                             :date="true"
                         />
                     @endforeach
                     <x-device-request-field :label="__('device-requests.patient.reason')">
-                        <x-device-request-value :value="$selected['reason'] ?? '-'" />
+                        <x-device-request-value :value="$details['reason'] ?? '-'" />
                     </x-device-request-field>
                     <x-device-request-field
                         :label="__('device-requests.labels.entity')"
-                        :value="data_get($selected, 'requester_legal_entity.display_value')"
+                        :value="data_get($details, 'requester_legal_entity.display_value')"
                     />
                     <x-device-request-field
                         :label="__('device-requests.labels.patient')"
-                        :value="data_get($selected, 'subject.display_value', $person->fullName)"
+                        :value="data_get($details, 'subject.display_value', $this->person->fullName)"
                     />
                     <x-device-request-field
                         :label="__('device-requests.labels.doctor')"
-                        :value="data_get($selected, 'requester.display_value')"
+                        :value="data_get($details, 'requester.display_value')"
                     />
                 </div>
             </fieldset>
+            @if ($isActionPending)
+                <p class="mb-6 text-sm text-gray-600 dark:text-gray-400" role="status" wire:poll.10s="checkAction">
+                    {{ __('device-requests.messages.change_pending') }}
+                </p>
+            @endif
             @php
-                $isActive = $selected['status'] === 'active';
+                $isActive = $this->status === DeviceRequestStatus::ACTIVE;
+                $isChangeable = $this->isOwn && !$isActionPending;
             @endphp
             <div class="mb-8 flex flex-wrap items-center gap-6">
                 <a
@@ -111,153 +114,96 @@
                 >
                     {{ __('forms.back') }}
                 </a>
+                @can('viewDispenses', DeviceRequestRequest::class)
+                    <button
+                        type="button"
+                        wire:click="$dispatch('show-device-request-dispenses', { uuid: '{{ $deviceRequestUuid }}' })"
+                        class="button-primary-outline"
+                    >
+                        {{ __('device-requests.patient.actions.dispenses') }}
+                    </button>
+                @endcan
                 <button
                     type="button"
-                    wire:click="loadDispenses"
-                    class="button-primary-outline"
-                    @disabled(!auth()->user()->can('device_dispense:read'))
+                    wire:click="$dispatch('print-device-request', { uuid: '{{ $deviceRequestUuid }}' })"
+                    class="button-primary-outline flex items-center gap-2"
                 >
-                    {{ __('device-requests.patient.actions.dispenses') }}
-                </button>
-                <button type="button" wire:click="printout" class="button-primary-outline flex items-center gap-2">
                     @icon('printer', 'w-4 h-4')
                     {{ __('device-requests.patient.actions.print') }}
                 </button>
-                <button
-                    type="button"
-                    wire:click="openSmsModal"
-                    class="button-primary-outline flex items-center gap-2"
-                    @disabled(!$isActive || !$phone || !auth()->user()->can('device_request:resend'))
-                >
-                    <span
-                        class="[&>svg]:h-full [&>svg]:w-full flex h-4 w-4 shrink-0 items-center justify-center"
-                        aria-hidden="true"
-                    >
-                        @icon('message-circle')
-                    </span>
-                    {{ __('device-requests.patient.actions.sms') }}
-                </button>
-                <button
-                    type="button"
-                    wire:click="complete"
-                    wire:confirm="{{ __('device-requests.labels.complete_confirm') }}"
-                    class="button-primary-outline-red"
-                    @disabled(!$isActive || isset($selected['quantity']) || !auth()->user()->can('device_request:complete'))
-                >
-                    {{ __('device-requests.patient.actions.complete') }}
-                </button>
-            </div>
-            <div class="mb-8 flex flex-wrap items-center gap-6">
-                <button
-                    type="button"
-                    wire:click="startAction('mark_in_error')"
-                    class="button-primary-outline-red"
-                    @disabled(in_array($selected['status'], ['entered-in-error', 'entered_in_error']) || !auth()->user()->can('device_request:mark_in_error'))
-                >
-                    {{ __('device-requests.patient.actions.mark_in_error') }}
-                </button>
-                <button
-                    type="button"
-                    wire:click="startAction('revoke')"
-                    class="button-primary-outline-red"
-                    @disabled(!$isActive || !auth()->user()->can('device_request:revoke'))
-                >
-                    {{ __('device-requests.patient.actions.revoke') }}
-                </button>
-            </div>
-
-            @can('device_request:resend')
-                <x-dialog-modal wire:model="showSmsModal">
-                    <x-slot name="title">{{ __('device-requests.patient.actions.sms') }}</x-slot>
-                    <x-slot name="content">
-                        <p class="mb-4">{{ __('device-requests.labels.sms_hint') }}: {{ $phone }}</p>
-                        <label class="flex items-center gap-2">
-                            <input type="checkbox" class="default-checkbox" wire:model="phoneConfirmed" />
-                            {{ __('device-requests.labels.phone_confirmed') }}
-                        </label>
-                    </x-slot>
-                    <x-slot name="footer">
-                        <div class="flex flex-wrap gap-3">
-                            <button type="button" class="button-minor" wire:click="$set('showSmsModal', false)">
-                                {{ __('forms.cancel') }}
-                            </button>
-                            <button type="button" wire:click="resendSms" class="button-primary-outline">
-                                {{ __('device-requests.patient.actions.sms') }}
-                            </button>
-                        </div>
-                    </x-slot>
-                </x-dialog-modal>
-            @endcan
-
-            @if ($action)
-                <x-dialog-modal wire:model="showStatusActionModal">
-                    <x-slot name="title">
-                        {{ $action === 'revoke' ? __('device-requests.patient.actions.revoke') : __('device-requests.patient.actions.mark_in_error') }}
-                    </x-slot>
-                    <x-slot name="content">
-                        <div class="form-group group mt-4">
-                            <select id="deviceRequestReason" class="input-select peer" wire:model="reason">
-                                <option value="">{{ __('device-requests.labels.choose_reason') }}</option>
-                                @foreach ($reasons as $code => $label)
-                                    <option value="{{ $code }}">{{ $label }}</option>
-                                @endforeach
-                            </select>
-                            <label
-                                for="deviceRequestReason"
-                                class="label"
-                            >{{ __('device-requests.labels.reason') }}</label>
-                        </div>
-                        <label
-                            for="deviceRequestExplanation"
-                            class="default-label"
-                        >{{ __('device-requests.labels.explanation') }}</label>
-                        <textarea
-                            id="deviceRequestExplanation"
-                            wire:model="reasonText"
-                            class="textarea w-full"
-                        ></textarea>
-                    </x-slot>
-                    <x-slot name="footer">
-                        <div class="flex flex-wrap gap-3">
-                            <button
-                                type="button"
-                                class="button-minor"
-                                wire:click="$set('showStatusActionModal', false)"
-                            >
-                                {{ __('forms.cancel') }}
-                            </button>
-                            <button type="button" wire:click="openSignatureModal" class="button-primary">
-                                {{ __('device-requests.labels.sign_change') }}
-                            </button>
-                        </div>
-                    </x-slot>
-                </x-dialog-modal>
-            @endif
-
-            <x-dialog-modal wire:model="showDispenses" maxWidth="3xl">
-                <x-slot name="title">{{ __('device-requests.patient.actions.dispenses') }}</x-slot>
-                <x-slot name="content">
-                    @forelse ($dispenses as $dispense)
+                @can('resendSms', DeviceRequestRequest::class)
+                    @if ($isActive && $phone !== '')
                         <button
                             type="button"
-                            wire:click="showDispense('{{ $dispense['id'] }}')"
-                            class="button-minor mb-3"
+                            wire:click="$dispatch('resend-device-request-sms', { uuid: '{{ $deviceRequestUuid }}' })"
+                            class="button-primary-outline flex items-center gap-2"
                         >
-                            {{ __('device-requests.labels.dispense') }} {{ $dispense['id'] }}
+                            <span
+                                class="[&>svg]:h-full [&>svg]:w-full flex h-4 w-4 shrink-0 items-center justify-center"
+                                aria-hidden="true"
+                            >
+                                @icon('message-circle')
+                            </span>
+                            {{ __('device-requests.patient.actions.sms') }}
                         </button>
-                    @empty
-                        <x-nothing-found :description="null" />
-                    @endforelse
-                    @if ($dispenseDetails)
-                        @include('livewire.device-request.record-details', ['record' => $dispenseDetails])
                     @endif
-                </x-slot>
-                <x-slot name="footer">
-                    <button type="button" class="button-minor" wire:click="$set('showDispenses', false)">
-                        {{ __('forms.back') }}
-                    </button>
-                </x-slot>
-            </x-dialog-modal>
+                @endcan
+                @can('complete', DeviceRequestRequest::class)
+                    @if ($isChangeable && $isActive && !isset($details['quantity']))
+                        <button
+                            type="button"
+                            wire:click="$dispatch('complete-device-request', { uuid: '{{ $deviceRequestUuid }}' })"
+                            wire:confirm="{{ __('device-requests.labels.complete_confirm') }}"
+                            class="button-primary-outline-red"
+                        >
+                            {{ __('device-requests.patient.actions.complete') }}
+                        </button>
+                    @endif
+                @endcan
+                @can('markInError', DeviceRequestRequest::class)
+                    @if ($isChangeable && $this->status !== DeviceRequestStatus::ENTERED_IN_ERROR)
+                        <button
+                            type="button"
+                            wire:click="$dispatch('mark-in-error-device-request', { uuid: '{{ $deviceRequestUuid }}' })"
+                            class="button-primary-outline-red"
+                        >
+                            {{ __('device-requests.patient.actions.mark_in_error') }}
+                        </button>
+                    @endif
+                @endcan
+                @can('revoke', DeviceRequestRequest::class)
+                    @if ($isChangeable && $isActive)
+                        <button
+                            type="button"
+                            wire:click="$dispatch('revoke-device-request', { uuid: '{{ $deviceRequestUuid }}' })"
+                            class="button-primary-outline-red"
+                        >
+                            {{ __('device-requests.patient.actions.revoke') }}
+                        </button>
+                    @endif
+                @endcan
+            </div>
+
+            <livewire:device-request.device-request-memo :person-id="$personId" :key="'device-request-memo-' . $personId" />
+            @can('viewDispenses', DeviceRequestRequest::class)
+                <livewire:device-request.device-request-dispenses
+                    :person-id="$personId"
+                    :key="'device-request-dispenses-' . $personId"
+                />
+            @endcan
+            @can('complete', DeviceRequestRequest::class)
+                <livewire:device-request.device-request-completion
+                    :person-id="$personId"
+                    :key="'device-request-completion-' . $personId"
+                />
+            @endcan
+            @canany(['revoke', 'markInError'], DeviceRequestRequest::class)
+                <livewire:device-request.device-request-cancellation
+                    :person-id="$personId"
+                    :key="'device-request-cancellation-' . $personId"
+                />
+            @endcanany
+
             <x-dialog-drawer
                 x-model="deviceCatalog"
                 maxWidth="4/5"
@@ -268,11 +214,11 @@
                 @if ($showDeviceCatalog)
                     <h2 class="mb-4 font-semibold">{{ __('dictionaries.medical_device.page_title') }}</h2>
                     <livewire:dictionary.device-definition
-                        :legal-entity="$this->legalEntity"
-                        :medical-program-id="data_get($selected, 'program.identifier.value')"
-                        :classification-type-code="data_get($selected, 'code.coding.0.code')"
+                        :legal-entity="legalEntity()"
+                        :medical-program-id="data_get($details, 'program.identifier.value')"
+                        :classification-type-code="data_get($details, 'code.coding.0.code')"
                         :embedded="true"
-                        :key="'patient-device-catalog-'.$selectedId"
+                        :key="'patient-device-catalog-'.$deviceRequestUuid"
                     />
                 @endif
                 <button type="button" class="button-minor mt-6" @click="deviceCatalog = false">
@@ -286,6 +232,5 @@
                 class="button-minor"
             >{{ __('forms.back') }}</a>
         @endif
-        <x-signature-modal method="sign" />
     </div>
 </x-layouts.patient>

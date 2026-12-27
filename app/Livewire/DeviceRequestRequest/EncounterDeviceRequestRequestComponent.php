@@ -11,17 +11,20 @@ use App\Dto\DeviceDefinition\Prescribed;
 use App\Enums\MedicalProgram\Type as MedicalProgramType;
 use App\Enums\Person\AuthenticationMethod;
 use App\Enums\ResourceType;
+use App\Enums\User\Role;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Livewire\ClinicalRequest\ClinicalRequestComponent;
 use App\Livewire\DeviceRequestRequest\Forms\DeviceRequestDraftForm as Form;
 use App\Models\CarePlanActivity;
+use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Repositories\MedicalEvents\MedicalEventsRequestStatuses;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\MedicationProgramPicker;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
@@ -399,11 +402,18 @@ abstract class EncounterDeviceRequestRequestComponent extends ClinicalRequestCom
 
     /**
      * {@inheritDoc}
-     * A device request is issued on the day the encounter is finished.
+     * A device request is issued on the day the encounter is finished by the doctor or the specialist who performed it.
      */
     protected function eligibleEncounters(): Builder
     {
-        return $this->encountersFinishedToday();
+        $prescribers = Employee::forUserInLegalEntity(Auth::user(), legalEntity())
+            ->whereIn('employee_type', [Role::DOCTOR->value, Role::SPECIALIST->value])
+            ->pluck('uuid');
+
+        return $this->encountersFinishedToday()->whereHas(
+            'performer',
+            static fn(Builder $performer): Builder => $performer->whereIn('value', $prescribers),
+        );
     }
 
     /**

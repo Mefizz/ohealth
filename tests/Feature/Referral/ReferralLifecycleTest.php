@@ -6,6 +6,7 @@ namespace Tests\Feature\Referral;
 
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -29,6 +30,7 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use Mockery\MockInterface;
+use Tests\Concerns\BuildsDeviceRequestResponses;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
@@ -38,6 +40,7 @@ use Tests\TestCase;
 
 class ReferralLifecycleTest extends TestCase
 {
+    use BuildsDeviceRequestResponses;
     use BuildsServiceRequestResponses;
     use CreatesFhirRequestIdentifiers;
     use DatabaseTransactions;
@@ -245,18 +248,17 @@ class ReferralLifecycleTest extends TestCase
             'note' => 'Please perform procedure ASAP',
         ];
 
-        $deviceData = [
-            'uuid' => $deviceUuid,
-            'employee_id' => $this->employee->id,
-            'status' => 'draft',
-            'device_id' => 'D-707',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            'based_on_uuid' => $this->deviceActivity->uuid,
-            'context_uuid' => $this->encounter->uuid,
-            'priority' => 'urgent',
-            'note' => 'Patient needs wheelchair',
-        ];
+        $deviceDetails = new DeviceRequestDetails($this->deviceRequestResource([
+            'id' => $deviceUuid,
+            'code' => ['coding' => [['system' => 'device_definition_classification_type', 'code' => 'D-707']]],
+            'subject' => $this->deviceReference('patient', $this->person->uuid),
+            'requester' => $this->deviceReference('employee', $this->employee->uuid),
+            'encounter' => $this->deviceReference('encounter', $this->encounter->uuid),
+            'based_on' => [
+                $this->deviceReference('care_plan', $this->deviceActivity->carePlan->uuid),
+                $this->deviceReference('activity', $this->deviceActivity->uuid),
+            ],
+        ]));
 
         $serviceData += [
             'service_type' => 'service',
@@ -267,7 +269,7 @@ class ReferralLifecycleTest extends TestCase
             'person_uuid' => $this->person->uuid, 'encounter_uuid' => $this->encounter->uuid,
             'employee_uuid' => $this->employee->uuid, 'legal_entity_uuid' => $this->employee->legalEntity->uuid,
         ])->id;
-        $deviceId = $deviceRepo->store($deviceData, $this->person->id);
+        $deviceId = $deviceRepo->sync($deviceDetails, $this->person)->id;
 
         $this->assertGreaterThan(0, $serviceId);
         $this->assertGreaterThan(0, $deviceId);

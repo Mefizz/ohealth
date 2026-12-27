@@ -5,35 +5,37 @@ declare(strict_types=1);
 namespace Tests\Feature\DeviceRequest;
 
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
-use App\Classes\eHealth\EHealthResponse;
-use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Contracts\SignatureProvider;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Livewire\DeviceRequest\DeviceRequestIndex;
 use App\Livewire\Person\Records\PatientPrescriptionRequests;
+use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
+use App\Models\Relations\Party;
 use App\Models\User;
-use App\Contracts\SignatureProvider;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
-use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsDeviceRequestResponses;
 use Tests\TestCase;
 
 class DeviceRequestPatientUiTest extends TestCase
 {
+    use BuildsDeviceRequestResponses;
     use DatabaseTransactions;
 
     private LegalEntity $legalEntity;
     private Person $person;
     private DeviceRequestApi $api;
     private string $requestUuid;
-    private bool $canReadDispenses = true;
     private bool $canReadRequests = true;
-    private bool $canPerformRequestRead = true;
+    private bool $canSearchPatients = true;
 
     protected function setUp(): void
     {
@@ -43,7 +45,13 @@ class DeviceRequestPatientUiTest extends TestCase
         $this->instance('legalEntity', $this->legalEntity);
         $this->person = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
         $this->person->names()->create(['first_name' => 'Тест', 'last_name' => 'Пацієнт', 'language' => 'uk']);
-        $this->actingAs(User::create(['email' => Str::random(12).'@example.com', 'password' => 'unused']));
+        $party = Party::create(['uuid' => (string) Str::uuid(), 'first_name' => 'Test', 'last_name' => 'Doctor']);
+        $this->actingAs(User::create(['email' => Str::random(12).'@example.com', 'password' => 'unused', 'party_id' => $party->id]));
+        $employee = Employee::create(['uuid' => (string) Str::uuid(), 'party_id' => $party->id, 'legal_entity_id' => $this->legalEntity->id,
+            'employee_type' => 'DOCTOR', 'status' => 'APPROVED', 'is_active' => true, 'position' => 'P1', 'start_date' => now()->toDateString()]);
+        Approval::create(['uuid' => (string) Str::uuid(), 'approvable_type' => Person::class, 'approvable_id' => $this->person->id,
+            'granted_to_id' => Identifier::create(['value' => $employee->uuid])->id, 'granted_to_type' => 'employee',
+            'status' => 'active', 'is_verified' => true, 'expires_at' => now()->addHour(), 'access_level' => 'read']);
         Gate::before(function (User $user, string $ability, array $arguments): ?bool {
             if ($ability === 'limitedAction') {
                 return false;
@@ -51,14 +59,11 @@ class DeviceRequestPatientUiTest extends TestCase
             if ($ability === 'create') {
                 return false;
             }
-            if ($ability === 'perform' && end($arguments) === 'device_request:read') {
-                return $this->canPerformRequestRead;
-            }
-            if ($ability === 'device_dispense:read' || ($ability === 'perform' && end($arguments) === 'device_dispense:read')) {
-                return $this->canReadDispenses;
-            }
             if ($ability === 'viewAny' && ($arguments[0] ?? null) === \App\Models\MedicalEvents\Sql\DeviceRequestRequest::class) {
                 return $this->canReadRequests;
+            }
+            if ($ability === 'viewAny' && ($arguments[0] ?? null) === Person::class) {
+                return $this->canSearchPatients;
             }
 
             return true;
@@ -67,86 +72,11 @@ class DeviceRequestPatientUiTest extends TestCase
         $signer->shouldReceive('getCertificateAuthorities')->andReturn([]);
         $this->instance(SignatureProvider::class, $signer);
         $this->api = Mockery::mock(DeviceRequestApi::class);
-        $this->api->shouldReceive('getBySearchParams')->andReturn($this->response([]))->byDefault();
+        $this->api->shouldReceive('getBySearchParams')->andReturn($this->deviceRequestResponse([]))->byDefault();
         $this->instance(DeviceRequestApi::class, $this->api);
         $this->requestUuid = (string) Str::uuid();
         $this->api->shouldReceive('getById')->with($this->person->uuid, $this->requestUuid)
-            ->andReturn($this->response(['id' => $this->requestUuid, 'status' => 'active', 'requisition' => 'TEST-REQUEST']));
-    }
-
-    public function testEmptyDispensesAreVisibleOnlyAfterSuccessfulLoading(): void
-    {
-        $this->api->shouldReceive('getDispenses')->once()
-            ->with($this->person->uuid, ['based_on' => $this->requestUuid, 'page' => 1])
-            ->andReturn($this->response([]));
-
-        $this->patientComponent()->call('showDetails', $this->requestUuid)
-            ->assertDontSee(__('device-requests.labels.dispenses_empty'))
-            ->call('loadDispenses')->assertSet('dispensesLoaded', true)
-            ->assertSee(__('device-requests.labels.dispenses_empty'))
-            ->assertSee(__('device-requests.labels.dispenses_hint'));
-    }
-
-    public function testFailedReloadClearsPreviousDispensesAndShowsConnectionErrorOnce(): void
-    {
-        $this->api->shouldReceive('getDispenses')->once()->andReturn($this->response([['id' => 'old-dispense']]));
-        $this->api->shouldReceive('getDispenses')->once()->andThrow(new EHealthConnectionException('Timeout'));
-
-        $component = $this->patientComponent()->call('showDetails', $this->requestUuid)
-            ->call('loadDispenses')->assertSet('dispensesLoaded', true)
-            ->call('loadDispenses')->assertSet('dispensesLoaded', false)
-            ->assertSet('dispenses', [])->assertSet('dispenseDetails', [])
-            ->assertDontSee(__('device-requests.labels.dispenses_empty'))
-            ->assertSee(__('messages.connection_exception'));
-
-        $component->call('search')->assertDontSee(__('messages.connection_exception'));
-    }
-
-    public function testChangingRequestClearsDispensesAndTheirLoadedState(): void
-    {
-        $this->api->shouldReceive('getDispenses')->andReturn($this->response([['id' => 'old-dispense']]));
-        $otherUuid = (string) Str::uuid();
-        $this->api->shouldReceive('getById')->with($this->person->uuid, $otherUuid)
-            ->andReturn($this->response(['id' => $otherUuid, 'status' => 'active']));
-
-        $this->patientComponent()->call('showDetails', $this->requestUuid)->call('loadDispenses')
-            ->call('showDetails', $otherUuid)->assertSet('dispenses', [])
-            ->assertSet('dispensesLoaded', false)->assertSet('dispenseDetails', []);
-    }
-
-    public function testAllDispensePagesAreLoadedForTheSelectedRequest(): void
-    {
-        foreach ([1, 2] as $page) {
-            $this->api->shouldReceive('getDispenses')->once()
-                ->with($this->person->uuid, ['based_on' => $this->requestUuid, 'page' => $page])
-                ->andReturn($this->response([['id' => 'dispense-'.$page]], $page, 2));
-        }
-
-        $this->patientComponent()->call('showDetails', $this->requestUuid)->call('loadDispenses')
-            ->assertSet('dispenses', [['id' => 'dispense-1'], ['id' => 'dispense-2']]);
-    }
-
-    public function testForeignDispenseDoesNotLeavePreviousDetailsOnScreen(): void
-    {
-        $ownUuid = (string) Str::uuid();
-        $foreignUuid = (string) Str::uuid();
-        $this->api->shouldReceive('getDispense')->with($this->person->uuid, $ownUuid)->once()
-            ->andReturn($this->response(['id' => $ownUuid, 'based_on' => ['identifier' => ['value' => $this->requestUuid]]]));
-        $this->api->shouldReceive('getDispense')->with($this->person->uuid, $foreignUuid)->once()
-            ->andReturn($this->response(['id' => $foreignUuid, 'based_on' => ['identifier' => ['value' => (string) Str::uuid()]]]));
-
-        $this->patientComponent()->call('showDetails', $this->requestUuid)->call('showDispense', $ownUuid)
-            ->assertSet('dispenseDetails.id', $ownUuid)->call('showDispense', $foreignUuid)
-            ->assertSet('dispenseDetails', []);
-    }
-
-    public function testDispenseLoadingRequiresPermissionAndASelectedRequest(): void
-    {
-        $this->api->shouldNotReceive('getDispenses');
-        $this->patientComponent()->call('loadDispenses')->assertHasErrors(['selectedId']);
-        $this->canReadDispenses = false;
-        $this->patientComponent()->call('showDetails', $this->requestUuid)->call('loadDispenses')
-            ->assertStatus(200)->assertSee(__('device-requests.policy.perform'));
+            ->andReturn($this->deviceRequestResponse(['id' => $this->requestUuid, 'status' => 'active', 'requisition' => 'TEST-REQUEST']));
     }
 
     public function testPatientNavigationContainsAuthorizedRequestTabAndNotTheStub(): void
@@ -174,11 +104,13 @@ class DeviceRequestPatientUiTest extends TestCase
     public function testPatientSearchDoesNotDefaultToCurrentDoctorOrClinic(): void
     {
         $remote = ['id' => (string) Str::uuid(), 'status' => 'active', 'requisition' => 'OTHER-CLINIC',
-            'requester' => ['display_value' => 'Інший лікар'], 'requester_legal_entity' => ['display_value' => 'Інший заклад']];
+            
+            'requester' => ['display_value' => 'Інший лікар', ...$this->deviceReference('employee', (string) Str::uuid())],
+            'requester_legal_entity' => ['display_value' => 'Інший заклад', ...$this->deviceReference('legal_entity', (string) Str::uuid())]];
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['page' => 1])
-            ->andReturn($this->response([$remote]));
+            ->andReturn($this->deviceRequestResponse([$remote]));
 
-        $this->patientComponent()->assertSet('patientContext', true)
+        $this->patientComponent()->assertSet('isPatientFixed', true)
             ->assertSet('filters.parameters.requester_legal_entity', '')->assertSet('filters.parameters.requester', '')
             ->assertSee('OTHER-CLINIC')->assertSee('Інший лікар')->assertSee('Інший заклад');
     }
@@ -189,6 +121,9 @@ class DeviceRequestPatientUiTest extends TestCase
         $url = route('device-requests.index', [$this->legalEntity]);
         Livewire::test(\App\Livewire\Components\Sidebar::class)->assertSeeHtml('href="'.$url.'"');
         $this->canReadRequests = false;
+        Livewire::test(\App\Livewire\Components\Sidebar::class)->assertDontSeeHtml('href="'.$url.'"');
+        $this->canReadRequests = true;
+        $this->canSearchPatients = false;
         Livewire::test(\App\Livewire\Components\Sidebar::class)->assertDontSeeHtml('href="'.$url.'"');
     }
 
@@ -207,7 +142,7 @@ class DeviceRequestPatientUiTest extends TestCase
             $filters[$date.'_to'] = '2026-10-21T09:00:00+00:00';
         }
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, $filters + ['page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $component->set('requesterEntitySearch', $filters['requester_legal_entity'])
             ->set('filters.parameters', $filters + ['person_id' => (string) Str::uuid(), 'unknown' => 'ignored'])
             ->call('search')->assertHasNoErrors();
@@ -219,7 +154,7 @@ class DeviceRequestPatientUiTest extends TestCase
         $component = $this->patientComponent();
         $this->api->shouldReceive('getBySearchParams')->once()
             ->with($this->person->uuid, ['requester_legal_entity' => $otherClinic->uuid, 'page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
 
         $component->assertSeeHtml('list="device-request-entities"')
             ->set('requesterEntitySearch', 'інший ЗАКЛАД')->call('search')->assertHasNoErrors()
@@ -254,8 +189,7 @@ class DeviceRequestPatientUiTest extends TestCase
 
         foreach (['openPatient' => [$otherPerson->id], 'searchPatients' => [], 'clearPatient' => []] as $action => $arguments) {
             $component->call($action, ...$arguments)->assertStatus(200)
-                ->assertSee(__('device-requests.policy.patient_context'))
-                ->assertSet('personId', $this->person->id)->assertSet('patientContext', true)
+                ->assertSet('personId', $this->person->id)->assertSet('isPatientFixed', true)
                 ->assertSet('patients', []);
         }
     }
@@ -263,16 +197,15 @@ class DeviceRequestPatientUiTest extends TestCase
     public function testGeneralRegistryRequiresPatientAndClearsPreviousPatientData(): void
     {
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['page' => 1])
-            ->andReturn($this->response([['id' => $this->requestUuid, 'status' => 'active', 'requisition' => 'PATIENT-ONLY']]));
+            ->andReturn($this->deviceRequestResponse([['id' => $this->requestUuid, 'status' => 'active', 'requisition' => 'PATIENT-ONLY']]));
         $component = Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity])
-            ->assertSet('personId', null)->assertSet('patientContext', false)
+            ->assertSet('personId', null)->assertSet('isPatientFixed', false)
             ->assertSee(__('device-requests.labels.patient_required_hint'));
         $component->set('patientSearch', 'Пацієнт')->call('searchPatients')->assertCount('patients', 1)
             ->call('openPatient', $this->person->id)->assertSet('personId', $this->person->id)
             ->assertSee('PATIENT-ONLY')->assertDontSeeHtml('summary-tab-active')
-            ->call('showDetails', $this->requestUuid)->assertSet('selectedId', $this->requestUuid)
+            ->assertSeeHtml(route('persons.device-requests.view', [$this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestUuid]))
             ->call('clearPatient')->assertSet('personId', null)->assertSet('requests', [])
-            ->assertSet('selected', [])->assertSet('selectedId', null)->assertSet('phone', '')
             ->assertDontSee('PATIENT-ONLY');
     }
 
@@ -284,6 +217,9 @@ class DeviceRequestPatientUiTest extends TestCase
         $this->assertNull(app('router')->getRoutes()->getByName('device-requests.create'));
         $middleware = app('router')->getRoutes()->getByName('persons.device-requests')->gatherMiddleware();
         $this->assertContains('can:viewAny,'.\App\Models\MedicalEvents\Sql\DeviceRequestRequest::class, $middleware);
+        $registryMiddleware = app('router')->getRoutes()->getByName('device-requests.index')->gatherMiddleware();
+        $this->assertContains('can:viewAny,'.\App\Models\MedicalEvents\Sql\DeviceRequestRequest::class, $registryMiddleware);
+        $this->assertContains('can:viewAny,'.Person::class, $registryMiddleware);
     }
 
     public function testPatientSurnameSearchIsCaseInsensitive(): void
@@ -297,7 +233,7 @@ class DeviceRequestPatientUiTest extends TestCase
     {
         $component = $this->patientComponent();
         $this->api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $component->set('filters.parameters.requester', (string) Str::uuid())
             ->set('requesterEntitySearch', (string) Str::uuid())
             ->set('filters.parameters.authored_on_from', '2026-10-20')
@@ -316,29 +252,6 @@ class DeviceRequestPatientUiTest extends TestCase
             ->assertHasErrors(['filters.parameters.status']);
     }
 
-    public static function requestReadActions(): array
-    {
-        return [['search'], ['showDetails'], ['printout'], ['resetFilters'], ['goToPage']];
-    }
-
-    #[DataProvider('requestReadActions')]
-    public function testReadActionsRecheckPermissionAfterMount(string $action): void
-    {
-        $component = $this->patientComponent();
-        $this->canPerformRequestRead = false;
-        $this->api->shouldNotReceive('getBySearchParams');
-        $this->api->shouldNotReceive('getById');
-        $component->set('filters.parameters.code', 'test-code')->set('page', 2);
-        $arguments = match ($action) {
-            'showDetails' => [$this->requestUuid],
-            'goToPage' => [3],
-            default => [],
-        };
-        $component->call($action, ...$arguments)->assertStatus(200)
-            ->assertSee(__('device-requests.policy.perform'))
-            ->assertSet('filters.parameters.code', 'test-code')->assertSet('page', 2);
-    }
-
     public function testRemoteAccessDeniedIsDifferentFromLocalRouteAuthorization(): void
     {
         $this->api->shouldReceive('getBySearchParams')->once()
@@ -349,30 +262,11 @@ class DeviceRequestPatientUiTest extends TestCase
             )));
 
         $this->patientComponent()->assertStatus(200)->assertSet('requests', [])
-            ->assertSee(__('errors.ehealth.messages.access_denied'))
-            ->assertDontSee(__('device-requests.policy.perform'));
-    }
-
-    public function testPatientSelectionActionsStopBeforeChangingContextWhenReadIsRevoked(): void
-    {
-        $component = Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity]);
-        $this->canPerformRequestRead = false;
-        $this->api->shouldNotReceive('getBySearchParams');
-        $component->call('openPatient', $this->person->id)->assertSet('personId', null)
-            ->assertSee(__('device-requests.policy.perform'));
-        $component->set('patientSearch', 'Пацієнт')->call('searchPatients')->assertSet('patients', [])
-            ->assertSee(__('device-requests.policy.perform'));
+            ->assertSee(__('errors.ehealth.messages.access_denied'));
     }
 
     private function patientComponent(): \Livewire\Features\SupportTesting\Testable
     {
         return Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person]);
-    }
-
-    private function response(array $data, int $page = 1, int $totalPages = 1): EHealthResponse
-    {
-        return new EHealthResponse(new Response(200, [], json_encode([
-            'data' => $data, 'paging' => ['page_number' => $page, 'total_pages' => $totalPages],
-        ], JSON_THROW_ON_ERROR)));
     }
 }

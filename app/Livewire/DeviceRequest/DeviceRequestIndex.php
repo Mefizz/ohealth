@@ -4,35 +4,47 @@ declare(strict_types=1);
 
 namespace App\Livewire\DeviceRequest;
 
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
 use App\Classes\eHealth\EHealth;
-use App\Core\BaseForm;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
-use App\Exceptions\Signature\SignatureException;
 use App\Livewire\DeviceRequest\Forms\DeviceRequestSearchForm;
+use App\Models\Declaration;
 use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\Person\Person;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
-use Throwable;
 
+/**
+ * Search of the device requests of a patient in eHealth. The registry of the legal entity asks to choose the patient first.
+ */
 class DeviceRequestIndex extends Component
 {
-    #[Locked]
-    public int $legalEntityId;
-
+    /**
+     * Local ID of the patient, null until the patient is chosen.
+     *
+     * @var int|null
+     */
     #[Locked]
     public ?int $personId = null;
 
+    /**
+     * Whether the page belongs to the card of the patient, so the patient can't be changed.
+     *
+     * @var bool
+     */
     #[Locked]
-    public bool $patientContext = false;
+    public bool $isPatientFixed = false;
 
     public string $patientSearch = '';
 
@@ -41,468 +53,293 @@ class DeviceRequestIndex extends Component
 
     public DeviceRequestSearchForm $filters;
 
+    /**
+     * Name or UUID of the legal entity that issued the device requests.
+     *
+     * @var string
+     */
     public string $requesterEntitySearch = '';
 
-    #[Locked]
-    public array $legalEntityOptions = [];
-
+    /**
+     * Device requests on the current page as eHealth keeps them.
+     *
+     * @var list<array<string, mixed>>
+     */
     #[Locked]
     public array $requests = [];
 
     #[Locked]
-    public array $drafts = [];
-
-    #[Locked]
-    public array $catalog = [];
-
-    #[Locked]
-    public array $selected = [];
-
-    #[Locked]
-    public array $dispenses = [];
-
-    #[Locked]
-    public array $dispenseDetails = [];
-
-    #[Locked]
-    public bool $dispensesLoaded = false;
-
-    #[Locked]
-    public array $reasons = [];
-
-    public string $reason = '';
-
-    public string $reasonText = '';
-
-    #[Locked]
-    public string $phone = '';
-
-    public bool $phoneConfirmed = false;
-
     public int $page = 1;
 
+    #[Locked]
     public int $totalPages = 1;
 
-    #[Locked]
-    public ?string $selectedId = null;
-
-    #[Locked]
-    public string $action = '';
-
-    public bool $showSignatureModal = false;
-
-    public BaseForm $form;
-
+    /**
+     * Set the patient when the page belongs to the card of the patient and find the device requests of the patient.
+     *
+     * @param  LegalEntity  $legalEntity
+     * @param  Person|null  $person
+     * @return void
+     */
     public function mount(LegalEntity $legalEntity, ?Person $person = null): void
     {
-        $this->legalEntityId = $legalEntity->id;
-        $this->personId = $person?->exists ? $person->id : null;
-        $this->legalEntityOptions = Repository::legalEntity()->getLegalEntitiesList();
-        $this->patientContext = $this->personId !== null;
-
         if ($person?->exists) {
-            $this->loadDrafts();
+            $this->personId = $person->id;
+            $this->isPatientFixed = true;
             $this->search();
         }
     }
 
-    #[Computed]
-    public function legalEntity(): LegalEntity
-    {
-        return Repository::legalEntity()->getById($this->legalEntityId);
-    }
-
+    /**
+     * Patient the device requests are issued for.
+     *
+     * @return Person|null
+     */
     #[Computed]
     public function person(): ?Person
     {
-        return $this->personId === null ? null : Repository::person()->getById($this->personId);
+        return $this->personId === null ? null : Person::findOrFail($this->personId);
     }
 
+    /**
+     * Drafts of device requests of the patient the user has saved.
+     *
+     * @return list<array{uuid: string, device: string, updatedAt: string}>
+     */
+    #[Computed]
+    public function drafts(): array
+    {
+        if ($this->personId === null) {
+            return [];
+        }
+
+        return DeviceRequestRequest::forPerson($this->personId)
+            ->draftedBy(Auth::user(), legalEntity())
+            ->latest()
+            ->get()
+            ->map(static fn(DeviceRequestRequest $draft): array => [
+                'uuid' => $draft->uuid,
+                'device' => data_get($draft->requestPayload, 'data.device_name') ?: $draft->deviceId,
+                'updatedAt' => $draft->updatedAt->format('d.m.Y H:i'),
+            ])
+            ->all();
+    }
+
+    /**
+     * Known legal entities the device requests can be filtered by.
+     *
+     * @return list<array{uuid: string, name: string}>
+     */
+    #[Computed]
+    public function legalEntityOptions(): array
+    {
+        return Repository::legalEntity()->getLegalEntitiesList();
+    }
+
+    /**
+     * Find patients by the surname.
+     *
+     * @return void
+     * @throws ValidationException
+     */
     public function searchPatients(): void
     {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-        if (Auth::user()->cannot('viewAny', Person::class)) {
-            Session::flash('error', __('device-requests.policy.search_patient'));
-
+        if ($this->isPatientFixed) {
             return;
         }
 
-        if ($this->patientContext) {
-            Session::flash('error', __('device-requests.policy.patient_context'));
-
-            return;
-        }
-        $this->validate(['patientSearch' => 'required|string|min:3|max:100']);
+        $this->validate(['patientSearch' => ['required', 'string', 'min:3', 'max:100']]);
         $this->patients = Repository::person()->searchBySurname(trim($this->patientSearch));
     }
 
+    /**
+     * Choose the patient and find the device requests of the patient.
+     *
+     * @param  int  $id
+     * @return void
+     */
     public function openPatient(int $id): void
     {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-        if (Auth::user()->cannot('viewAny', Person::class)) {
-            Session::flash('error', __('device-requests.policy.search_patient'));
-
+        if ($this->isPatientFixed) {
             return;
         }
 
-        if ($this->patientContext) {
-            Session::flash('error', __('device-requests.policy.patient_context'));
-
-            return;
-        }
-        $person = Repository::person()->getById($id);
-        abort_unless(\Illuminate\Support\Str::isUuid($person->uuid), 404);
-        $this->personId = $person->id;
-        unset($this->person);
+        $this->personId = Person::whereNotNull('uuid')->findOrFail($id)->id;
         $this->patients = [];
+        unset($this->person, $this->drafts);
         $this->resetFilters();
-        $this->loadDrafts();
     }
 
+    /**
+     * Return to the choice of the patient.
+     *
+     * @return void
+     */
     public function clearPatient(): void
     {
-        if (!$this->canPerform('device_request:read')) {
+        if ($this->isPatientFixed) {
             return;
         }
 
-        if ($this->patientContext) {
-            Session::flash('error', __('device-requests.policy.patient_context'));
-
-            return;
-        }
-        $this->personId = null;
-        unset($this->person);
+        $this->reset('personId', 'requests', 'page', 'totalPages', 'patients', 'requesterEntitySearch');
         $this->filters->reset();
-        $this->reset('drafts', 'requests', 'page', 'totalPages', 'patients', 'requesterEntitySearch');
-        $this->clearDetails();
+        $this->resetValidation();
+        unset($this->person, $this->drafts);
     }
 
-    private function loadDrafts(): void
-    {
-        $this->drafts = [];
-        if (Auth::user()->can('create', DeviceRequestRequest::class)) {
-            app(DeviceRequestLifecycleService::class)->authorizeAction($this->legalEntity, 'device_request:write');
-            $this->drafts = MedicalEventsRepository::deviceRequest()->draftsForPatientUser($this->personId, Auth::user(), $this->legalEntity)
-                ->map(fn(DeviceRequestRequest $draft): array => [
-                    'uuid' => $draft->uuid, 'device' => $draft->deviceId, 'updatedAt' => $draft->updatedAt->format('d.m.Y H:i'),
-                ])->all();
-        }
-    }
-
+    /**
+     * Clear the filters and find all the device requests of the patient.
+     *
+     * @return void
+     */
     public function resetFilters(): void
     {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-
         $this->filters->reset();
         $this->reset('requesterEntitySearch');
         $this->search();
     }
 
-    protected function clearDetails(): void
+    /**
+     * Find the device requests by the filters from the first page.
+     *
+     * @return void
+     * @throws ValidationException
+     */
+    public function search(): void
     {
-        $this->reset(
-            'selected',
-            'selectedId',
-            'catalog',
-            'dispenses',
-            'dispenseDetails',
-            'dispensesLoaded',
-            'action',
-            'reasons',
-            'reason',
-            'reasonText',
-            'phone',
-            'phoneConfirmed',
-            'showSignatureModal',
-        );
+        $this->page = 1;
         $this->resetValidation();
+        $this->loadPage();
     }
 
-    public function search(bool $resetPage = true): void
-    {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-
-        abort_unless($this->person?->exists, 404);
-        $this->validate(['requesterEntitySearch' => 'nullable|string|max:500']);
-        $entitySearch = trim($this->requesterEntitySearch);
-        if ($entitySearch === '' || \Illuminate\Support\Str::isUuid($entitySearch)) {
-            $this->filters->parameters['requester_legal_entity'] = $entitySearch;
-        } else {
-            $matches = collect($this->legalEntityOptions)->filter(
-                fn(array $entity): bool => mb_strtolower($entity['name']) === mb_strtolower($entitySearch),
-            );
-            if ($matches->count() !== 1) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'requesterEntitySearch' => __('device-requests.labels.choose_entity_from_list'),
-                ]);
-            }
-            $this->filters->parameters['requester_legal_entity'] = $matches->first()['uuid'];
-        }
-        $filters = $this->filters->toQuery();
-
-        if (Auth::user()->cannot('viewAllForPatient', [DeviceRequestRequest::class, $this->person])) {
-            $requesterEntity = $filters['requester_legal_entity'] ?? '';
-            if ($requesterEntity !== '' && $requesterEntity !== $this->legalEntity->uuid) {
-                $message = __('device-requests.policy.patient_access_required');
-                $this->addError('requesterEntitySearch', $message);
-                $this->addError('filters.parameters.requester_legal_entity', $message);
-                Session::flash('error', $message);
-
-                return;
-            }
-
-            $filters['requester_legal_entity'] = $this->legalEntity->uuid;
-            $this->filters->parameters['requester_legal_entity'] = $this->legalEntity->uuid;
-            $this->requesterEntitySearch = $this->legalEntity->uuid;
-        }
-
-        if ($resetPage) {
-            $this->page = 1;
-            $this->clearDetails();
-        }
-
-        try {
-            $response = EHealth::deviceRequest()->getBySearchParams($this->person->uuid, $filters + ['page' => $this->page]);
-            $this->requests = $response->getData();
-            $this->totalPages = (int) ($response->getPaging()['total_pages'] ?? 1);
-        } catch (Throwable $exception) {
-            $this->requests = [];
-            $this->error($exception);
-        }
-    }
-
+    /**
+     * Open the page of the found device requests.
+     *
+     * @param  int  $page
+     * @return void
+     * @throws ValidationException
+     */
     public function goToPage(int $page): void
     {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-
         $this->page = max(1, min($this->totalPages, $page));
-        $this->search(false);
+        $this->loadPage();
     }
 
-    public function showDetails(string $id, bool $loadCatalog = true): void
+    /**
+     * Render the registry.
+     *
+     * @return View
+     */
+    public function render(): View
     {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-
-        $service = app(DeviceRequestLifecycleService::class);
-        abort_unless($this->person?->exists, 404);
-
-        $this->clearDetails();
-
-        try {
-            abort_unless(\Illuminate\Support\Str::isUuid($id), 404);
-            $response = EHealth::deviceRequest()->getById($this->person->uuid, $id);
-            $this->selected = $response->getData();
-            $this->selectedId = $id;
-            $this->catalog = [];
-            $this->phoneConfirmed = false;
-            $this->phone = data_get($response->getUrgent(), 'authentication_method_current.phone_number', '');
-            $modelId = data_get($this->selected, 'code_reference.identifier.value');
-
-            if ($modelId && $loadCatalog) {
-                $this->catalog = [EHealth::deviceDefinition()->getById($modelId)->getData()];
-            } else {
-                foreach ($this->selected['code']['coding'] ?? [] as $coding) {
-                    $labels = $service->dictionary($coding['system']);
-                    $models = $loadCatalog ? $service->collectPages(fn(int $page) => EHealth::deviceDefinition()->getMany([
-                        'classification_type_system' => $coding['system'], 'classification_type_code' => $coding['code'], 'is_active' => true, 'page' => $page,
-                    ])) : [];
-
-                    foreach ($models as $model) {
-                        $this->catalog[] = $model;
-                    }
-
-                    foreach ($this->selected['code']['coding'] as &$selectedCoding) {
-                        if ($selectedCoding['system'] === $coding['system'] && $selectedCoding['code'] === $coding['code']) {
-                            $selectedCoding['display'] = $labels[$coding['code']] ?? $coding['code'];
-                        }
-                    }
-                    unset($selectedCoding);
-                }
-            }
-        } catch (Throwable $exception) {
-            $this->selected = [];
-            $this->selectedId = null;
-            $this->error($exception);
-        }
+        return view('livewire.device-request.device-request-index', ['legalEntity' => legalEntity(), 'person' => $this->person]);
     }
 
-    public function startAction(string $action): void
+    /**
+     * Get the current page of the device requests from eHealth.
+     *
+     * @return void
+     * @throws ValidationException
+     */
+    protected function loadPage(): void
     {
-        abort_unless($this->selectedId !== null && $this->person?->exists && in_array($action, ['revoke', 'mark_in_error'], true), 404);
-        $service = app(DeviceRequestLifecycleService::class);
-        if (!$this->canPerform('device_request:' . $action)) {
+        abort_if($this->personId === null, 404);
+
+        $this->requests = [];
+        $this->selectRequesterEntity();
+        $filters = $this->filters->toQuery();
+
+        if (!$this->isRequesterAvailable()) {
             return;
         }
 
         try {
-            $service->assertTransition($service->details($this->person, $this->selectedId), $action);
-            $this->action = $action;
-            $this->reason = $this->reasonText = '';
-            $this->reasons = $service->dictionary($action === 'revoke' ? 'device_request_revoke_reasons' : 'device_request_mark_in_error_reasons');
-        } catch (Throwable $exception) {
-            $this->error($exception);
+            $response = EHealth::deviceRequest()->getBySearchParams($this->person->uuid, [
+                ...$filters,
+                ...array_filter(['requester_legal_entity' => $this->filters->parameters['requester_legal_entity']]),
+                'page' => $this->page,
+            ]);
+            $this->requests = $response->validate()
+                ->toBase()
+                ->map(static fn(DeviceRequestDetails $details): array => $details->all())
+                ->values()
+                ->all();
+            $this->totalPages = $response->getPaging()['total_pages'] ?? 1;
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while searching for device requests');
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Found device requests are not valid', ['errors' => $exception->errors()]);
+            Session::flash('error', __('device-requests.messages.invalid_response'));
         }
     }
 
-    public function openSignatureModal(): void
+    /**
+     * Set the filter by the legal entity from its name or UUID entered by the user.
+     *
+     * @return void
+     * @throws ValidationException
+     */
+    protected function selectRequesterEntity(): void
     {
-        try {
-            app(DeviceRequestLifecycleService::class)->actionContent($this->person, $this->legalEntity, $this->selectedId, $this->action, $this->reason, $this->reasonText);
-            $this->showSignatureModal = true;
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        }
-    }
+        $this->validate(['requesterEntitySearch' => ['nullable', 'string', 'max:500']]);
+        $search = trim($this->requesterEntitySearch);
 
-    public function sign(string $keyContainer = '', string $password = ''): void
-    {
-        $this->form->useSigningSecrets($keyContainer, $password);
-        $validated = $this->form->validate($this->form->signingRules());
+        if ($search === '' || Str::isUuid($search)) {
+            $this->filters->parameters['requester_legal_entity'] = $search;
 
-        try {
-            $service = app(DeviceRequestLifecycleService::class);
-            $content = $service->actionContent($this->person, $this->legalEntity, $this->selectedId, $this->action, $this->reason, $this->reasonText);
-            $signedData = signatureService()->signData($content, $validated['knedp'], $validated['keyContainer'], $validated['password'], (string) Auth::user()->party->taxId);
-            $this->selected = $service->submitAction($this->person, $this->legalEntity, $this->selectedId, $this->action, $signedData);
-            $this->action = '';
-            Session::flash('success', __('device-requests.messages.status_changed'));
-            $this->search(false);
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing device request action');
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        } finally {
-            $this->showSignatureModal = false;
-        }
-    }
-
-    public function complete(): void
-    {
-        try {
-            $this->selected = app(DeviceRequestLifecycleService::class)->submitAction($this->person, $this->legalEntity, $this->selectedId, 'complete');
-            Session::flash('success', __('device-requests.messages.completed'));
-            $this->search(false);
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        }
-    }
-
-    public function resendSms(): void
-    {
-        try {
-            app(DeviceRequestLifecycleService::class)->resendOnce($this->person, $this->legalEntity, $this->selectedId, $this->phoneConfirmed, $this->phone);
-            Session::flash('success', __('device-requests.messages.sms_resent'));
-            $this->phoneConfirmed = false;
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        }
-    }
-
-    public function loadDispenses(): void
-    {
-        if (!$this->canPerform('device_dispense:read')) {
             return;
         }
 
-        $service = app(DeviceRequestLifecycleService::class);
-        abort_unless($this->person?->exists, 404);
-        $this->validate(['selectedId' => 'required|uuid']);
-        $this->resetValidation();
-        $this->dispenses = $this->dispenseDetails = [];
-        $this->dispensesLoaded = false;
+        $matches = array_filter(
+            $this->legalEntityOptions,
+            static fn(array $entity): bool => mb_strtolower($entity['name']) === mb_strtolower($search),
+        );
 
-        try {
-            $this->dispenses = $service->collectPages(fn(int $page) => EHealth::deviceRequest()->getDispenses($this->person->uuid, ['based_on' => $this->selectedId, 'page' => $page]));
-            $this->dispensesLoaded = true;
-        } catch (Throwable $exception) {
-            $this->error($exception);
+        if (count($matches) !== 1) {
+            throw ValidationException::withMessages([
+                'requesterEntitySearch' => __('device-requests.labels.choose_entity_from_list'),
+            ]);
         }
+
+        $this->filters->parameters['requester_legal_entity'] = array_first($matches)['uuid'];
     }
 
-    public function showDispense(string $id): void
+    /**
+     * Limit the search to the current legal entity when the user has no access to the medical data of the patient.
+     *
+     * @return bool False when another legal entity is selected without the access
+     */
+    protected function isRequesterAvailable(): bool
     {
-        if (!$this->canPerform('device_dispense:read')) {
-            return;
+        $selected = $this->filters->parameters['requester_legal_entity'];
+
+        if ($selected === legalEntity()->uuid || $this->hasPatientAccess()) {
+            return true;
         }
 
-        abort_unless(\Illuminate\Support\Str::isUuid($id), 404);
-        $this->validate(['selectedId' => 'required|uuid']);
-        abort_unless($this->person?->exists, 404);
-        $this->dispenseDetails = [];
-        $this->resetValidation();
-
-        try {
-            $record = EHealth::deviceRequest()->getDispense($this->person->uuid, $id)->getData();
-            abort_unless(data_get($record, 'based_on.identifier.value') === $this->selectedId || collect($record['based_on'] ?? [])->contains(fn($reference) => data_get($reference, 'identifier.value') === $this->selectedId), 404);
-            $this->dispenseDetails = $record;
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        }
-    }
-
-    public function printout(): void
-    {
-        if (!$this->canPerform('device_request:read')) {
-            return;
-        }
-
-        abort_unless($this->person?->exists, 404);
-        $this->validate(['selectedId' => 'required|uuid']);
-        $this->resetValidation();
-
-        try {
-            $html = app(DeviceRequestLifecycleService::class)->printoutHtml($this->person, $this->selectedId);
-            $this->dispatch('print-device-request', html: $html);
-        } catch (Throwable $exception) {
-            $this->error($exception);
-        }
-    }
-
-    protected function canPerform(string $scope): bool
-    {
-        if (Auth::user()->cannot('perform', [DeviceRequestRequest::class, $scope])) {
-            Session::flash('error', __('device-requests.policy.perform'));
+        if ($selected !== '') {
+            $message = __('device-requests.policy.patient_access_required');
+            $this->addError('requesterEntitySearch', $message);
+            $this->addError('filters.parameters.requester_legal_entity', $message);
+            Session::flash('error', $message);
 
             return false;
         }
 
+        $this->filters->parameters['requester_legal_entity'] = legalEntity()->uuid;
+        $this->requesterEntitySearch = legalEntity()->uuid;
+
         return true;
     }
 
-    private function error(Throwable $exception): void
+    /**
+     * Whether a declaration or an approval opens the medical data of the patient to the user.
+     *
+     * @return bool
+     */
+    protected function hasPatientAccess(): bool
     {
-        if ($exception instanceof EHealthException || $exception instanceof EHealthConnectionException) {
-            $exception->handle('Error while processing a device request action');
-
-            return;
-        }
-
-        if ($exception instanceof \Illuminate\Validation\ValidationException) {
-            $this->setErrorBag($exception->validator->errors());
-        } else {
-            report($exception);
-        }
-        Session::flash('error', $exception->getMessage());
-    }
-
-    public function render()
-    {
-        return view('livewire.device-request.device-request-index', [
-            'legalEntity' => $this->legalEntity,
-            'person' => $this->person,
-            'legalEntityNames' => collect($this->legalEntityOptions)->pluck('name', 'uuid')->all(),
-        ]);
+        return Declaration::accessGrantedTo(Auth::user(), $this->person, legalEntity())->exists()
+            || Approval::accessGrantedTo(Auth::user(), $this->person, legalEntity())->exists();
     }
 }

@@ -8,7 +8,6 @@ use App\Classes\eHealth\Api\Patient\ServiceRequest;
 use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestGetMany;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -26,16 +25,6 @@ class ServiceRequestFhirApiTest extends TestCase
         parent::setUp();
         config()->set('ehealth.api.domain', 'https://ehealth.invalid');
         Http::preventStrayRequests();
-    }
-
-    public function test_create_content_excludes_server_metadata_and_preserves_quantity(): void
-    {
-        $content = (new ServiceRequestMapper())->createContent($this->resource());
-        $this->assertSame(1.23456789, $content['quantity']['value']);
-        $this->assertArrayNotHasKey('remaining_quantity', $content);
-        $this->assertArrayNotHasKey('remote_extension', $content);
-        $this->assertArrayNotHasKey('service_request', $content);
-        $this->assertCount(2, $content['based_on']);
     }
 
     public function test_recall_sends_the_signed_content_unchanged(): void

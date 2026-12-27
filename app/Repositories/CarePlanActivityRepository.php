@@ -410,11 +410,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $activity ? $this->presentForUi($activity) : null;
     }
 
-    public function getByCarePlanId(int $carePlanId)
-    {
-        return CarePlanActivity::whereCarePlanId($carePlanId)->with(self::FHIR_RELATIONS)->get()->map(fn (CarePlanActivity $activity): CarePlanActivity => $this->presentForUi($activity));
-    }
-
     public function create(array $data): CarePlanActivity
     {
         $input = Arr::toCamelCase($data);
@@ -429,16 +424,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         $this->saveForm($data, $plan, $activity->id);
 
         return true;
-    }
-
-    public function updateById(int $id, array $data): bool
-    {
-        $activity = CarePlanActivity::find($id);
-        if (!$activity) {
-            return false;
-        }
-
-        return $this->update($activity, $data);
     }
 
     /**
@@ -472,11 +457,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         })->with(self::FHIR_RELATIONS)->first();
 
         return $activity ? $this->presentForUi($activity) : null;
-    }
-
-    public function loadActivities(CarePlan $plan): void
-    {
-        $plan->loadMissing('activities');
     }
 
     public function submissionStates(CarePlanActivity $activity): array
@@ -515,35 +495,5 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $forDisplay && $kind === 'medication_request'
             ? app(\App\Repositories\MedicalEvents\MedicationRequestRepository::class)->carePlanDocumentsForDisplay($records)
             : $records;
-    }
-
-    /**
-     * @param  callable(int): float  $issuedSum
-     */
-    public function assertCanIssue(int $activityId, float $qty, callable $issuedSum): CarePlanActivity
-    {
-        return $this->storageTransaction(function () use ($activityId, $qty, $issuedSum): CarePlanActivity {
-            $activity = CarePlanActivity::with(self::FHIR_RELATIONS)
-                ->whereKey($activityId)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $activity = $this->presentForUi($activity);
-            $cap = $activity->quantity;
-            if ($cap === null || $cap === '') {
-                return $activity;
-            }
-
-            $issued = max(0.0, (float) $issuedSum($activity->id));
-            $remaining = max(0.0, (float) $cap - $issued);
-
-            if ($qty > $remaining + 0.0001) {
-                throw new \InvalidArgumentException(__('care-plan.activity_issue_exceeds_remaining', [
-                    'remaining' => $remaining,
-                ]));
-            }
-
-            return $activity->unsetRelations();
-        });
     }
 }

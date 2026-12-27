@@ -412,19 +412,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return Fhir::carePlan()->toFhir($data, ['timezone' => config('app.timezone')]);
     }
 
-    public function assertFhirStorageReady(bool $beforeSubmission = false): void
-    {
-        $this->assertStorageSchema([
-            'care_plans' => ['author_reference_id', 'terms_of_service_concept_id', 'subject_reference_id', 'status_reason_id', 'details_synced_at', 'based_on_id', 'part_of_id'],
-            'care_plan_activities' => ['care_plan_reference_id', 'details_synced_at'],
-            'care_plan_contributors' => ['care_plan_id', 'identifier_id', 'position'],
-            'care_plan_activity_authors' => ['activity_id', 'identifier_id', 'position'],
-            'care_plan_activity_reason_codes' => ['activity_id', 'concept_id', 'position'],
-            'care_plan_activity_goal_concepts' => ['activity_id', 'concept_id', 'position'],
-            'care_plan_activity_outcome_concepts' => ['activity_id', 'concept_id', 'position'],
-        ], $beforeSubmission ? 'clinical-storage.submission_update_required' : 'clinical-storage.update_required');
-    }
-
     /** Store a complete, normalized resource. This method performs no remote requests. */
     public function storeResource(array $resource, int $personId, int $legalEntityId, ?int $localId = null): CarePlan
     {
@@ -615,13 +602,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         $this->saveForm($data, $carePlan->personId, $carePlan->legalEntityId, $carePlan->id);
 
         return true;
-    }
-
-    public function resolveEHealthPeriodBounds(CarePlan $carePlan): array
-    {
-        $period = $this->getResource($carePlan->id)['period'] ?? [];
-
-        return ['start' => isset($period['start']) ? CarbonImmutable::parse($period['start'], 'UTC') : null, 'end' => isset($period['end']) ? CarbonImmutable::parse($period['end'], 'UTC') : null];
     }
 
     public function availableGrounds(int $personId): array

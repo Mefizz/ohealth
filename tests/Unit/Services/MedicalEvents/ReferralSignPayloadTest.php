@@ -15,12 +15,10 @@ use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Fhir;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
-use InvalidArgumentException;
 use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
@@ -110,13 +108,10 @@ class ReferralSignPayloadTest extends TestCase
     {
         $groupId = (string) Str::uuid();
         $record = $this->createDraft(['service_id' => $groupId, 'service_type' => 'service_group', 'quantity' => 2]);
-        $resource = Repository::serviceRequest()->getResource($record);
-        $content = Fhir::serviceRequest()->createContent($resource);
+        $resource = $this->serviceRequestResource($record);
 
         $this->assertSame($groupId, data_get($resource, 'code.identifier.value'));
         $this->assertSame('service_group', data_get($resource, 'code.identifier.type.coding.0.code'));
-        $this->assertSame($groupId, data_get($content, 'code.identifier.value'));
-        $this->assertSame('service_group', data_get($content, 'code.identifier.type.coding.0.code'));
     }
 
     public function test_draft_keeps_subsecond_occurrence(): void
@@ -124,32 +119,7 @@ class ReferralSignPayloadTest extends TestCase
         $period = ['start' => '2026-11-01T10:20:30.123456Z', 'end' => '2026-11-02T10:20:30.654321Z'];
         $record = $this->createDraft(['started_at' => $period['start'], 'ended_at' => $period['end'], 'quantity' => 1.25]);
 
-        $this->assertSame($period, Repository::serviceRequest()->getResource($record)['occurrencePeriod']);
-    }
-
-    public function test_legacy_draft_is_not_read_without_its_conversion(): void
-    {
-        $record = $this->createDraft();
-        $record->forceFill(['detailsSyncedAt' => null])->save();
-        $this->expectException(InvalidArgumentException::class);
-        Repository::serviceRequest()->getResource($record);
-    }
-
-    public function test_recoverable_draft_conversion_is_explicit_and_repeatable(): void
-    {
-        $record = $this->createDraft();
-        $record->forceFill(['detailsSyncedAt' => null, 'quantity' => null])->save();
-        $repo = Repository::serviceRequest();
-        $preflight = $repo->backfillResources($this->person->id);
-        $this->assertSame([], $preflight['errors']);
-        $this->assertSame(0, $preflight['converted']);
-        $this->assertNull($record->fresh()->detailsSyncedAt);
-        $this->assertSame(1, $repo->backfillResources($this->person->id, true)['converted']);
-        $resource = $repo->getResource($record->id);
-        $this->assertSame($record->uuid, $resource['id']);
-        $this->assertSame($this->employee->uuid, data_get($resource, 'requesterEmployee.identifier.value'));
-        $this->assertSame(0, $repo->backfillResources($this->person->id, true)['converted']);
-        $this->assertSame($resource, $repo->getResource($record->id));
+        $this->assertSame($period, $this->serviceRequestResource($record)['occurrencePeriod']);
     }
 
     /**
@@ -196,13 +166,11 @@ class ReferralSignPayloadTest extends TestCase
         $this->assertSame($this->employee->id, $record->employeeId);
         $this->assertSame($this->employee->uuid, $record->requesterEmployee->value);
         $this->assertSame($this->legalEntity->uuid, $record->requesterLegalEntity->value);
-        $resource = $repository->getResource($record);
+        $resource = $this->serviceRequestResource($record);
         $this->assertSame('employee', data_get($resource, 'requesterEmployee.identifier.type.coding.0.code'));
-        $signing = Fhir::serviceRequest()->createContent($resource);
-        $this->assertSame($this->employee->uuid, data_get($signing, 'requester_employee.identifier.value'));
         $link = $repository->beginSubmission($record, ['status' => 'active']);
         RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'processed', 'result' => ['id' => $uuid, 'status' => 'active', 'request_number' => 'synthetic-referral']]);
         $this->assertSame($this->employee->id, $record->fresh()->employeeId);
-        $this->assertSame($resource['requesterEmployee'], $repository->getResource($record->fresh())['requesterEmployee']);
+        $this->assertSame($resource['requesterEmployee'], $this->serviceRequestResource($record->fresh())['requesterEmployee']);
     }
 }

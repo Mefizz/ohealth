@@ -129,7 +129,7 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     {
         $repo = app(MedicationRequestRepository::class);
 
-        $repo->store([
+        $this->storeRecord([
             'uuid' => (string) Str::uuid(),
             'employee_id' => $this->employee->id,
             'status' => 'active',
@@ -137,12 +137,10 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 2,
             'started_at' => '2026-01-10',
             'ended_at' => '2026-02-10',
-            'intent' => 'order',
-            'category' => 'community',
             'source' => MedicationRequestRequest::SOURCE_LOCAL,
-        ], $this->person->id);
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
-        $repo->store([
+        $this->storeRecord([
             'uuid' => (string) Str::uuid(),
             'employee_id' => $this->employee->id,
             'status' => 'draft',
@@ -150,10 +148,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 1,
             'started_at' => '2026-03-01',
             'ended_at' => '2026-03-20',
-            'intent' => 'order',
-            'category' => 'community',
             'source' => MedicationRequestRequest::SOURCE_LOCAL,
-        ], $this->person->id);
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
         $this->storeRecord(['status' => 'active', 'medication_qty' => 1]);
 
@@ -179,7 +175,7 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     public function test_registry_row_maps_payload_name_and_camel_case_fields(): void
     {
         $uuid = (string) Str::uuid();
-        app(MedicationRequestRepository::class)->store([
+        $this->storeRecord([
             'uuid' => $uuid,
             'employee_id' => $this->employee->id,
             'status' => 'active',
@@ -188,8 +184,6 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 7,
             'started_at' => '2026-08-12',
             'ended_at' => '2026-09-11',
-            'intent' => 'order',
-            'category' => 'community',
             'ehealth_payload' => [
                 'category' => 'community',
                 'medication_info' => [
@@ -199,7 +193,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
                     'name' => 'Рецептурні лікарські засоби',
                 ],
             ],
-        ], $this->person->id);
+            'source' => MedicationRequestRequest::SOURCE_LOCAL,
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
         $rows = app(MedicationRequestRepository::class)->searchByPersonId($this->person->id, [
             'source' => MedicationRequestRequest::SOURCE_LOCAL,

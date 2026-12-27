@@ -22,7 +22,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as ClientResponse;
@@ -31,7 +30,6 @@ use Livewire\Livewire;
 use Mockery;
 use Mockery\MockInterface;
 use Tests\Concerns\BuildsDeviceRequestResponses;
-use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
 use Tests\Concerns\MocksBasicDictionaries;
@@ -41,7 +39,6 @@ use Tests\TestCase;
 class ReferralLifecycleTest extends TestCase
 {
     use BuildsDeviceRequestResponses;
-    use BuildsServiceRequestResponses;
     use CreatesFhirRequestIdentifiers;
     use DatabaseTransactions;
     use StoresServiceRequests;
@@ -298,139 +295,6 @@ class ReferralLifecycleTest extends TestCase
         $this->assertSame($this->encounter->uuid, $device->context->value);
     }
 
-    public function test_can_map_to_fhir_payloads(): void
-    {
-        $serviceMapper = new ServiceRequestMapper();
-
-        $serviceData = [
-            'uuid' => (string) Str::uuid(),
-            'status' => 'draft',
-            'intent' => 'order',
-            'service_id' => '59300-00',
-            'quantity' => 2.0,
-            'category' => 'procedure',
-            'based_on_uuid' => $this->serviceActivity->uuid,
-            'priority' => 'routine',
-            'note' => 'Service note',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ];
-
-        $uuids = [
-            'person_uuid' => $this->person->uuid,
-            'encounter_uuid' => $this->encounter->uuid,
-            'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => (string) Str::uuid()
-        ];
-
-        $serviceFhir = $serviceMapper->toFhir($serviceData, $uuids);
-
-        // ServiceRequest assertions
-        $this->assertEquals($serviceData['uuid'], $serviceFhir['id']);
-        $this->assertEquals('draft', $serviceFhir['status']);
-        $this->assertEquals('59300-00', $serviceFhir['code']['identifier']['value']);
-        $this->assertEquals($this->serviceActivity->uuid, $serviceFhir['basedOn'][0]['identifier']['value']);
-        $this->assertEquals(2, $serviceFhir['quantity']['value']);
-    }
-
-    public function test_can_map_to_prequalify_payloads(): void
-    {
-        $serviceMapper = new ServiceRequestMapper();
-
-        $carePlanUuid = $this->serviceActivity->carePlan->uuid;
-
-        $serviceData = [
-            'service_id' => '59300-00',
-            'quantity' => 2.0,
-            'intent' => 'order',
-            'category' => 'procedure',
-            'program_id' => 'program-uuid',
-            'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-            'supporting_info' => [
-                ['type' => 'condition', 'uuid' => (string) Str::uuid()],
-            ],
-        ];
-
-        $uuids = [
-            'person_uuid' => $this->person->uuid,
-            'encounter_uuid' => $this->encounter->uuid,
-            'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => $this->employee->legalEntity->uuid,
-        ];
-
-        $servicePrequalify = $serviceMapper->toPrequalifyPayload(
-            $serviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->serviceActivity->uuid
-        );
-
-        $this->assertArrayHasKey('service_request', $servicePrequalify);
-        $this->assertEquals('active', $servicePrequalify['service_request']['status']);
-        $this->assertEquals('59300-00', $servicePrequalify['service_request']['code']['identifier']['value']);
-        $this->assertEquals($carePlanUuid, $servicePrequalify['service_request']['based_on'][0]['identifier']['value']);
-        $this->assertArrayNotHasKey('patient', $servicePrequalify['service_request']);
-        $this->assertArrayHasKey('quantity', $servicePrequalify['service_request']);
-        $this->assertArrayHasKey('programs', $servicePrequalify);
-    }
-
-    public function test_can_map_to_create_signed_payloads(): void
-    {
-        $serviceMapper = new ServiceRequestMapper();
-
-        $carePlanUuid = $this->serviceActivity->carePlan->uuid;
-        $requestUuid = (string) Str::uuid();
-
-        $serviceData = [
-            'uuid' => $requestUuid,
-            'service_id' => '59300-00',
-            'quantity' => 2.0,
-            'intent' => 'order',
-            'category' => 'procedure',
-            'program_id' => 'program-uuid',
-            'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ];
-
-        $uuids = [
-            'person_uuid' => $this->person->uuid,
-            'encounter_uuid' => $this->encounter->uuid,
-            'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => $this->employee->legalEntity->uuid,
-        ];
-
-        $serviceSigned = $serviceMapper->toCreateSignedPayload(
-            $serviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->serviceActivity->uuid
-        );
-
-        $this->assertEquals($requestUuid, $serviceSigned['service_request']['id']);
-        $this->assertEquals('active', $serviceSigned['service_request']['status']);
-        $this->assertArrayNotHasKey('authored_on', $serviceSigned['service_request']);
-        $this->assertArrayHasKey('programs', $serviceSigned);
-
-        $serviceSignContent = $serviceMapper->toCreateSignedContent(
-            $serviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->serviceActivity->uuid
-        );
-
-        $this->assertArrayNotHasKey('authored_on', $serviceSignContent);
-        $this->assertEquals($requestUuid, $serviceSignContent['id']);
-        $this->assertArrayNotHasKey('service_request', $serviceSignContent);
-        $this->assertArrayHasKey('requester_employee', $serviceSignContent);
-        $this->assertArrayNotHasKey('programs', $serviceSignContent);
-        $this->assertArrayHasKey('program', $serviceSignContent);
-        $this->assertSame('program-uuid', $serviceSignContent['program']['identifier']['value']);
-        $this->assertSame('medical_program', $serviceSignContent['program']['identifier']['type']['coding'][0]['code']);
-    }
-
     public function test_mock_api_create_and_sign_lifecycle(): void
     {
         $mockServiceApi = Mockery::mock(ServiceRequestApi::class)->makePartial();
@@ -548,7 +412,7 @@ class ReferralLifecycleTest extends TestCase
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
         $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
-            ...Repository::serviceRequest()->getResource(ServiceRequestRequest::whereUuid($draftUuid)->firstOrFail()),
+            ...$this->serviceRequestResource(ServiceRequestRequest::whereUuid($draftUuid)->firstOrFail()),
             'status' => 'active',
             'requisition' => 'SR-12345678',
         ]));

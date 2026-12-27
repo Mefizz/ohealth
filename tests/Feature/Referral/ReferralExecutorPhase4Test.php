@@ -27,7 +27,6 @@ use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
@@ -39,14 +38,14 @@ use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
-use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Support\ServiceRequestIndexFixture;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class ReferralExecutorPhase4Test extends TestCase
 {
-    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
+    use StoresServiceRequests;
 
     public function test_search_results_display_initials_age_and_priority_for_both_program_states(): void
     {
@@ -172,11 +171,10 @@ class ReferralExecutorPhase4Test extends TestCase
         $plan = \App\Models\CarePlan::create(['uuid' => (string) Str::uuid(), 'person_id' => $this->person->id, 'author_id' => $this->employee->id, 'legal_entity_id' => $this->legalEntity->id, 'period_start' => '2026-10-01', 'title' => 'Synthetic scope plan', 'status' => 'active', 'managing_organization_id' => $organization->id]);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/ServiceRequest/resource.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['basedOn'][0]['identifier']['value'] = $plan->uuid;
-        $repo = app(\App\Repositories\MedicalEvents\ServiceRequestRequestRepository::class);
-        $record = $repo->storeResource($resource, $this->person->id);
+        $record = $this->storeServiceRequestResource($resource, $this->person->id);
         $this->assertTrue(ServiceRequestRequest::basedOnCarePlanOfLegalEntity($this->person)->whereKey($record->id)->exists());
         $resource['basedOn'][0]['identifier']['type']['coding'][0]['code'] = 'encounter';
-        $repo->storeResource($resource, $this->person->id);
+        $this->storeServiceRequestResource($resource, $this->person->id);
         $this->assertFalse(ServiceRequestRequest::basedOnCarePlanOfLegalEntity($this->person)->whereKey($record->id)->exists());
         $legacy = $this->createActiveReferral();
         $legacy->forceFill(['basedOnId' => Identifier::create(['value' => $plan->uuid])->id])->save();
@@ -923,40 +921,6 @@ class ReferralExecutorPhase4Test extends TestCase
             ->assertSee(__('care-plan.referral_complete_emz_empty'))
             ->assertDontSee('(encounter)')
             ->assertDontSee('incoming_referral');
-    }
-
-    public function test_mapper_includes_author_optional_fields(): void
-    {
-        $mapper = new ServiceRequestMapper();
-        $authUuid = (string) Str::uuid();
-        $conditionUuid = (string) Str::uuid();
-
-        $payload = $mapper->toPrequalifyPayload(
-            [
-                'service_id' => '59300-00',
-                'intent' => 'order',
-                'category' => 'procedure',
-                'quantity' => 1,
-                'priority' => 'routine',
-                'patient_instruction' => 'Підготуватися натще',
-                'inform_with' => "{$authUuid}|OTP|+380501112233",
-                'reason_reference' => [
-                    ['type' => 'condition', 'uuid' => $conditionUuid],
-                ],
-            ],
-            [
-                'person_uuid' => $this->person->uuid,
-                'employee_uuid' => $this->employee->uuid,
-                'legal_entity_uuid' => $this->legalEntity->uuid,
-                'encounter_uuid' => (string) Str::uuid(),
-            ]
-        );
-
-        $sr = $payload['service_request'];
-        $this->assertSame('Підготуватися натще', $sr['patient_instruction']);
-        $this->assertSame(['auth_method_id' => $authUuid], $sr['inform_with']);
-        $this->assertSame($conditionUuid, $sr['reason_reference'][0]['identifier']['value']);
-        $this->assertSame('condition', $sr['reason_reference'][0]['identifier']['type']['coding'][0]['code']);
     }
 
     private function finishedEncounterForReferral(ServiceRequestRequest $record): Encounter

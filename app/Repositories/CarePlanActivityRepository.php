@@ -465,15 +465,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $this->presentForUi(CarePlanActivity::whereCarePlanId($carePlanId)->with([...self::FHIR_RELATIONS, 'author.party', 'carePlan.person'])->findOrFail($id));
     }
 
-    public function findOwnedByUuid(int $carePlanId, ?string $uuid): CarePlanActivity
-    {
-        if (!$uuid) {
-            throw (new \Illuminate\Database\Eloquent\ModelNotFoundException())->setModel(CarePlanActivity::class);
-        }
-
-        return $this->presentForUi(CarePlanActivity::whereCarePlanId($carePlanId)->whereUuid($uuid)->with(self::FHIR_RELATIONS)->firstOrFail());
-    }
-
     public function findForPatient(string $uuid, int $personId, ?int $legalEntityId = null): ?CarePlanActivity
     {
         $activity = CarePlanActivity::whereUuid($uuid)->whereHas('carePlan', function ($query) use ($personId, $legalEntityId): void {

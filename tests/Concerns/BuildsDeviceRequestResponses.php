@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Concerns;
 
+use App\Classes\eHealth\Api\Patient\DeviceRequest;
 use App\Classes\eHealth\EHealthRequest;
+use App\Classes\eHealth\EHealthResponse;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -75,6 +78,25 @@ trait BuildsDeviceRequestResponses
     protected function deviceReference(string $type, string $uuid): array
     {
         return ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $type]]], 'value' => $uuid]];
+    }
+
+    /**
+     * Response of eHealth validated as the client of device requests does it: a list of device requests or one of them.
+     * The fields left out are filled with the documented ones.
+     */
+    protected function deviceRequestResponse(array $data, int $totalPages = 1): EHealthResponse
+    {
+        $complete = fn(array $record): array => $this->deviceRequestResource($record);
+        $body = array_is_list($data)
+            ? ['data' => array_map($complete, $data), 'paging' => ['page_number' => 1, 'total_pages' => $totalPages, 'total_entries' => count($data)]]
+            : ['data' => $complete($data)];
+        $method = array_is_list($data) ? 'validateMany' : 'validateResponse';
+
+        return new EHealthResponse(
+            new Response(200, [], json_encode($body, JSON_THROW_ON_ERROR)),
+            static fn(EHealthResponse $response): mixed => (fn(): mixed => $this->{$method}($response))
+                ->call(new DeviceRequest(Http::getFacadeRoot())),
+        );
     }
 
     /**

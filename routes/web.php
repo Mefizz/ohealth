@@ -77,6 +77,7 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
+use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Repositories\Repository;
 use Illuminate\Http\RedirectResponse;
@@ -253,7 +254,9 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
 
             // --- Device Requests (Медичні Вироби) ---
             Route::get('/device-requests', DeviceRequestIndex::class)
-                ->can('viewAny', DeviceRequestRequest::class)->name('device-requests.index');
+                ->can('viewAny', DeviceRequestRequest::class)
+                ->can('viewAny', Person::class)
+                ->name('device-requests.index');
 
             // --- Group of Contracts (Already signed/active) ---
             Route::prefix('contract')->name('contract.')->group(function () {

@@ -11,11 +11,13 @@ use App\Classes\eHealth\Api\Person as PersonApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\CarePlanStatus;
 use App\Enums\Person\ApprovalStatus;
+use App\Enums\Person\DeviceRequestStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanShow;
+use App\Livewire\DeviceRequestRequest\DeviceRequestRequestSubmission;
 use App\Livewire\Dictionary\ServiceCatalog;
 use App\Livewire\Person\Records\PatientApproval;
 use App\Livewire\ServiceRequestRequest\CarePlanServiceRequestRequest;
@@ -55,6 +57,7 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsDeviceRequestResponses;
 use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirCarePlans;
@@ -63,6 +66,7 @@ use Tests\TestCase;
 
 class CarePlanShowActionsTest extends TestCase
 {
+    use BuildsDeviceRequestResponses;
     use BuildsServiceRequestResponses;
     use CreatesFhirCarePlans;
 
@@ -268,15 +272,15 @@ class CarePlanShowActionsTest extends TestCase
         ]);
         $this->mock(DeviceRequestApi::class)->shouldNotReceive('getById');
 
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('syncDeviceRequest', $uuid)
-            ->assertSee(__('care-plan.document_context_unavailable'))
+        Livewire::test(DeviceRequestRequestSubmission::class, ['personId' => $plan->personId])
+            ->call('sync', $uuid)
+            ->assertSee(__('referrals.messages.action_unavailable'))
             ->assertNotDispatched('flashMessage');
         $this->assertSame('new', $device->fresh()->status);
         $this->assertSame($otherPerson->id, $device->fresh()->personId);
     }
 
-    public function test_device_request_is_updated_from_ehealth_and_the_changes_are_shown(): void
+    public function test_device_request_is_updated_from_ehealth_and_starts_its_activity(): void
     {
         $this->actingAs($this->user);
         $plan = $this->makeSignedNewPlan();
@@ -290,17 +294,22 @@ class CarePlanShowActionsTest extends TestCase
             'status' => 'new', 'device_id' => (string) Str::uuid(), 'quantity' => 1,
             'based_on_id' => Identifier::create(['value' => $activity->uuid])->id,
         ]);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn([
-            'id' => $device->uuid, 'status' => 'active', 'requisition' => '0000-AAAA-BBBB-CCCC', 'quantity' => ['value' => 1],
+        $response = $this->deviceRequestResponse([
+            'id' => $device->uuid, 'requisition' => '0000-AAAA-BBBB-CCCC',
+            'subject' => $this->deviceReference('patient', $this->person->uuid),
+            'requester' => $this->deviceReference('employee', $this->employee->uuid),
+            'based_on' => [
+                $this->deviceReference('care_plan', $plan->uuid),
+                $this->deviceReference('activity', $activity->uuid),
+            ],
         ]);
         $this->mock(DeviceRequestApi::class)->shouldReceive('getById')->once()
             ->with($this->person->uuid, $device->uuid)->andReturn($response);
 
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('syncDeviceRequest', $device->uuid)
-            ->assertSee('номер: — → 0000-AAAA-BBBB-CCCC')
-            ->assertDontSee('кількість: 1');
+        Livewire::test(DeviceRequestRequestSubmission::class, ['personId' => $plan->personId])
+            ->call('sync', $device->uuid)
+            ->assertDispatched('device-request-updated')
+            ->assertSee(DeviceRequestStatus::ACTIVE->label());
 
         $this->assertSame('active', $device->fresh()->status);
         $this->assertSame('0000-AAAA-BBBB-CCCC', $device->fresh()->requestNumber);

@@ -5,26 +5,30 @@ declare(strict_types=1);
 namespace Tests\Feature\DeviceRequest;
 
 use App\Enums\Status;
+use App\Livewire\DeviceRequestRequest\PatientDeviceRequestRequestCreate;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Policies\DeviceRequestRequestPolicy;
-use App\Repositories\MedicalEvents\Repository;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
+use Tests\Concerns\CachesDeviceDictionaries;
 use Tests\TestCase;
 
 class DeviceRequestEncounterSelectionTest extends TestCase
 {
+    use CachesDeviceDictionaries;
     use DatabaseTransactions;
 
     private User $user;
@@ -46,6 +50,7 @@ class DeviceRequestEncounterSelectionTest extends TestCase
 
     public function test_today_list_includes_another_active_position_of_the_same_party_without_a_pivot(): void
     {
+        $this->cacheDeviceDictionaries();
         $first = $this->employee();
         $this->user->employees()->attach($first);
         $performer = $this->employee();
@@ -59,9 +64,8 @@ class DeviceRequestEncounterSelectionTest extends TestCase
         $this->encounter($this->employee(['is_active' => false]));
         $this->encounter($this->employee(['employee_type' => 'RECEPTIONIST']));
 
-        $choices = Repository::deviceRequest()->eligibleEncounters($this->person, $this->user, $this->legalEntity);
-
-        $this->assertSame([$encounter->id], $choices->pluck('id')->all());
+        Livewire::test(PatientDeviceRequestRequestCreate::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
+            ->assertSet('encounters', static fn (array $choices): bool => array_column($choices, 'id') === [$encounter->id]);
         $selected = app(DeviceRequestRequestPolicy::class)->employee($this->user, 'device_request:write', $performer->uuid);
         $this->assertSame($performer->id, $selected->id);
     }
@@ -88,7 +92,7 @@ class DeviceRequestEncounterSelectionTest extends TestCase
             }
         }
 
-        $drafts = Repository::deviceRequest()->draftsForPatientUser($this->person->id, $this->user, $this->legalEntity);
+        $drafts = DeviceRequestRequest::forPerson($this->person->id)->draftedBy($this->user, $this->legalEntity)->get();
 
         $this->assertEqualsCanonicalizing($ownDrafts, $drafts->pluck('id')->all());
     }
@@ -107,11 +111,19 @@ class DeviceRequestEncounterSelectionTest extends TestCase
         ], $attributes));
     }
 
+    private function episode(Person $person): Episode
+    {
+        return Episode::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'status' => 'active', 'name' => 'Епізод',
+            'managing_organization_id' => Identifier::create(['value' => $this->legalEntity->uuid])->id,
+        ]);
+    }
+
     private function encounter(Employee $employee, ?string $end = null, string $status = 'finished', ?Person $person = null): Encounter
     {
         $encounter = Encounter::create([
             'uuid' => (string) Str::uuid(), 'person_id' => ($person ?? $this->person)->id, 'status' => $status,
-            'episode_id' => Identifier::create(['value' => (string) Str::uuid()])->id,
+            'episode_id' => Identifier::create(['value' => $this->episode($person ?? $this->person)->uuid])->id,
             'performer_id' => Identifier::create(['value' => $employee->uuid])->id,
             'class_id' => Coding::create(['code' => 'AMB', 'system' => 'eHealth/encounter_classes'])->id,
             'type_id' => CodeableConcept::create()->id,

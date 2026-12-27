@@ -8,6 +8,7 @@ use App\Contracts\SubmittedToEHealth;
 use App\Enums\JobStatus;
 use App\Enums\Person\AuthenticationMethod;
 use App\Enums\Person\DeviceRequestStatus;
+use App\Enums\User\Role;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\EhealthLink;
@@ -206,6 +207,24 @@ class DeviceRequestRequest extends Model implements SubmittedToEHealth
     protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
     {
         return $query->whereHas('employee', static fn (Builder $employee): Builder => $employee->whereLegalEntityId($legalEntity->id));
+    }
+
+    /**
+     * Filter drafts of device requests the user has prepared as a doctor or a specialist of the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function draftedBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereStatus(DeviceRequestStatus::DRAFT->value)
+            ->whereNotNull('request_payload')
+            ->whereHas('employee', static fn (Builder $employee): Builder => $employee
+                ->forUserInLegalEntity($user, $legalEntity)
+                ->whereIn('employee_type', [Role::DOCTOR->value, Role::SPECIALIST->value]));
     }
 
     /**

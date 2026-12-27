@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace Tests\Unit\Services\MedicalEvents;
 
 use App\Classes\eHealth\Api\Patient\DeviceRequest;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
+use App\Classes\eHealth\EHealth;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class DeviceRequestPrescribingTest extends TestCase
@@ -27,29 +26,11 @@ class DeviceRequestPrescribingTest extends TestCase
         })->call($factory));
         $api->preventStrayRequests();
         $this->instance(\App\Classes\eHealth\Api\MedicalProgram::class, $api);
-        $program = app(DeviceRequestLifecycleService::class)->program($programId);
+        $program = EHealth::medicalProgram()->asMis()->getById($programId)->getData();
         $this->assertSame($programId, $program['id']);
         Http::assertSent(fn (Request $request): bool => $request->url() === 'https://ehealth.example/api/medical_programs/'.$programId
             && $request->hasHeader('Authorization', 'Bearer mis-token') && $request->hasHeader('API-key', 'mis-api-key'));
         $this->assertSame('doctor-token', session('userBearer'));
-    }
-
-    public function test_request_with_quantity_cannot_be_manually_completed(): void
-    {
-        $this->expectException(ValidationException::class);
-        app(DeviceRequestLifecycleService::class)->assertTransition(['status' => 'active', 'quantity' => ['value' => 50]], 'complete');
-    }
-
-    public function test_request_without_quantity_can_be_completed(): void
-    {
-        app(DeviceRequestLifecycleService::class)->assertTransition(['status' => 'active'], 'complete');
-        $this->addToAssertionCount(1);
-    }
-
-    public function test_revoked_request_cannot_be_revoked_again(): void
-    {
-        $this->expectException(ValidationException::class);
-        app(DeviceRequestLifecycleService::class)->assertTransition(['status' => 'revoked'], 'revoke');
     }
 
     public function test_device_actions_use_patient_context_and_patch_contract(): void

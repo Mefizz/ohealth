@@ -18,8 +18,6 @@ use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\User;
 use App\Notifications\RemoteEHealthLinksNotification;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Traits\BatchLegalEntityQueries;
 use Illuminate\Bus\Batch;
 use Illuminate\Contracts\View\View;
@@ -79,6 +77,7 @@ class PatientReferrals extends BasePatientComponent
      * @return void
      */
     #[On('service-request-updated')]
+    #[On('device-request-updated')]
     public function loadReferrals(): void
     {
         if ($this->personId === null) {
@@ -302,29 +301,6 @@ class PatientReferrals extends BasePatientComponent
     public function toggleDetails(string $uuid): void
     {
         $this->expandedUuid = $this->expandedUuid === $uuid ? null : $uuid;
-    }
-
-    /**
-     * Prepare the memo about the electronic prescription of a medical device.
-     *
-     * @param  string  $uuid
-     * @return string  Empty when the memo is not prepared
-     */
-    public function loadDeviceRequestMemo(string $uuid): string
-    {
-        $deviceRequests = app(DeviceRequestLifecycleService::class);
-
-        try {
-            $record = app(MedicalRequestOwnership::class)->deviceForPerson($uuid, $this->personId);
-            $deviceRequests->authorizeAction(legalEntity(), 'device_request:read');
-
-            return $deviceRequests->printoutHtml($this->patient(), $record->uuid);
-        } catch (Throwable $exception) {
-            Log::error('PatientReferrals: failed to load printout: '.$exception->getMessage());
-            Session::flash('error', __('referrals.messages.memo_failed'));
-
-            return '';
-        }
     }
 
     public function render(): View

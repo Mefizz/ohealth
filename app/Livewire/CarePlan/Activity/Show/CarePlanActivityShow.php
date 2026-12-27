@@ -7,7 +7,6 @@ namespace App\Livewire\CarePlan\Activity\Show;
 use App\Classes\eHealth\EHealth;
 use App\Livewire\CarePlan\CarePlanComponent;
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
-use App\Livewire\CarePlan\Concerns\ManagesCarePlanReferrals;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Enums\JobStatus;
@@ -16,11 +15,11 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
+use Throwable;
 
 class CarePlanActivityShow extends CarePlanComponent
 {
     use CarePlanManager;
-    use ManagesCarePlanReferrals;
 
     #[Locked]
     public CarePlanActivity $activity;
@@ -51,6 +50,7 @@ class CarePlanActivityShow extends CarePlanComponent
      */
     #[On('service-request-updated')]
     #[On('medication-request-updated')]
+    #[On('device-request-updated')]
     public function checkSubmissionStatus(): void
     {
         $this->refreshCarePlan();
@@ -167,5 +167,60 @@ class CarePlanActivityShow extends CarePlanComponent
         }
 
         return '';
+    }
+
+    /**
+     * Name of the service of the activity, from the service catalog when the activity is stored without it.
+     *
+     * @param  CarePlanActivity  $activity
+     * @return string
+     */
+    protected function resolveReferralServiceLabel(CarePlanActivity $activity): string
+    {
+        $display = $activity->productReferenceIdentifier?->displayValue;
+        if (filled($display)) {
+            return $display;
+        }
+        try {
+            $service = $this->findServiceInCatalog(dictionary()->services()->all(), (string) $activity->productReference);
+            if (filled($service['name'] ?? null)) {
+                return trim(($service['code'] ?? '').' '.$service['name']);
+            }
+        } catch (Throwable $exception) {
+            Log::warning('Care plan service label unavailable', ['exceptionType' => $exception::class]);
+        }
+
+        return __('care-plan.service_name_unavailable');
+    }
+
+    /**
+     * Find the service in the tree of the service catalog.
+     *
+     * @param  array  $nodes
+     * @param  string  $serviceId
+     * @return array|null
+     */
+    protected function findServiceInCatalog(array $nodes, string $serviceId): ?array
+    {
+        foreach ($nodes as $node) {
+            if (!is_array($node)) {
+                continue;
+            }
+
+            if (($node['id'] ?? null) === $serviceId) {
+                return $node;
+            }
+
+            foreach (['services', 'groups'] as $childKey) {
+                if (!empty($node[$childKey]) && is_array($node[$childKey])) {
+                    $service = $this->findServiceInCatalog($node[$childKey], $serviceId);
+                    if ($service !== null) {
+                        return $service;
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 }

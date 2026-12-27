@@ -6,7 +6,6 @@ namespace App\Livewire\CarePlan;
 
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
 use App\Livewire\CarePlan\Concerns\ManagesCarePlanActivities;
-use App\Livewire\CarePlan\Concerns\ManagesCarePlanReferrals;
 use App\Models\CarePlan;
 use App\Repositories\CarePlanActivityRepository;
 use Livewire\Attributes\Locked;
@@ -16,7 +15,6 @@ class CarePlanShow extends CarePlanComponent
 {
     use CarePlanManager;
     use ManagesCarePlanActivities;
-    use ManagesCarePlanReferrals;
 
     #[Locked]
     public array $remotePlanDetails = [];

@@ -73,4 +73,27 @@ class DeviceRequestSearchForm extends Form
 
         return array_filter($filters, static fn ($value): bool => $value !== '' && $value !== null);
     }
+
+    /**
+     * Whether the draft, which eHealth does not have, meets the filters.
+     *
+     * @param  array<string, mixed>  $draft
+     * @return bool
+     */
+    public function matches(array $draft): bool
+    {
+        $paths = [
+            'program' => 'program.identifier.value',
+            'encounter' => 'encounter.identifier.value',
+            'context_episode_id' => 'context.identifier.value',
+            'requester_legal_entity' => 'requester_legal_entity.identifier.value',
+            'code' => 'code.coding.0.code',
+        ];
+
+        return array_all(
+            $paths,
+            fn (string $path, string $filter): bool => $this->parameters[$filter] === ''
+                || (string) data_get($draft, $path) === $this->parameters[$filter],
+        );
+    }
 }

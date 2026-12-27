@@ -15,75 +15,32 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
-class MedicationRequest extends PatientApiBase
+/**
+ * Prescriptions, which eHealth creates once a medication request request is signed.
+ */
+class MedicationRequest extends PrescriptionApiBase
 {
-    /**
-     * Create a Medication Request Request (Заявка на виписування рецепту).
-     *
-     * @param  string  $patientId
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
-     */
-    public function createRequest(array $payload): PromiseInterface|EHealthResponse
-    {
-        return $this->post('/api/medication_request_requests', $payload);
-    }
+    protected const string PRESCRIPTION_URL = '/api/medication_requests';
+
+    protected const string PHARMACY_URL = '/api/pharmacy/medication_requests';
 
     /**
-     * Sign a Medication Request Request (Підпис заявки КЕП).
-     *
-     * @param  string  $patientId
-     * @param  string  $requestId
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
-     */
-    public function signRequest(string $requestId, array $payload): PromiseInterface|EHealthResponse
-    {
-        if (isset($payload['signed_content']) && !isset($payload['signed_medication_request_request'])) {
-            $payload['signed_medication_request_request'] = $payload['signed_content'];
-            unset($payload['signed_content']);
-        }
-        if (!isset($payload['signed_content_encoding'])) {
-            $payload['signed_content_encoding'] = 'base64';
-        }
-
-        return $this->patch("/api/medication_request_requests/{$requestId}/actions/sign", $payload);
-    }
-
-    /**
-     * Cancel a Medication Request (Скасування рецепту).
+     * Get a medication request of the patient by its ID.
      *
      * @param  string  $patientId
      * @param  string  $id
-     * @param  array  $payload  Requires 'status_reason' and optional KEP signature info
      * @return PromiseInterface|EHealthResponse
      * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function cancel(string $patientId, string $id, array $payload): PromiseInterface|EHealthResponse
+    public function getById(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
-        return $this->patch("/api/persons/{$patientId}/medication_requests/{$id}/actions/cancel", $payload);
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->get(self::PERSON_URL . "/$patientId/medication_requests/$id");
     }
 
     /**
-     * Get a specific Medication Request by ID.
-     *
-     * @param  string  $patientId
-     * @param  string  $id
-     * @param  array  $query
-     * @return PromiseInterface|EHealthResponse
-     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
-     */
-    public function getById(string $patientId, string $id, array $query = []): PromiseInterface|EHealthResponse
-    {
-        $this->setValidator($this->validateDetails(...));
-
-        return $this->get("/api/persons/{$patientId}/medication_requests/{$id}", $query);
-    }
-
-    /**
-     * Get Medication Requests by search parameters.
+     * Get a page of the medication requests of the patient.
      *
      * @param  string  $patientId
      * @param  array  $query
@@ -93,95 +50,122 @@ class MedicationRequest extends PatientApiBase
     public function getBySearchParams(string $patientId, array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setDefaultPageSize();
-        $mergedQuery = array_merge($this->options['query'], $query);
         $this->setValidator($this->validateMany(...));
 
-        return $this->get("/api/persons/{$patientId}/medication_requests", $mergedQuery);
+        return $this->get(
+            self::PERSON_URL . "/$patientId/medication_requests",
+            array_merge($this->options['query'], $query),
+        );
     }
 
     /**
-     * Get Medication Request Requests by search parameters.
+     * Get a page of the medication requests based on the care plan.
      *
-     * @param  string  $patientId
+     * @param  string  $carePlanId
      * @param  array  $query
      * @return PromiseInterface|EHealthResponse
      * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function getRequestsBySearchParams(string $patientId, array $query = []): PromiseInterface|EHealthResponse
+    public function getByCarePlan(string $carePlanId, array $query = []): PromiseInterface|EHealthResponse
     {
         $this->setDefaultPageSize();
-        $mergedQuery = array_merge($this->options['query'], $query);
         $this->setValidator($this->validateMany(...));
 
-        return $this->get("/api/persons/{$patientId}/medication_request_requests", $mergedQuery);
+        return $this->get(
+            self::CARE_PLAN_URL . "/$carePlanId/medication_requests",
+            array_merge($this->options['query'], $query),
+        );
     }
 
     /**
-     * Resend SMS code for Medication Request.
+     * Get a medication request the composition refers to.
+     *
+     * @param  string  $patientId
+     * @param  string  $compositionId
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function getInCompositionContext(string $patientId, string $compositionId, string $id): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->get(self::PERSON_URL . "/$patientId/compositions/$compositionId/medication_requests/$id");
+    }
+
+    /**
+     * Reject a medication request. The signed content is the medication request as eHealth keeps it
+     * with the reject reason added.
+     *
+     * @param  string  $id
+     * @param  array{signed_medication_reject: string, signed_content_encoding: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function reject(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->patch(self::PRESCRIPTION_URL . "/$id/actions/reject", $payload);
+    }
+
+    /**
+     * Send the patient the SMS about an active medication request again.
+     *
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function resendSms(string $id): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->patch(self::PRESCRIPTION_URL . "/$id/actions/resend");
+    }
+
+    /**
+     * Block an active medication request.
+     *
+     * @param  string  $id
+     * @param  array{block_reason_code: string, block_reason?: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function block(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->patch(self::PRESCRIPTION_URL . "/$id/actions/block", $payload);
+    }
+
+    /**
+     * Unblock a blocked medication request.
+     *
+     * @param  string  $id
+     * @param  array{block_reason_code: string, block_reason?: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function unblock(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validateResponse(...));
+
+        return $this->patch(self::PRESCRIPTION_URL . "/$id/actions/unblock", $payload);
+    }
+
+    /**
+     * Get the memo for the patient about a medication request.
      *
      * @param  string  $patientId
      * @param  string  $id
      * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
      */
-    public function resendOtp(string $patientId, string $id): PromiseInterface|EHealthResponse
+    public function getPrintoutForm(string $patientId, string $id): PromiseInterface|EHealthResponse
     {
-        return $this->resendSms($patientId, $id);
-    }
+        $this->setValidator($this->validatePrintoutForm(...));
 
-    /**
-     * Resend SMS code for active Medication Request (API-005-043-0005).
-     *
-     * @param  string  $patientId  Included for backwards compatibility with call sites; active MR actions use root URL in ESOZ.
-     * @param  string  $id
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function resendSms(string $patientId, string $id): PromiseInterface|EHealthResponse
-    {
-        return $this->post("/api/medication_requests/{$id}/actions/resend", []);
-    }
-
-    /**
-     * Pre-qualify medication request data before creation.
-     *
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function prequalify(array $payload): PromiseInterface|EHealthResponse
-    {
-        return $this->post('/api/medication_request_requests/prequalify', $payload);
-    }
-
-    /**
-     * Reject a Medication Request Request (Відхилення заявки).
-     *
-     * @param  string  $requestId
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function rejectRequest(string $requestId): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/medication_request_requests/{$requestId}/actions/reject", []);
-    }
-
-    /**
-     * Reject a Medication Request (Відхилення активного рецепту).
-     *
-     * API-005-043-0006 request schema allows only signed_medication_reject and
-     * signed_content_encoding. reject_reason_code / reject_reason belong in the
-     * KEP-signed blob (the stored Medication Request plus those two fields).
-     *
-     * @param  string  $patientId  Included for signature compatibility; active MR actions in ESOZ use root path.
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function reject(string $patientId, string $id, array $payload): PromiseInterface|EHealthResponse
-    {
-        $signed = $payload['signed_medication_reject'] ?? ($payload['signed_content'] ?? ($payload['signed_data'] ?? null));
-
-        return $this->patch("/api/medication_requests/{$id}/actions/reject", [
-            'signed_medication_reject' => $signed,
-            'signed_content_encoding' => $payload['signed_content_encoding'] ?? 'base64',
-        ]);
+        return $this->get(self::PERSON_URL . "/$patientId/medication_requests/$id/printout_form");
     }
 
     /**
@@ -196,134 +180,7 @@ class MedicationRequest extends PatientApiBase
     {
         $this->setValidator($this->validatePrograms(...));
 
-        return $this->post("/api/medication_requests/{$id}/actions/qualify", $payload);
-    }
-
-    /**
-     * Get Medication Requests in Care Plan context.
-     *
-     * @param  string  $carePlanId
-     * @param  array  $query
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function getByCarePlan(string $carePlanId, array $query = []): PromiseInterface|EHealthResponse
-    {
-        $this->setValidator($this->validateMany(...));
-
-        return $this->get("/api/care_plans/{$carePlanId}/medication_requests", $query);
-    }
-
-    /**
-     * Get Medication Request details (including dispensing records / погашення).
-     *
-     * @param  string  $patientId
-     * @param  string  $id
-     * @param  array  $query
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function getDetails(string $patientId, string $id, array $query = []): PromiseInterface|EHealthResponse
-    {
-        return $this->get("/api/persons/{$patientId}/medication_requests/{$id}/medication_dispenses", $query);
-    }
-
-    /**
-     * Get Medication Request printout form.
-     *
-     * @param  string  $patientId
-     * @param  string  $id
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function getPrintoutForm(string $patientId, string $id): PromiseInterface|EHealthResponse
-    {
-        return $this->get("/api/persons/{$patientId}/medication_requests/{$id}/printout_form", []);
-    }
-
-    /**
-     * Block an active Medication Request (Заблокувати рецепт).
-     *
-     * @param  string  $patientId
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function block(string $patientId, string $id, array $payload = []): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/medication_requests/{$id}/actions/block", $payload);
-    }
-
-    /**
-     * Unblock a blocked Medication Request (Розблокувати рецепт).
-     *
-     * @param  string  $patientId
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function unblock(string $patientId, string $id, array $payload = []): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/medication_requests/{$id}/actions/unblock", $payload);
-    }
-
-    /**
-     * Get Medication Request details in composition context.
-     *
-     * @param  string  $patientId
-     * @param  string  $compositionId
-     * @param  string  $id
-     * @param  array  $query
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function getInCompositionContext(string $patientId, string $compositionId, string $id, array $query = []): PromiseInterface|EHealthResponse
-    {
-        return $this->get("/api/persons/{$patientId}/compositions/{$compositionId}/medication_requests/{$id}", $query);
-    }
-
-    /**
-     * Get Medication Request by ID by pharmacy user.
-     *
-     * @param  string  $id
-     * @param  array  $query
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function getByIdByPharmacy(string $id, array $query = []): PromiseInterface|EHealthResponse
-    {
-        return $this->get("/api/pharmacy/medication_requests/{$id}", $query);
-    }
-
-    /**
-     * Block Medication Request by pharmacy user.
-     *
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function blockByPharmacy(string $id, array $payload = []): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/pharmacy/medication_requests/{$id}/actions/block", $payload);
-    }
-
-    /**
-     * Unblock Medication Request by pharmacy user.
-     *
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function unblockByPharmacy(string $id, array $payload = []): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/pharmacy/medication_requests/{$id}/actions/unblock", $payload);
-    }
-
-    /**
-     * Reject Medication Request by pharmacy user.
-     *
-     * @param  string  $id
-     * @param  array  $payload
-     * @return PromiseInterface|EHealthResponse
-     */
-    public function rejectByPharmacy(string $id, array $payload = []): PromiseInterface|EHealthResponse
-    {
-        return $this->patch("/api/pharmacy/medication_requests/{$id}/actions/reject", $payload);
+        return $this->post(self::PRESCRIPTION_URL . "/$id/actions/qualify", $payload);
     }
 
     /**
@@ -337,7 +194,102 @@ class MedicationRequest extends PatientApiBase
     {
         $this->setValidator($this->validatePharmacyMany(...));
 
-        return $this->get('/api/pharmacy/medication_requests', $query);
+        return $this->get(self::PHARMACY_URL, $query);
+    }
+
+    /**
+     * Get a medication request by its ID as a pharmacy user.
+     *
+     * @param  string  $id
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function getByIdByPharmacy(string $id): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePharmacyResponse(...));
+
+        return $this->get(self::PHARMACY_URL . "/$id");
+    }
+
+    /**
+     * Block a medication request as a pharmacy user.
+     *
+     * @param  string  $id
+     * @param  array{block_reason_code: string, block_reason?: string, blocked_to?: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function blockByPharmacy(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePharmacyResponse(...));
+
+        return $this->patch(self::PHARMACY_URL . "/$id/actions/block", $payload);
+    }
+
+    /**
+     * Unblock a medication request as a pharmacy user.
+     *
+     * @param  string  $id
+     * @param  array{block_reason_code: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function unblockByPharmacy(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePharmacyResponse(...));
+
+        return $this->patch(self::PHARMACY_URL . "/$id/actions/unblock", $payload);
+    }
+
+    /**
+     * Reject a medication request as a pharmacy user. The signed content is the medication request
+     * with the reject reason added.
+     *
+     * @param  string  $id
+     * @param  array{signed_medication_reject: string, signed_content_encoding: string}  $payload
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function rejectByPharmacy(string $id, array $payload): PromiseInterface|EHealthResponse
+    {
+        $this->setValidator($this->validatePharmacyResponse(...));
+
+        return $this->patch(self::PHARMACY_URL . "/$id/actions/reject", $payload);
+    }
+
+    /**
+     * Validate the memo for the patient.
+     *
+     * @param  EHealthResponse  $response
+     * @return array{id: string, printout_form: string}
+     * @throws ValidationException
+     */
+    protected function validatePrintoutForm(EHealthResponse $response): array
+    {
+        $validator = Validator::make($response->getData(), [
+            'id' => ['required', 'uuid'],
+            'printout_form' => ['required', 'string'],
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Medication request printout form validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return $validator->validate();
+    }
+
+    /**
+     * Validate the medication request returned to a pharmacy user.
+     *
+     * @param  EHealthResponse  $response
+     * @return MedicationRequestDetails
+     * @throws ValidationException
+     */
+    protected function validatePharmacyResponse(EHealthResponse $response): MedicationRequestDetails
+    {
+        return $this->validatePharmacyMedicationRequest($response->getData());
     }
 
     /**
@@ -433,58 +385,5 @@ class MedicationRequest extends PatientApiBase
             'programs.*.participants.*.reimbursement_amount' => ['nullable', 'numeric'],
             'programs.*.participants.*.estimated_payment_amount' => ['nullable', 'numeric'],
         ];
-    }
-
-    protected function validateDetails(EHealthResponse $response): array
-    {
-        $data = $this->replaceEHealthPropNames($response->getData());
-        $toValidate = isset($data[0]) && is_array($data[0]) ? $data[0] : $data;
-
-        $validator = Validator::make($toValidate, [
-            'uuid' => 'required|string',
-            'status' => 'required|string',
-            'request_number' => 'nullable|string',
-        ]);
-
-        if ($validator->fails()) {
-            Log::channel('e_health_errors')->error(
-                'MedicationRequest details validation failed: ' . implode(', ', $validator->errors()->all())
-            );
-            throw new ValidationException($validator);
-        }
-
-        return $data;
-    }
-
-    protected function validateMany(EHealthResponse $response): array
-    {
-        $transformedData = [];
-        $items = $response->getData();
-        if (isset($items['data']) && is_array($items['data'])) {
-            $items = $items['data'];
-        }
-        if (is_array($items)) {
-            foreach ($items as $item) {
-                if (is_array($item)) {
-                    $transformedData[] = $this->replaceEHealthPropNames($item);
-                }
-            }
-        }
-
-        $validator = Validator::make($transformedData, [
-            '*' => 'array',
-            '*.uuid' => 'required|string',
-            '*.status' => 'required|string',
-            '*.request_number' => 'nullable|string',
-        ]);
-
-        if ($validator->fails()) {
-            Log::channel('e_health_errors')->error(
-                'MedicationRequest many validation failed: ' . implode(', ', $validator->errors()->all())
-            );
-            throw new ValidationException($validator);
-        }
-
-        return $response->getData();
     }
 }

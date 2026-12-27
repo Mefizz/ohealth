@@ -494,8 +494,8 @@ trait ManagesCarePlanEPrescription
                 return;
             }
 
-            $activeItems = EHealth::medicationRequest()->getBySearchParams((string) $personUuid, [])->getData();
-            $draftItems = EHealth::medicationRequest()->getRequestsBySearchParams((string) $personUuid, [])->getData();
+            $activeItems = EHealth::medicationRequest()->getBySearchParams((string) $personUuid)->validate()->toBase()->toArray();
+            $draftItems = EHealth::medicationRequestRequest()->getBySearchParams((string) $personUuid)->validate()->toBase()->toArray();
             $updatedCount = \App\Repositories\MedicalEvents\Repository::medicationRequest()->synchronizeCarePlanDocuments($localRequests, $activeItems, $draftItems);
 
             $this->refreshCarePlan();

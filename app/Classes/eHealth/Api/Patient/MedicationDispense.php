@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Classes\eHealth\Api\Patient;
 
 use App\Classes\eHealth\Api\Responses\Collections\MedicationDispenseDetails;
+use App\Classes\eHealth\Api\Responses\Collections\MedicationDispenseGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Medication\MedicationDispenseStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -52,6 +53,59 @@ class MedicationDispense extends PatientApiBase
         $this->setValidator($this->validateResponse(...));
 
         return $this->patch(self::PHARMACY_URL . "/$id/actions/process", $payload);
+    }
+
+    /**
+     * Get a page of the dispenses of the medication request of the patient.
+     *
+     * @param  string  $patientId
+     * @param  string  $medicationRequestId
+     * @param  array  $query
+     * @return PromiseInterface|EHealthResponse
+     * @throws EHealthConnectionException|EHealthValidationException|EHealthResponseException
+     */
+    public function getByMedicationRequest(string $patientId, string $medicationRequestId, array $query = []): PromiseInterface|EHealthResponse
+    {
+        $this->setDefaultPageSize();
+        $this->setValidator($this->validateMany(...));
+
+        return $this->get(
+            "/api/persons/$patientId/medication_requests/$medicationRequestId/medication_dispenses",
+            array_merge($this->options['query'], $query),
+        );
+    }
+
+    /**
+     * Validate the list of the dispenses, which eHealth returns without their details.
+     *
+     * @param  EHealthResponse  $response
+     * @return MedicationDispenseGetMany
+     * @throws ValidationException
+     */
+    protected function validateMany(EHealthResponse $response): MedicationDispenseGetMany
+    {
+        $validator = Validator::make(['dispenses' => $response->getData()], [
+            'dispenses' => ['present', 'array', 'list'],
+            'dispenses.*.id' => ['required', 'uuid'],
+            'dispenses.*.status' => ['required', Rule::enum(MedicationDispenseStatus::class)],
+            'dispenses.*.dispensed_at' => ['required', 'date'],
+            'dispenses.*.inserted_at' => ['required', 'date'],
+            'dispenses.*.updated_at' => ['required', 'date'],
+            'dispenses.*.medication_request' => ['required', 'array'],
+            'dispenses.*.medication_request.id' => ['required', 'uuid'],
+            'dispenses.*.medication_request.status' => ['required', 'string'],
+            'dispenses.*.medical_program' => ['nullable', 'array'],
+            'dispenses.*.medical_program.id' => ['required_with:dispenses.*.medical_program', 'uuid'],
+            'dispenses.*.medical_program.name' => ['required_with:dispenses.*.medical_program', 'string'],
+        ]);
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Medication dispenses validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return new MedicationDispenseGetMany($validator->validate()['dispenses']);
     }
 
     /**

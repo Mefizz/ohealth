@@ -751,8 +751,8 @@ class MedicationRequestRepository extends BaseRepository
                 'request_number' => $eHealthData['request_number'] ?? $eHealthData['requisition'] ?? null,
                 'started_at' => $eHealthData['started_at'] ?? null,
                 'ended_at' => $eHealthData['ended_at'] ?? null,
-                'medication_id' => $eHealthData['medication_id'] ?? data_get($eHealthData, 'medication_info.id'),
-                'medication_qty' => $eHealthData['medication_qty'] ?? null,
+                'medication_id' => $eHealthData['medication_id'] ?? data_get($eHealthData, 'medication_info.medication_id'),
+                'medication_qty' => $eHealthData['medication_qty'] ?? data_get($eHealthData, 'medication_info.medication_qty'),
                 'medication_program_id' => $eHealthData['medical_program_id'] ?? data_get($eHealthData, 'medical_program.id'),
             ], static fn ($value) => $value !== null));
             $request->resourceType = $resourceType;

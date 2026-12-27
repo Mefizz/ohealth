@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
+use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestApi;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\User;
@@ -89,7 +89,7 @@ class MedicationRequestTest extends TestCase
     public function test_it_can_prequalify_medication_request(): void
     {
         Http::fake([
-            '*' => Http::response(['data' => [['status' => 'valid']]], 200),
+            '*' => Http::response(['data' => [['program_id' => '11111111-1111-4111-8111-111111111111', 'program_name' => 'Доступні ліки', 'status' => 'VALID']]], 200),
         ]);
         $this->bindFakedMedicationRequestClient();
 
@@ -97,7 +97,7 @@ class MedicationRequestTest extends TestCase
             'person_id' => 'patient-123',
         ]);
 
-        $this->assertSame('valid', $result[0]['status']);
+        $this->assertSame('VALID', $result[0]['status']);
         Http::assertSent(static function (Request $request): bool {
             return $request->method() === 'POST'
                 && str_contains($request->url(), '/api/medication_request_requests/prequalify')

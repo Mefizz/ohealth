@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Person;
 
 use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
+use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -27,10 +28,12 @@ use Illuminate\Support\Str;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\TestCase;
 
 class PatientMedicationRequestsPhase6Test extends TestCase
 {
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
 
     public function test_search_failures_clear_loading_and_show_the_appropriate_message(): void
@@ -47,9 +50,7 @@ class PatientMedicationRequestsPhase6Test extends TestCase
         ];
 
         foreach ($failures as [$exception, $message]) {
-            $api = Mockery::mock(MedicationRequestApi::class);
-            $api->shouldReceive('getRequestsBySearchParams')->once()->andThrow($exception);
-            $this->instance(MedicationRequestApi::class, $api);
+            $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->andThrow($exception);
 
             Livewire::test(PatientMedicationRequests::class, [
                 'legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null,
@@ -297,11 +298,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'status' => 'new', 'medication_id' => 'INN-1', 'medication_qty' => 7,
             'ehealth_payload' => ['medication_name' => 'Existing name'],
         ], $this->person->id);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->once()->andReturn([['id' => $uuid, 'status' => 'active']]);
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response);
-        $this->instance(MedicationRequestApi::class, $api);
+        $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])
+            ->andReturn($this->medicationRequestList([['id' => $uuid, 'status' => 'active']]));
 
         Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
             ->call('searchInEHealth')
@@ -391,11 +389,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
         $historical = $repo->upsertFromEHealth(['id' => $uuid, 'status' => 'active'], $this->person->id);
         $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $historical->resourceType);
 
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->once()->andReturn([['id' => $uuid, 'status' => 'new']]);
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response);
-        $this->instance(MedicationRequestApi::class, $api);
+        $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])
+            ->andReturn($this->medicationRequestList([['id' => $uuid, 'status' => 'new']]));
 
         Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
             ->assertSee(__('medication-requests.legacy_import_note'))
@@ -477,17 +472,13 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     {
         $this->grantMedicalEventAbilities($this->user, ['medication_request:read']);
 
-        foreach (['requests' => 'getRequestsBySearchParams', 'prescriptions' => 'getBySearchParams'] as $tab => $method) {
+        foreach (['requests' => MedicationRequestRequestApi::class, 'prescriptions' => MedicationRequestApi::class] as $tab => $api) {
             $uuid = (string) Str::uuid();
-            $response = Mockery::mock(EHealthResponse::class);
-            $response->shouldReceive('getData')->once()->andReturn([[
-                'id' => $uuid, 'status' => 'active', 'request_number' => '0000-API-1234',
-            ]]);
-            $api = Mockery::mock(MedicationRequestApi::class);
-            $api->shouldReceive($method)->once()->with($this->person->uuid, [
+            $this->mock($api)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [
                 'request_number' => '0000-API-1234', 'status' => 'active',
-            ])->andReturn($response);
-            $this->instance(MedicationRequestApi::class, $api);
+            ])->andReturn($this->medicationRequestList([
+                $this->medicationRequestResource(['id' => $uuid, 'status' => 'active', 'request_number' => '0000-API-1234']),
+            ]));
 
             $property = $tab === 'requests' ? 'medicationRequests' : 'prescriptions';
             Livewire::test(PatientMedicationRequests::class, [

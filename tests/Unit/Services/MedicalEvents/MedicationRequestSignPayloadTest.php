@@ -12,6 +12,7 @@ use App\Services\MedicalEvents\MedicationRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
 use RuntimeException;
@@ -87,18 +88,18 @@ class MedicationRequestSignPayloadTest extends TestCase
             'not NEW' => ['status', 'SIGNED'],
             'invalid null seed' => ['seed', null],
             'empty seed' => ['seed', ''],
-            'missing medication details' => ['medication_info', []],
-            'missing dosage' => ['dosage_instruction', []],
+            'missing medication details' => ['medication_info', [], ValidationException::class],
+            'missing dosage' => ['dosage_instruction', [], ValidationException::class],
         ];
     }
 
     #[DataProvider('invalidDetails')]
-    public function test_inconsistent_details_fail_before_signing(string $field, mixed $value): void
+    public function test_inconsistent_details_fail_before_signing(string $field, mixed $value, string $exception = RuntimeException::class): void
     {
         $native = $this->detail();
         $native[$field] = $value;
         [$encounter, $record] = $this->prepare($native);
-        $this->expectException(RuntimeException::class);
+        $this->expectException($exception);
         (new ReflectionMethod(MedicationRequestLifecycleService::class, 'buildSignPayload'))->invoke(app(MedicationRequestLifecycleService::class), $encounter, $record, '');
     }
 

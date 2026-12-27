@@ -14,6 +14,9 @@ use App\Enums\User\Role;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Repositories\Repository;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\Dictionary\MedicationProgramPicker;
 use App\Services\MedicalEvents\CarePlanActivityValidationService;
@@ -84,54 +87,6 @@ abstract class CarePlanComponent extends Component
 
     #[Locked]
     public string $deviceParticipationWarning = '';
-
-    public bool $showEPrescriptionDrawer = false;
-    public array $ePrescriptionForm = [];
-
-    #[Locked]
-    public ?array $ePrescriptionSelectedActivity = null;
-
-    #[Locked]
-    public ?array $ePrescriptionSelectedProduct = null;
-
-    #[Locked]
-    public ?array $ePrescriptionSelectedProgram = null;
-
-    #[Locked]
-    public float $ePrescriptionRemainingQty = 0.0;
-
-    public bool $ePrescriptionSkipTreatmentPeriod = true;
-
-    #[Locked]
-    public bool $ePrescriptionShowDailyDoseWarning = false;
-
-    #[Locked]
-    public bool $ePrescriptionShowRemainingQtyWarning = false;
-
-    #[Locked]
-    public string $ePrescriptionRemainingQtyWarningMessage = '';
-
-    #[Locked]
-    public string $ePrescriptionWarningMessage = '';
-
-    #[Locked]
-    public array $ePrescriptionMultiples = [];
-
-    #[Locked]
-    public array $ePrescriptionPackages = [];
-
-    #[Locked]
-    public array $ePrescriptionAuthMethods = [];
-
-    /** @var list<array{id:int,uuid:string,label:string}> */
-    #[Locked]
-    public array $ePrescriptionEligibleEncounters = [];
-
-    #[Locked]
-    public ?string $ePrescriptionRequestIdToSign = null;
-
-    #[Locked]
-    public string $printableContent = '';
 
     #[Locked]
     public array $activePrescriptions = [];
@@ -342,14 +297,6 @@ abstract class CarePlanComponent extends Component
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
-            $this->dictionaries['MEDICATION_REQUEST_REJECT_REASON'] = $basics->byName('MEDICATION_REQUEST_REJECT_REASON')
-                ?->asCodeDescription()
-                ?->toArray()
-                ?? $basics->byName('eHealth/MEDICATION_REQUEST_REJECT_REASON')
-                    ?->asCodeDescription()
-                    ?->toArray()
-                ?? [];
-
             $this->dictionaries['device_definition_classification_type'] = $basics->byName('device_definition_classification_type')
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
@@ -395,15 +342,7 @@ abstract class CarePlanComponent extends Component
         $this->patientId = $this->carePlan->person->uuid;
         $this->loadDeviceProgramParticipationState();
 
-        $this->activePrescriptions = app(\App\Repositories\CarePlanActivityRepository::class)
-            ->linkedDocuments($this->carePlan->activities->pluck('uuid')->all(), 'medication_request', forDisplay: true)
-            ->map(function ($record): array {
-                $row = $record->toArray();
-                $row['based_on_uuid'] = $record->basedOn?->value;
-
-                return $row;
-            })
-            ->all();
+        $this->loadActivePrescriptions();
         $this->loadActiveReferrals();
 
         $action = request()->query('action');
@@ -518,7 +457,6 @@ abstract class CarePlanComponent extends Component
         $statusReasonOptional = in_array($this->actionType, [
             'sign_activity',
             'sign_plan',
-            'sign_eprescription',
             'sign_devicerequest',
         ], true);
 
@@ -545,9 +483,6 @@ abstract class CarePlanComponent extends Component
         }
         if ($this->actionType === 'cancel_activity') {
             return $this->dictionaries['care_plan_activity_cancel_reasons'] ?? [];
-        }
-        if (in_array($this->actionType, ['reject_prescription', 'cancel_prescription'], true)) {
-            return $this->dictionaries['MEDICATION_REQUEST_REJECT_REASON'] ?? [];
         }
 
         return $this->dictionaries['care_plan_cancel_reasons'] ?? [];
@@ -636,9 +571,7 @@ abstract class CarePlanComponent extends Component
         $this->actionType = $actionType;
         $this->activityToSign = $activityId;
         if ($requestUuid !== null && $requestUuid !== '') {
-            if (in_array($actionType, ['cancel_prescription', 'sign_eprescription', 'reject_prescription'], true)) {
-                $this->ePrescriptionRequestIdToSign = $requestUuid;
-            } elseif ($actionType === 'sign_devicerequest') {
+            if ($actionType === 'sign_devicerequest') {
                 $this->referralRequestIdToSign = $requestUuid;
             }
         }
@@ -692,14 +625,34 @@ abstract class CarePlanComponent extends Component
         if (property_exists($this, 'activity') && $this->activity instanceof CarePlanActivity) {
             $this->activity = $repository->findOwned($this->carePlan->id, $this->activity->id);
         }
-        $this->activePrescriptions = $repository->linkedDocuments($this->carePlan->activities->pluck('uuid')->all(), 'medication_request', forDisplay: true)
-            ->map(function ($record): array {
-                $row = $record->toArray();
-                $row['based_on_uuid'] = $record->basedOn?->value;
-
-                return $row;
-            })->all();
+        $this->loadActivePrescriptions();
         $this->loadActiveReferrals();
+    }
+
+    /**
+     * Load the prescriptions based on the activities of the care plan, the requests to issue them included.
+     *
+     * @return void
+     */
+    protected function loadActivePrescriptions(): void
+    {
+        $records = Repository::carePlanActivity()
+            ->linkedDocuments($this->carePlan->activities->pluck('uuid')->all(), 'medication_request', forDisplay: true)
+            ->load('context');
+        $encounterIds = Encounter::whereIn('uuid', $records->pluck('context.value')->filter())->pluck('id', 'uuid');
+
+        $this->activePrescriptions = $records->map(static fn(MedicationRequestRequest $record): array => [
+            'id' => $record->id,
+            'uuid' => $record->uuid,
+            'status' => $record->status,
+            'requestNumber' => $record->requestNumber,
+            'medicationQty' => $record->medicationQty,
+            'startedAt' => $record->startedAt,
+            'endedAt' => $record->endedAt,
+            'basedOnUuid' => $record->basedOn?->value,
+            'encounterId' => $encounterIds[$record->context?->value] ?? null,
+            'isIssued' => $record->prescriptionUuid() !== null,
+        ])->values()->all();
     }
 
     protected function loadActiveReferrals(): void
@@ -778,7 +731,7 @@ abstract class CarePlanComponent extends Component
     {
         $this->activePrescriptions = array_values(array_filter(
             $this->activePrescriptions,
-            static fn (array $prescription): bool => ($prescription['based_on_uuid'] ?? null) === $activityUuid
+            static fn (array $prescription): bool => $prescription['basedOnUuid'] === $activityUuid
         ));
 
         $this->activeReferrals = array_values(array_filter(

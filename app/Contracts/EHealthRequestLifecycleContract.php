@@ -12,7 +12,6 @@ namespace App\Contracts;
  * richer care plan and encounter flows stay on the concrete services because they also
  * persist local records and resolve context.
  *
- * @see \App\Livewire\MedicationRequest\MedicationRequestForm
  * @see \App\Livewire\DeviceRequest\DeviceRequestForm
  */
 interface EHealthRequestLifecycleContract

@@ -1,4 +1,5 @@
 @use(App\Enums\JobStatus)
+@use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 @use(App\Models\CarePlan)
 @use(Carbon\CarbonImmutable)
 @use(Illuminate\Support\Facades\Lang)
@@ -52,8 +53,7 @@
             showMedicationFormDrawer: @entangle('showMedicationFormDrawer'),
             showMedicalDeviceDrawer: @entangle('showMedicalDeviceDrawer'),
             showMedicalDeviceSearchDrawer: @entangle('showMedicalDeviceSearchDrawer'),
-            showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer'),
-            showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live
+            showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer')
          }"
         @close-drawers.window="
             showServiceDrawer = false;
@@ -64,7 +64,6 @@
             showMedicalDeviceDrawer = false;
             showMedicalDeviceSearchDrawer = false;
             showMedicalDeviceFormDrawer = false;
-            showEPrescriptionDrawer = false;
         "
         wire:key="care-plan-show-container"
     >
@@ -729,18 +728,15 @@
                                                 </button>
                                             @elseif ($this->canManageActivities && in_array(strtoupper($activityStatus), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
                                                 @if ($resolvedKind === 'medication_request')
-                                                    <button
-                                                        type="button"
-                                                        @click="
-                                                            close();
-                                                            activeTab = 'activities';
-                                                        "
-                                                        wire:click="initEPrescriptionForm({{ $activity->id }})"
-                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                    >
-                                                        @icon('check', 'w-5 h-5 text-gray-500')
-                                                        {{ __('care-plan.issue_eprescription') }}
-                                                    </button>
+                                                    @can('create', [MedicationRequestRequest::class, legalEntity()])
+                                                        <a
+                                                            href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                                                            class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                        >
+                                                            @icon('check', 'w-5 h-5 text-gray-500')
+                                                            {{ __('care-plan.issue_eprescription') }}
+                                                        </a>
+                                                    @endcan
                                                 @elseif ($resolvedKind === 'device_request')
                                                     <button
                                                         type="button"
@@ -866,7 +862,6 @@
         @include('livewire.care-plan.parts.modals.medical-devices-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-search-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-form-drawer')
-        @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
 
         <x-confirmation-modal wire:model.live="confirmingActivityDeletion">
             <x-slot name="title">{{ __('care-plan.confirm_delete_activity_title') }}</x-slot>

@@ -10,7 +10,6 @@ use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
 use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
 use App\Livewire\EncounterPackage\Forms\EncounterCancellationForm;
 use App\Models\LegalEntity;
@@ -51,7 +50,6 @@ use Throwable;
 class EncounterPackageEdit extends EncounterPackageComponent
 {
     use HandlesEncounterCancellation;
-    use ManagesEncounterEPrescription;
     use ResolvesEncounterStandaloneContext;
 
     #[Locked]
@@ -319,12 +317,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
     public function sign(string $keyContainer = '', string $password = ''): void
     {
         $this->form->useSigningSecrets($keyContainer, $password);
-
-        if ($this->actionType === 'sign_eprescription') {
-            $this->signEncounterEPrescription();
-
-            return;
-        }
 
         if ($this->isReadonly) {
             return;

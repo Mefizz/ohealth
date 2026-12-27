@@ -4,28 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\Feature\MedicationRequest;
 
-use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
-use App\Classes\eHealth\Api\Person as PersonApi;
-use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
-use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
 use App\Models\CarePlanActivity;
-use App\Models\Person\Person;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
 use App\Services\MedicalEvents\Mappers\MedicationRequestMapper;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Concerns\CreatesFhirRequestIdentifiers;
 use Tests\Concerns\MocksBasicDictionaries;
-use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\TestCase;
-use Livewire\Livewire;
-use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 
 class MedicationRequestLifecycleTest extends TestCase
 {
@@ -311,234 +306,5 @@ class MedicationRequestLifecycleTest extends TestCase
         $this->assertFalse(array_is_list($dosage['dose_and_rate']));
         $this->assertSame('ordered', $dosage['dose_and_rate']['type']['coding'][0]['code']);
         $this->assertSame(1.0, $dosage['dose_and_rate']['dose_quantity']['value']);
-    }
-
-    public function test_mock_api_create_and_sign_lifecycle(): void
-    {
-        $mockApi = Mockery::mock(MedicationRequestApi::class);
-        $this->instance(MedicationRequestApi::class, $mockApi);
-
-        $requestId = (string) Str::uuid();
-        $finalPrescriptionId = (string) Str::uuid();
-
-        // 1. Mock Create Request
-        $createResponse = Mockery::mock(EHealthResponse::class);
-        $createResponse->shouldReceive('getData', 'validate')->andReturn([
-            'id' => $requestId,
-            'status' => 'NEW',
-            'request_number' => 'MR-1234567'
-        ]);
-        $createResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockApi->shouldReceive('createRequest')->once()->andReturn($createResponse);
-
-        // 2. Mock Sign Request
-        $signResponse = Mockery::mock(EHealthResponse::class);
-        $signResponse->shouldReceive('getData', 'validate')->andReturn([
-            'id' => $finalPrescriptionId,
-            'status' => 'active',
-            'request_number' => 'MR-1234567'
-        ]);
-        $signResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockApi->shouldReceive('signRequest')->once()->andReturn($signResponse);
-
-        // Call the mocked API and assert
-        $resCreate = app(MedicationRequestApi::class)->createRequest([]);
-        $this->assertEquals(201, $resCreate->getStatusCode());
-        $this->assertEquals('NEW', $resCreate->getData()['status']);
-
-        $resSign = app(MedicationRequestApi::class)->signRequest($requestId, []);
-        $this->assertEquals(200, $resSign->getStatusCode());
-        $this->assertEquals('active', $resSign->getData()['status']);
-    }
-
-    public function test_livewire_component_actions(): void
-    {
-        // 1. Mock Drug and Program API endpoints
-        $mockDrugApi = Mockery::mock(\App\Classes\eHealth\Api\Drug::class);
-        $drugResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $drugResponse->shouldReceive('getData', 'validate')->andReturn([
-            [
-                'id' => 'INN-101',
-                'name' => 'Test Drug',
-                'innm_dosage_form' => 'ml',
-                'packages' => [
-                    [
-                        'package_min_qty' => 10,
-                        'max_request_dosage' => 100
-                    ]
-                ]
-            ]
-        ]);
-        $drugResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockDrugApi->shouldReceive('getMany')->andReturn($drugResponse);
-        $this->instance(\App\Classes\eHealth\Api\Drug::class, $mockDrugApi);
-
-        $mockProgramApi = Mockery::mock(\App\Classes\eHealth\Api\MedicalProgram::class);
-        $programResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $programResponse->shouldReceive('getData', 'validate')->andReturn([
-            [
-                'id' => 'program-1',
-                'name' => 'Affordable Medicines',
-                'settings' => [
-                    'skip_treatment_period' => true,
-                    'request_max_period_day' => 90
-                ]
-            ]
-        ]);
-        $programResponse->shouldReceive('getPaging')->andReturn(['total_pages' => 1]);
-        $programResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockProgramApi->shouldReceive('asMis')->andReturnSelf();
-        $mockProgramApi->shouldReceive('getMany')->andReturn($programResponse);
-        $this->instance(\App\Classes\eHealth\Api\MedicalProgram::class, $mockProgramApi);
-
-        $mockPersonApi = Mockery::mock(\App\Classes\eHealth\Api\Person::class);
-        $personResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $personResponse->shouldReceive('getData', 'validate')->andReturn([
-            [
-                'uuid' => 'auth-1',
-                'type' => 'OTP',
-                'phone_number' => '+380991112233'
-            ]
-        ]);
-        $personResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockPersonApi->shouldReceive('getAuthMethods')->andReturn($personResponse);
-        $this->instance(\App\Classes\eHealth\Api\Person::class, $mockPersonApi);
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class);
-        $activityResponse = Mockery::mock(EHealthResponse::class);
-        $activityResponse->shouldReceive('successful')->andReturn(true);
-        $activityResponse->shouldReceive('getData')->andReturn(['id' => $this->carePlanActivity->uuid]);
-        $activityResponse->shouldReceive('validate')->once()->andReturn(new CarePlanActivityDetails(['id' => $this->carePlanActivity->uuid, 'detail' => ['remaining_quantity' => ['value' => 30]]]));
-        $mockActivityApi->shouldReceive('getDetails')->andReturn($activityResponse);
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        // 2. Fetch the CarePlan
-        $carePlan = $this->carePlanActivity->carePlan;
-        $this->actingAs($this->user);
-
-        // 3. Test Livewire rendering & initEPrescriptionForm
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->carePlanActivity,
-        ])
-            ->assertSet('showEPrescriptionDrawer', false)
-            ->call('initEPrescriptionForm', $this->carePlanActivity->id)
-            ->assertSet('showEPrescriptionDrawer', true)
-            ->assertSet('ePrescriptionRemainingQty', 30.0)
-            ->assertSet('ePrescriptionForm.medication_id', 'INN-101')
-            ->assertSet('ePrescriptionForm.medication_qty', 10)
-            ->set('ePrescriptionForm.duration', 15)
-            ->call('calculateTreatmentDates')
-            ->assertSet('ePrescriptionForm.duration', 15);
-    }
-
-    public function test_livewire_prescription_cancellation(): void
-    {
-        $carePlan = $this->carePlanActivity->carePlan;
-        $this->actingAs($this->user);
-
-        // Create a mock MedicationRequestRequest in DB
-        $uuid = (string) Str::uuid();
-        $fhirRefs = $this->fhirBasedOnContextIds(
-            (string) $this->carePlanActivity->uuid,
-            (string) $this->encounter->uuid,
-        );
-        $medicationRequest = \App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest::create([
-            'uuid' => $uuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'active',
-            'medication_id' => 'INN-101',
-            'medication_qty' => 30.0,
-            'intent' => 'order',
-            'based_on_id' => $fhirRefs['based_on_id'],
-            'context_id' => $fhirRefs['context_id'],
-            'request_number' => 'MR-777777',
-            'inform_with' => 'otp-method-uuid|OTP|+380991112233'
-        ]);
-
-        // Avoid Mockery alias mocks — they break when the API class is already loaded by earlier suites.
-        $lifecycle = Mockery::mock(\App\Services\MedicalEvents\MedicationRequestLifecycleService::class);
-        $lifecycle->shouldIgnoreMissing();
-        $lifecycle->shouldReceive('rejectPrescription')
-            ->once()
-            ->andReturnUsing(function ($carePlan, $requestRecord, array $formData = [], string $statusReason = '') {
-                $requestRecord->update(['status' => 'rejected']);
-
-                return ['status' => 'rejected'];
-            });
-        $this->instance(\App\Services\MedicalEvents\MedicationRequestLifecycleService::class, $lifecycle);
-
-        // Mock the signature provider (the KEP modal fills the form fields and submits through sign()).
-        $mockSignatureService = Mockery::mock(SignatureProvider::class);
-        $this->instance(SignatureProvider::class, $mockSignatureService);
-        $mockSignatureService->shouldReceive('signData')->andReturn('mock-base64-signature');
-        $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
-
-        // Livewire test
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->carePlanActivity,
-        ])
-            ->call('rejectPrescription', $uuid)
-            ->assertSet('showSignatureModal', true)
-            ->assertSet('ePrescriptionRequestIdToSign', $uuid)
-            ->assertSet('actionType', 'reject_prescription')
-            ->set('statusReason', 'entered-in-error')
-            ->set('form.knedp', 'acsk_test')
-            ->call('sign', base64_encode('key-container'), '12345678')
-            ->assertSet('showSignatureModal', false);
-
-        // Assert database updated
-        $this->assertDatabaseHas('medication_request_requests', [
-            'uuid' => $uuid,
-            'status' => 'rejected'
-        ]);
-    }
-
-    public function test_livewire_loads_printout_from_ehealth_api(): void
-    {
-        $carePlan = $this->carePlanActivity->carePlan;
-        $this->actingAs($this->user);
-
-        $uuid = (string) Str::uuid();
-        $fhirRefs = $this->fhirBasedOnContextIds(
-            (string) $this->carePlanActivity->uuid,
-            (string) $this->encounter->uuid,
-        );
-        \App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest::create([
-            'uuid' => $uuid,
-            'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id,
-            'status' => 'active',
-            'resource_type' => \App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest::TYPE_PRESCRIPTION,
-            'medication_id' => 'INN-101',
-            'medication_qty' => 30.0,
-            'intent' => 'order',
-            'based_on_id' => $fhirRefs['based_on_id'],
-            'context_id' => $fhirRefs['context_id'],
-            'request_number' => 'MR-555555',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ]);
-
-        $mockApi = Mockery::mock(PersonApi::class);
-        $printoutResponse = Mockery::mock(EHealthResponse::class);
-        $printoutResponse->shouldReceive('validate')->andReturn([
-            'printout_form' => '<div>Official eHealth printout</div>',
-        ]);
-        $mockApi->shouldReceive('getMedicationRequestPrintoutForm')
-            ->once()
-            ->with($this->person->uuid, $uuid)
-            ->andReturn($printoutResponse);
-        $this->instance(PersonApi::class, $mockApi);
-
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $this->carePlanActivity,
-        ])
-            ->call('loadPrintoutForm', $uuid)
-            ->assertSet('printableContent', '<div>Official eHealth printout</div>')
-            ->assertDispatched('printoutLoaded');
     }
 }

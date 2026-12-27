@@ -4,18 +4,20 @@ declare(strict_types=1);
 
 namespace App\Livewire\Person\Records;
 
-use App\Classes\eHealth\Api\MedicationRequest as MedicationRequestApi;
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
+use App\Classes\eHealth\EHealth;
+use App\Dto\MedicationRequestRequest\Model as MedicationRequestData;
 use App\Exceptions\EHealth\EHealthConnectionException;
-use App\Exceptions\EHealth\EHealthResponseException;
-use App\Exceptions\EHealth\EHealthValidationException;
+use App\Exceptions\EHealth\EHealthException;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Throwable;
 
 class PatientMedicationRequests extends BasePatientComponent
@@ -37,7 +39,6 @@ class PatientMedicationRequests extends BasePatientComponent
     public bool $isSearchMode = false;
 
     public string $searchRequestNumber = '';
-    public bool $searchLoading = false;
     public ?string $searchError = null;
 
     public string $filterStatus = '';
@@ -53,6 +54,12 @@ class PatientMedicationRequests extends BasePatientComponent
         $this->loadLocalData();
     }
 
+    /**
+     * Load the stored requests and prescriptions of the patient.
+     *
+     * @return void
+     */
+    #[On('medication-request-updated')]
     public function loadLocalData(): void
     {
         if ($this->personId === null) {
@@ -92,11 +99,6 @@ class PatientMedicationRequests extends BasePatientComponent
         );
     }
 
-    public function loadMedicationRequests(): void
-    {
-        $this->loadLocalData();
-    }
-
     public function switchTab(string $tab): void
     {
         if (!in_array($tab, ['requests', 'prescriptions'], true)) {
@@ -129,116 +131,75 @@ class PatientMedicationRequests extends BasePatientComponent
     }
 
     /**
-     * Search eHealth for MedicationRequests (signed prescriptions) by request_number / status.
-     * Results are shown inline; the user then selects individual records to upsert locally.
+     * Search eHealth for the records of the opened tab by the number and the status. The user chooses which of the found
+     * ones to keep in the card.
+     *
+     * @return void
      */
     public function searchInEHealth(): void
     {
-        $this->authorizeSearch();
-
-        if ($this->personId === null) {
-            return;
-        }
-
-        $this->searchLoading = true;
         $this->searchError = null;
         $this->eHealthResults = [];
 
-        try {
-            $params = array_filter([
-                'request_number' => $this->searchRequestNumber !== '' ? $this->searchRequestNumber : null,
-                'status' => $this->filterStatus !== '' ? strtolower($this->filterStatus) : null,
-            ]);
-
-            if ($this->activeTab === 'requests') {
-                // MedicationRequestRequests – drafts / requests
-                $response = MedicationRequestApi::getRequestsBySearchParams($this->uuid, $params);
-            } else {
-                // MedicationRequests – signed prescriptions
-                $response = MedicationRequestApi::getBySearchParams($this->uuid, $params);
-            }
-
-            $this->eHealthResults = $response['data'] ?? $response ?? [];
-            $this->isSearchMode = true;
-
-            if (empty($this->eHealthResults)) {
-                $this->searchError = __('medication-requests.search_empty');
-            }
-        } catch (EHealthValidationException $e) {
-            $this->searchError = $e->getTranslatedMessage();
-        } catch (EHealthResponseException $e) {
-            Log::warning('PatientMedicationRequests eHealth search rejected', ['status' => $e->getCode()]);
-            $this->searchError = __('medication-requests.search_failed');
-        } catch (EHealthConnectionException $e) {
-            $this->searchError = __('errors.ehealth.messages.no_connection');
-        } catch (Throwable $e) {
-            Log::error('PatientMedicationRequests eHealth search failed', ['exception_type' => $e::class]);
-            $this->searchError = __('medication-requests.search_failed');
-        } finally {
-            $this->searchLoading = false;
-        }
-    }
-
-    /**
-     * Upsert a single record from eHealth search results into the local DB,
-     * then return to local view so the user sees it immediately in the list.
-     */
-    public function saveFromEHealth(string $uuid): void
-    {
-        $this->authorizeSearch();
-
         if ($this->personId === null) {
             return;
         }
 
-        $record = collect($this->eHealthResults)->firstWhere('id', $uuid)
-            ?? collect($this->eHealthResults)->firstWhere('uuid', $uuid);
+        $api = $this->activeTab === 'requests' ? EHealth::medicationRequestRequest() : EHealth::medicationRequest();
 
-        if ($record === null) {
+        try {
+            $found = $api->getBySearchParams($this->uuid, array_filter([
+                'request_number' => $this->activeTab === 'requests' ? null : $this->searchRequestNumber,
+                'status' => $this->activeTab === 'requests' ? strtoupper($this->filterStatus) : $this->filterStatus,
+            ]))->validate();
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while searching for prescriptions of the patient');
+
+            return;
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Found prescriptions are not valid', ['errors' => $exception->errors()]);
+            $this->searchError = __('medication-requests.search_failed');
+
+            return;
+        }
+
+        $this->eHealthResults = $found->toBase()
+            ->map(static fn(MedicationRequestDetails $details): array => $details->all())
+            ->values()
+            ->all();
+        $this->isSearchMode = true;
+        $this->searchError = $this->eHealthResults === [] ? __('medication-requests.search_empty') : null;
+    }
+
+    /**
+     * Keep the record found in eHealth in the card of the patient and show it among the stored ones.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function saveFromEHealth(string $uuid): void
+    {
+        $record = array_find($this->eHealthResults, static fn(array $found): bool => $found['id'] === $uuid);
+
+        if ($this->personId === null || $record === null) {
             $this->searchError = __('medication-requests.search_record_missing');
 
             return;
         }
 
         try {
-            Repository::medicationRequest()->upsertFromEHealth(
-                (array) $record,
-                $this->personId,
-                $this->activeTab === 'requests'
-                    ? MedicationRequestRequest::TYPE_REQUEST
-                    : MedicationRequestRequest::TYPE_PRESCRIPTION
+            Repository::medicationRequest()->syncMany(
+                [objectMapper()->map(new MedicationRequestDetails($record), MedicationRequestData::class)],
+                Person::findOrFail($this->personId),
+                $this->activeTab === 'requests' ? MedicationRequestRequest::TYPE_REQUEST : MedicationRequestRequest::TYPE_PRESCRIPTION,
             );
-            Session::flash('success', __('medication-requests.import_saved'));
-        } catch (Throwable $e) {
-            Log::error('PatientMedicationRequests import failed', ['exception_type' => $e::class]);
-            $this->searchError = __('medication-requests.import_failed');
-
-            return;
-        }
-
-        $this->resetSearch();
-    }
-
-    protected function authorizeSearch(): void
-    {
-        $this->authorize($this->activeTab === 'requests' ? 'medication_request_request:read' : 'medication_request:read');
-    }
-
-    public function synchronizeSignedPrescriptions(): void
-    {
-        abort_unless(Auth::user()->can('medication_request:read'), 403);
-        if ($this->personId === null) {
-            return;
-        }
-        try {
-            foreach (Repository::medicationRequest()->pendingSignedPrescriptions($this->personId) as $request) {
-                app(MedicationRequestLifecycleService::class)->synchronizeSignedPrescription($request);
-            }
-            Session::flash('success', __('medication-requests.signed_details_synchronized'));
         } catch (Throwable $exception) {
-            Log::warning('Signed prescription synchronization failed', ['exceptionType' => $exception::class]);
-            Session::flash('error', __('medication-requests.signed_details_pending'));
+            $this->handleDatabaseErrors($exception, 'Prescription found in eHealth is not stored', __('medication-requests.import_failed'));
+
+            return;
         }
+
+        Session::flash('success', __('medication-requests.import_saved'));
         $this->resetSearch();
     }
 

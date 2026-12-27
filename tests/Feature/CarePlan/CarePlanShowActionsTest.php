@@ -7,8 +7,6 @@ namespace Tests\Feature\CarePlan;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
-use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
-use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestRequestApi;
 use App\Classes\eHealth\Api\Person as PersonApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\CarePlanStatus;
@@ -43,7 +41,6 @@ use App\Repositories\CarePlanRepository;
 use App\Repositories\Repository;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\MedicalEvents\CarePlanApprovalService;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
 use App\Services\MedicalEvents\PatientApprovalService;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Bus\PendingBatch;
@@ -58,7 +55,6 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
-use RuntimeException;
 use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirCarePlans;
@@ -251,71 +247,6 @@ class CarePlanShowActionsTest extends TestCase
             ->assertNotDispatched('flashMessage');
         $this->assertNull(session('error'));
         $this->assertFalse(session()->has('success'));
-    }
-
-    public function test_post_sign_refresh_failure_keeps_the_accepted_signature_success(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $request = MedicationRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'status' => 'new',
-        ]);
-        $service = Mockery::mock(MedicationRequestLifecycleService::class);
-        $service->shouldReceive('signPrescription')->once()->andReturn([
-            'success_message' => 'Prescription accepted', 'warning_message' => 'Existing quantity warning',
-        ]);
-        $this->instance(MedicationRequestLifecycleService::class, $service);
-
-        Livewire::test(CarePlanRefreshFailureHarness::class, ['carePlan' => $plan])
-            ->call('prepareSignedRequest', $request->uuid)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSee('Prescription accepted')->assertSee('Existing quantity warning')
-            ->assertSee(__('care-plan.eprescription_signed_refresh_pending'))
-            ->assertDontSee('Помилка при підписанні рецепту')
-            ->assertSet('showSignatureModal', false)->assertSet('ePrescriptionRequestIdToSign', null);
-    }
-
-    public function test_prescription_sync_keeps_signed_requests_and_prescription_states_separate(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'uuid' => (string) Str::uuid(), 'kind' => 'medication_request', 'status' => 'draft',
-        ]);
-        $basedOn = Identifier::create(['value' => $activity->uuid]);
-        $records = collect(range(1, 3))->map(fn ($i) => MedicationRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'based_on_id' => $basedOn->id,
-            'status' => 'new', 'request_number' => 'SYNC-'.$i,
-        ]));
-        $records[1]->fill(['resource_type' => MedicationRequestRequest::TYPE_PRESCRIPTION,
-            'source' => MedicationRequestRequest::SOURCE_EHEALTH, 'status' => 'active'])->save();
-        $activeId = (string) Str::uuid();
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid)->andReturn($this->medicationRequestList([
-            ['id' => $activeId, 'request_number' => 'SYNC-1', 'status' => 'ACTIVE'],
-            ['id' => $records[1]->uuid, 'status' => 'COMPLETED'],
-        ]));
-        $this->instance(MedicationRequestApi::class, $api);
-        $api = Mockery::mock(MedicationRequestRequestApi::class);
-        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid)->andReturn($this->medicationRequestList([
-            ['id' => $records[0]->uuid, 'status' => 'REJECTED'],
-            ['id' => $records[2]->uuid, 'status' => 'REJECTED'],
-        ]));
-        $this->instance(MedicationRequestRequestApi::class, $api);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->call('syncEPrescriptions');
-
-        $this->assertSame('signed', $records[0]->fresh()->status);
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, MedicationRequestRequest::whereUuid($activeId)->firstOrFail()->resourceType);
-        $this->assertSame($activeId, $records[0]->fresh()->ehealthPayload['active_id']);
-        $this->assertSame('completed', $records[1]->fresh()->status);
-        $this->assertSame('rejected', $records[2]->fresh()->status);
-        $this->assertSame($this->person->id, $records[0]->fresh()->personId);
     }
 
     public function test_referral_sync_checks_ownership_for_the_requested_resource_kind(): void
@@ -1152,31 +1083,5 @@ class CarePlanShowActionsTest extends TestCase
             ->assertDontSeeHtml('wire:click="recreateApproval')
             ->assertDontSeeHtml('wire:click="verifyExistingApproval')
             ->call('createApproval')->assertSee(__('care-plan.cannot_grant_terminal', ['status' => CarePlanStatus::labelFor($plan->status)]));
-    }
-}
-
-class CarePlanRefreshFailureHarness extends CarePlanShow
-{
-    public bool $failRefresh = false;
-
-    public function prepareSignedRequest(string $requestUuid): void
-    {
-        $this->ePrescriptionRequestIdToSign = $requestUuid;
-        $this->actionType = 'sign_eprescription';
-    }
-
-    protected function signEPrescription(array $signingData): void
-    {
-        $this->failRefresh = true;
-        parent::signEPrescription($signingData);
-    }
-
-    protected function refreshCarePlan(): void
-    {
-        if ($this->failRefresh) {
-            throw new RuntimeException('Synthetic local page refresh failure');
-        }
-
-        parent::refreshCarePlan();
     }
 }

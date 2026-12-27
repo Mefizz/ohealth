@@ -17,7 +17,7 @@ class ActivityDocumentReferencesTest extends TestCase
             ['uuid' => 'other-document', 'based_on_uuid' => 'other-uuid', 'based_on_id' => 42, 'request_number' => 'OTHER-REF', 'status' => 'completed'],
         ];
 
-        foreach (['prescriptions' => 'activePrescriptions', 'referrals' => 'activeReferrals'] as $view => $property) {
+        foreach (['referrals' => 'activeReferrals'] as $view => $property) {
             $html = view('livewire.care-plan.parts.activity.'.$view.'-list', [
                 'activity' => $activity,
                 $property => $documents,

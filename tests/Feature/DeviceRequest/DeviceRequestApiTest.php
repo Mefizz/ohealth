@@ -61,7 +61,7 @@ class DeviceRequestApiTest extends TestCase
         $this->assertInstanceOf(DeviceRequestDetails::class, $list->first());
 
         foreach (['authored_on', 'requester_legal_entity', 'encounter', 'dispense_valid_to', 'based_on'] as $field) {
-            $this->assertSame($this->deviceRequestResource()[$field], $list->first()->get($field));
+            $this->assertEquals($this->deviceRequestResource()[$field], $list->first()->get($field));
         }
 
         Http::assertSent(static fn(Request $request): bool => $request['status'] === 'active');

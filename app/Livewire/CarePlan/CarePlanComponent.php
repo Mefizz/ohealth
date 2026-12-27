@@ -19,7 +19,6 @@ use App\Repositories\Repository;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\Dictionary\MedicationProgramPicker;
 use App\Services\MedicalEvents\CarePlanActivityValidationService;
-use App\Services\MedicalEvents\CarePlanLifecycleGateService;
 use App\Services\MedicalEvents\DeviceProgramParticipationGuard;
 use App\Traits\InteractsWithApprovals;
 use Exception;
@@ -52,8 +51,7 @@ abstract class CarePlanComponent extends Component
     public ?string $inpatientApprovalStatus = null;
 
     public bool $showSignatureModal = false;
-    public string $actionType = ''; // 'sign_activity', 'complete_activity', 'cancel_activity'
-    public string $statusReason = ''; // Used when cancelling or completing
+    public string $actionType = '';
 
     #[Locked]
     public ?int $activityToSign = null;
@@ -140,67 +138,8 @@ abstract class CarePlanComponent extends Component
 
     public BaseForm $form;
 
-    public string $outcomeCode = ''; // For outcomeCodeableConcept
-
-    /** Built by addOutcomeReference()/removeOutcomeReference(), never posted by the browser. */
-    #[Locked]
-    public array $outcomeReferences = [];
-
-    public ?string $selectedOutcomeReference = null;
-
     #[Locked]
     public array $availableConditions = [];
-
-    /**
-     * @return list<array{uuid: string, type: string, name: string, date: string}>
-     */
-    public function getSelectedOutcomeReferencesDetailsProperty(): array
-    {
-        $catalog = collect($this->availableConditions)
-            ->map(fn (array $item): array => $item + ['type' => __('Діагноз/Стан')])
-            ->concat(collect($this->availableObservations)->map(fn (array $item): array => $item + ['type' => __('Спостереження')]))
-            ->concat(collect($this->availableReports)->map(fn (array $item): array => $item + ['type' => __('Діагностичний звіт')]))
-            ->keyBy('uuid');
-
-        return collect($this->outcomeReferences)
-            ->map(function (string $uuid) use ($catalog): ?array {
-                $item = $catalog->get($uuid);
-                if (!is_array($item)) {
-                    return null;
-                }
-
-                return [
-                    'uuid' => $uuid,
-                    'type' => (string) ($item['type'] ?? ''),
-                    'name' => (string) ($item['name'] ?? $uuid),
-                    'date' => (string) ($item['date'] ?? '-'),
-                ];
-            })
-            ->filter()
-            ->values()
-            ->all();
-    }
-
-    public function addOutcomeReference(): void
-    {
-        if ($this->selectedOutcomeReference === null || $this->selectedOutcomeReference === '') {
-            return;
-        }
-
-        if (!in_array($this->selectedOutcomeReference, $this->outcomeReferences, true)) {
-            $this->outcomeReferences[] = $this->selectedOutcomeReference;
-        }
-
-        $this->selectedOutcomeReference = null;
-    }
-
-    public function removeOutcomeReference(string $uuid): void
-    {
-        $this->outcomeReferences = array_values(array_filter(
-            $this->outcomeReferences,
-            static fn (string $reference): bool => $reference !== $uuid
-        ));
-    }
 
     public function hydrate(): void
     {
@@ -264,19 +203,7 @@ abstract class CarePlanComponent extends Component
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
-            $this->dictionaries['care_plan_activity_outcomes'] = $basics->byName('eHealth/care_plan_activity_outcomes')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
             $this->dictionaries['care_plan_activity_goals'] = $basics->byName('eHealth/care_plan_activity_goals')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['care_plan_activity_complete_reasons'] = $basics->byName('eHealth/care_plan_activity_complete_reasons')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['care_plan_activity_cancel_reasons'] = $basics->byName('eHealth/care_plan_activity_cancel_reasons')
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
@@ -385,32 +312,6 @@ abstract class CarePlanComponent extends Component
         $this->refreshCarePlan();
     }
 
-    protected function rulesForSigning(): array
-    {
-        $statusReasonOptional = $this->actionType === 'sign_activity';
-
-        return [
-            'statusReason' => $statusReasonOptional ? 'nullable|string' : 'required|string',
-        ];
-    }
-
-    /**
-     * Care Plan and Activity completion use unsigned action bodies.
-     */
-    protected function requiresDigitalSignature(): bool
-    {
-        return !in_array($this->actionType, ['complete_activity'], true);
-    }
-
-    public function getStatusReasonsProperty(): array
-    {
-        if ($this->actionType === 'complete_activity') {
-            return $this->dictionaries['care_plan_activity_complete_reasons'] ?? [];
-        }
-
-        return $this->dictionaries['care_plan_activity_cancel_reasons'] ?? [];
-    }
-
     public function updatedSelectedProgram(): void
     {
         $this->activityForm['program'] = $this->selectedProgram;
@@ -423,7 +324,7 @@ abstract class CarePlanComponent extends Component
     public function openSignatureModal(string $actionType, ?int $activityId = null): void
     {
         $this->authorizeCarePlanWrite();
-        if (in_array($actionType, ['sign_activity', 'cancel_activity', 'complete_activity'], true)) {
+        if ($actionType === 'sign_activity') {
             $this->authorizeCarePlanActivityWrite();
         }
         if ($this->guardTerminalCarePlanMutation()) {
@@ -440,25 +341,8 @@ abstract class CarePlanComponent extends Component
             return;
         }
 
-        if (in_array($actionType, ['cancel_activity', 'complete_activity'], true) && $activityId) {
-
-            if ($activity) {
-                $blockReason = app(CarePlanLifecycleGateService::class)
-                    ->activityStatusChangeBlockReason($activity, $actionType);
-
-                if ($blockReason !== null) {
-                    Session::flash('error', $blockReason);
-
-                    return;
-                }
-            }
-        }
-
         $this->actionType = $actionType;
         $this->activityToSign = $activityId;
-        $this->statusReason = ''; // Reset reason
-        $this->outcomeCode = ''; // Reset outcome
-        $this->outcomeReferences = []; // Reset references
         $this->showSignatureModal = true;
     }
 

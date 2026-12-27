@@ -51,6 +51,7 @@ class CarePlanActivityShow extends CarePlanComponent
     #[On('service-request-updated')]
     #[On('medication-request-updated')]
     #[On('device-request-updated')]
+    #[On('care-plan-activity-updated')]
     public function checkSubmissionStatus(): void
     {
         $this->refreshCarePlan();

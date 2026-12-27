@@ -753,24 +753,26 @@
                                                         {{ __('care-plan.create_referral') }}
                                                     </button>
                                                 @endif
-                                                <button
-                                                    type="button"
-                                                    @click="close()"
-                                                    wire:click="openSignatureModal('cancel_activity', {{ $activity->id }})"
-                                                    class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                >
-                                                    @icon('close', 'w-5 h-5 text-gray-500')
-                                                    {{ __('care-plan.cancel_activity') }}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    @click="close()"
-                                                    wire:click="openSignatureModal('complete_activity', {{ $activity->id }})"
-                                                    class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                >
-                                                    @icon('check-circle', 'w-5 h-5 text-gray-500')
-                                                    {{ __('care-plan.complete_activity') }}
-                                                </button>
+                                                @if ($activity->isOpenForRequests())
+                                                    <button
+                                                        type="button"
+                                                        @click="close()"
+                                                        wire:click="$dispatch('cancel-care-plan-activity', { activityId: {{ $activity->id }} })"
+                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                    >
+                                                        @icon('close', 'w-5 h-5 text-gray-500')
+                                                        {{ __('care-plan.cancel_activity') }}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        @click="close()"
+                                                        wire:click="$dispatch('complete-care-plan-activity', { activityId: {{ $activity->id }} })"
+                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                    >
+                                                        @icon('check-circle', 'w-5 h-5 text-gray-500')
+                                                        {{ __('care-plan.complete_activity') }}
+                                                    </button>
+                                                @endif
                                             @endif
                                         </div>
                                     </div>
@@ -810,13 +812,18 @@
             />
         @endcan
 
-        @if ($actionType === 'cancel_activity')
-            @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete_activity')
-            @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @else
-            @include('components.signature-modal', ['method' => 'sign'])
-        @endif
+        @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-activity-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-completion-' . $carePlan->id"
+            />
+        @endcan
+
+        @include('components.signature-modal', ['method' => 'sign'])
 
         @if ($isPolling)
             <div wire:poll.3s.keep-alive="checkApprovalJobStatus" class="hidden"></div>

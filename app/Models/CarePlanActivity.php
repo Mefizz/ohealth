@@ -4,20 +4,28 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Relations\MorphMany;
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanActivityKind;
 use App\Enums\CarePlanStatus;
+use App\Enums\JobStatus;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Models\MedicalEvents\Sql\Quantity;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\Period;
+use App\Models\MedicalEvents\Sql\Quantity;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use Eloquence\Behaviours\HasCamelCasing;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\DB;
 
 class CarePlanActivity extends Model implements SubmittedToEHealth
 {
@@ -40,14 +48,40 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     public const string STATUS_COMPLETED = 'completed';
 
     /**
+     * Status of an activity cancelled without a result.
+     */
+    public const string STATUS_CANCELLED = 'cancelled';
+
+    /**
+     * Statuses of a signed activity still carried out, in all the spellings they are stored with.
+     */
+    public const array OPEN_STATUSES = [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS, 'in_progress'];
+
+    /**
      * Statuses of a finished activity, in all the spellings they are stored with.
      */
     public const array FINAL_STATUSES = [
         self::STATUS_COMPLETED,
-        'cancelled',
+        self::STATUS_CANCELLED,
         'canceled',
         'entered-in-error',
         'entered_in_error',
+    ];
+
+    /**
+     * Statuses of the requests that no longer keep their activity open, in all the spellings they are stored with.
+     */
+    public const array CLOSED_REQUEST_STATUSES = [
+        'completed',
+        'cancelled',
+        'canceled',
+        'rejected',
+        'expired',
+        'entered-in-error',
+        'entered_in_error',
+        'recalled',
+        'revoked',
+        'stopped',
     ];
 
     protected $fillable = [
@@ -111,6 +145,24 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
 
         'details_synced_at' => 'datetime',
     ];
+
+    /**
+     * Filter the signed activities the user can cancel or complete: the ones of the care plans the user manages
+     * activities of, not finished and without a submission eHealth is still processing.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function closableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereIn('status', self::OPEN_STATUSES)
+            ->whereIn('care_plan_id', CarePlan::activitiesManageableBy($user, $legalEntity)->select('id'))
+            ->whereDoesntHave('ehealthLinks', static fn (Builder $link): Builder => $link
+                ->whereStatus(JobStatus::PENDING->value));
+    }
 
     public function quantityQuantity(): BelongsTo
     {
@@ -306,7 +358,25 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
      */
     public function isOpenForRequests(): bool
     {
-        return in_array(str_replace('_', '-', (string) $this->status), [self::STATUS_SCHEDULED, self::STATUS_IN_PROGRESS], true);
+        return in_array($this->status, self::OPEN_STATUSES, true);
+    }
+
+    /**
+     * Whether a prescription, a service request or a device request based on the activity is not finished yet.
+     *
+     * @return bool
+     */
+    public function hasOpenRequests(): bool
+    {
+        $requests = match ($this->resolvedKind()) {
+            CarePlanActivityKind::MEDICATION_REQUEST->value => MedicationRequestRequest::query(),
+            CarePlanActivityKind::DEVICE_REQUEST->value => DeviceRequestRequest::query(),
+            default => ServiceRequestRequest::query(),
+        };
+
+        return $requests->whereRelation('basedOn', 'value', $this->uuid)
+            ->whereNotIn(DB::raw('lower(status)'), self::CLOSED_REQUEST_STATUSES)
+            ->exists();
     }
 
     /**

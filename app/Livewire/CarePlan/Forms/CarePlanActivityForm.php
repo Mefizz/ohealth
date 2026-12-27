@@ -39,25 +39,6 @@ class CarePlanActivityForm extends Form
         return self::resourcePayload($content);
     }
 
-    public static function buildCancelContent(array $snapshot, array $reason): array
-    {
-        Validator::make($snapshot, ['id' => ['required', 'uuid'], 'detail' => ['required', 'array']])->validate();
-        $snapshot['detail']['status_reason'] = $reason;
-
-        return $snapshot;
-    }
-
-    public static function buildCompleteContent(array $reason, array $outcomes): array
-    {
-        Validator::make(['reason' => $reason, 'outcomes' => $outcomes], [
-            'reason.coding' => ['required', 'array', 'min:1'],
-            'outcomes' => ['required', 'array', 'min:1'],
-            'outcomes.*.coding' => ['required', 'array', 'min:1'],
-        ])->validate();
-
-        return ['detail' => ['status_reason' => $reason], 'outcome_codeable_concept' => $outcomes];
-    }
-
     private static function resourcePayload(array $data): array
     {
         $result = [];

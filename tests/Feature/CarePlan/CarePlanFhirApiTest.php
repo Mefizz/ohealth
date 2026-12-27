@@ -73,27 +73,6 @@ class CarePlanFhirApiTest extends TestCase
         }
     }
 
-    public function test_cancel_preserves_the_raw_snapshot_except_the_documented_changes(): void
-    {
-        $snapshot = Arr::toSnakeCase($this->fixture('activity'));
-        $snapshot['inserted_at'] = '2026-10-19T10:20:30.123Z';
-        $snapshot['remote_extension'] = ['false' => false, 'zero' => 0, 'empty' => []];
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_cancel_reasons', 'code' => 'TEST']]];
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCancelContent($snapshot, $reason);
-        $this->assertSame($reason, $actual['detail']['status_reason']);
-        unset($actual['detail']['status_reason']);
-        $this->assertSame($snapshot, $actual);
-        $this->assertArrayNotHasKey('status_reason', $snapshot['detail']);
-    }
-
-    public function test_complete_is_an_unsigned_action_body_without_snapshot_fields(): void
-    {
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_complete_reasons', 'code' => 'TEST']]];
-        $outcomes = [['coding' => [['system' => 'eHealth/care_plan_activity_outcomes', 'code' => 'TEST']]]];
-
-        $this->assertSame(['detail' => ['status_reason' => $reason], 'outcome_codeable_concept' => $outcomes], \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCompleteContent($reason, $outcomes));
-    }
-
     public function test_signed_content_is_submitted_unchanged_without_polling_the_job(): void
     {
         Http::fake(['*' => Http::response(['data' => ['job_id' => 'job-test']])]);
@@ -155,15 +134,6 @@ class CarePlanFhirApiTest extends TestCase
 
         $this->instance(ActivityApi::class, $this->fakeApi(ActivityApi::class));
         (new CarePlanFhirSynchronizationHarness())->fetchAllActivityResources('patient-test', $plan->uuid);
-    }
-
-    public function test_cancel_fetch_failure_is_propagated_instead_of_rebuilding_a_local_payload(): void
-    {
-        Http::fake(['*' => Http::response(['error' => ['message' => 'Not found']], 404)]);
-        $this->expectException(EHealthResponseException::class);
-
-        $this->instance(ActivityApi::class, $this->fakeApi(ActivityApi::class));
-        (new CarePlanFhirSynchronizationHarness())->fetchActivityCancelSnapshot('patient-test', 'plan-test', 'activity-test');
     }
 
     private function fixture(string $name): array
@@ -321,10 +291,6 @@ class CarePlanFhirApiTest extends TestCase
 
 class CarePlanFhirSynchronizationHarness
 {
-    use \App\Livewire\Concerns\ReadsClinicalSnapshots {
-        fetchActivityCancelSnapshot as public;
-    }
-
     use \App\Traits\SynchronizesCarePlans {
         synchronizeResources as public;
         synchronizeSearch as public;

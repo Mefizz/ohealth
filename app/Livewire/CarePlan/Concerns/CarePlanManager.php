@@ -21,7 +21,6 @@ use App\Services\MedicalEvents\PatientApprovalService;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Models\CarePlan;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
-use App\Services\MedicalEvents\CarePlanLifecycleGateService;
 use Exception;
 use RuntimeException;
 use Illuminate\Support\Facades\Auth;
@@ -30,9 +29,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Throwable;
-use App\Livewire\Concerns\ReadsClinicalSnapshots;
 use Livewire\Attributes\Locked;
-use App\Services\MedicalEvents\FhirResource;
 use Illuminate\Support\Facades\Bus;
 use App\Jobs\CarePlanFullSync;
 use App\Models\LegalEntity;
@@ -41,8 +38,6 @@ use Illuminate\Support\Facades\Crypt;
 trait CarePlanManager
 {
     use HandlesCarePlanApprovalSms;
-
-    use ReadsClinicalSnapshots;
 
     use SynchronizesCarePlans;
     use SubmitsClinicalOperations;
@@ -108,13 +103,9 @@ trait CarePlanManager
     ): void {
         $this->form->useSigningSecrets($keyContainer, $password);
         $this->authorizeCarePlanWrite();
-        $signingData = [];
-        try {
-            $validated = $this->validate($this->rulesForSigning());
 
-            if ($this->requiresDigitalSignature()) {
-                $signingData = $this->form->validate($this->form->signingRules());
-            }
+        try {
+            $signingData = $this->form->validate($this->form->signingRules());
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());
@@ -124,14 +115,6 @@ trait CarePlanManager
 
         if ($this->actionType === 'sign_activity') {
             $this->signActivity($repository, $activityRepository, $signingData);
-
-            return;
-        }
-
-        if (in_array($this->actionType, ['complete_activity', 'cancel_activity'])) {
-            $this->signStatusActivity($activityRepository, $signingData);
-
-            return;
         }
     }
 
@@ -170,60 +153,6 @@ trait CarePlanManager
             report($exception);
             Session::flash('error', $exception instanceof EHealthValidationException ? $exception->getFormattedMessage() : ($exception instanceof ValidationException ? $exception->validator->errors()->first() : __('care-plan.unexpected_error')));
         } finally {
-            $this->showSignatureModal = false;
-        }
-    }
-
-    protected function signStatusActivity(CarePlanActivityRepository $activityRepository, array $signingData): void
-    {
-        $this->authorizeCarePlanActivityWrite();
-        if (!$this->activityToSign) {
-            Session::flash('error', __('care-plan.no_activity_selected'));
-
-            return;
-        }
-        $activity = $this->ownedActivity((int) $this->activityToSign);
-        $blockReason = app(CarePlanLifecycleGateService::class)->activityStatusChangeBlockReason($activity, $this->actionType);
-        if ($blockReason !== null) {
-            Session::flash('error', $blockReason);
-
-            return;
-        }
-        try {
-            $complete = $this->actionType === 'complete_activity';
-            $reason = FhirResource::make()->coding($complete ? 'eHealth/care_plan_activity_complete_reasons' : 'eHealth/care_plan_activity_cancel_reasons', $this->statusReason)->toCodeableConcept();
-            $api = EHealth::carePlanActivity();
-            $outcomes = [];
-            if ($complete) {
-                $this->validate(['outcomeCode' => ['required', 'string']]);
-                if ($this->outcomeReferences !== []) {
-                    $this->addError('outcomeReferences', __('Для завершення оберіть результат із довідника. Посилання на записи не передаються цією операцією.'));
-
-                    return;
-                }
-                $outcomes = [FhirResource::make()->coding('eHealth/care_plan_activity_outcomes', $this->outcomeCode)->toCodeableConcept()];
-                $payload = CarePlanActivityForm::buildCompleteContent($reason, $outcomes);
-                $result = $this->submitClinicalOperation($activity, ['status' => 'completed', 'statusReason' => $reason, 'outcomeCodeableConcept' => $outcomes], fn () => $api->complete($this->carePlan->person->uuid, $this->carePlan->uuid, $activity->uuid, $payload));
-            } else {
-                $snapshot = $this->fetchActivityCancelSnapshot($this->carePlan->person->uuid, $this->carePlan->uuid, $activity->uuid);
-                $content = CarePlanActivityForm::buildCancelContent($snapshot, $reason);
-                $signed = signatureService()->signData($content, $signingData['knedp'], $signingData['keyContainer'], $signingData['password'], Auth::user()->party->taxId);
-                $result = $this->submitClinicalOperation($activity, ['status' => 'cancelled', 'statusReason' => $reason], fn () => $api->cancel($this->carePlan->person->uuid, $this->carePlan->uuid, $activity->uuid, ['signed_data' => $signed, 'signed_data_encoding' => 'base64']));
-            }
-            if ($result === null) {
-                return;
-            }
-            $this->refreshCarePlan();
-            Session::flash('success', __($complete ? 'care-plan.activity_completed' : 'care-plan.activity_cancelled'));
-            $this->showSignatureModal = false;
-        } catch (ValidationException $exception) {
-            $this->setErrorBag($exception->validator->getMessageBag());
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing care plan activity cancellation');
-            $this->showSignatureModal = false;
-        } catch (Throwable $exception) {
-            report($exception);
-            Session::flash('error', $exception instanceof EHealthValidationException ? $exception->getFormattedMessage() : __('care-plan.unexpected_error'));
             $this->showSignatureModal = false;
         }
     }

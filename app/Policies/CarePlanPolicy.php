@@ -55,26 +55,26 @@ class CarePlanPolicy
         return Response::allow();
     }
 
-    /** A plan's registration does not itself grant patient access for prescribing. */
+    /**
+     * Determine whether the user can add activities to the care plan and close them. The registration of the care plan
+     * does not itself grant access to the patient.
+     *
+     * @param  User  $user
+     * @param  CarePlan  $carePlan
+     * @return Response
+     */
     public function manageActivities(User $user, CarePlan $carePlan): Response
     {
         $permission = $this->manage($user, $carePlan);
+
         if ($permission->denied()) {
             return $permission;
         }
-        $legalEntity = legalEntity();
-        $employee = $user->getCarePlanWriterEmployee($carePlan->termsOfServiceCode());
-        $status = CarePlanStatus::fromStored($carePlan->status);
-        if ($employee === null || $legalEntity === null || $status === CarePlanStatus::DRAFT || $status->isTerminal()) {
-            return Response::deny(__('care-plan.prescribing_patient_access_required'));
-        }
-        $repository = app(\App\Repositories\CarePlanRepository::class);
-        if (app(\App\Services\MedicalEvents\CarePlanApprovalService::class)->skipsPatientOtp($carePlan, $legalEntity)
-            || $repository->hasGrantedApproval($carePlan, $employee->uuid)) {
-            return Response::allow();
-        }
 
-        return Response::deny(__('care-plan.prescribing_patient_access_required'));
+        return $user->getCarePlanWriterEmployee() !== null
+            && CarePlan::whereKey($carePlan->id)->activitiesManageableBy($user, legalEntity())->exists()
+            ? Response::allow()
+            : Response::deny(__('care-plan.prescribing_patient_access_required'));
     }
 
     /**

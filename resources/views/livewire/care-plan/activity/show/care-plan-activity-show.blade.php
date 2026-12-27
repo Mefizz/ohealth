@@ -127,20 +127,22 @@
                         {{ __('care-plan.create_referral') }}
                     </button>
                 @endif
-                <button
-                    type="button"
-                    class="button-primary"
-                    wire:click="openSignatureModal('complete_activity', {{ $activity->id }})"
-                >
-                    {{ __('forms.complete') }}
-                </button>
-                <button
-                    type="button"
-                    class="button-minor border-red-200 text-red-500"
-                    wire:click="openSignatureModal('cancel_activity', {{ $activity->id }})"
-                >
-                    {{ __('forms.cancel') }}
-                </button>
+                @if ($activity->isOpenForRequests())
+                    <button
+                        type="button"
+                        class="button-primary"
+                        wire:click="$dispatch('complete-care-plan-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.complete') }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button-minor border-red-200 text-red-500"
+                        wire:click="$dispatch('cancel-care-plan-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.cancel') }}
+                    </button>
+                @endif
             @endif
         </div>
 
@@ -166,13 +168,18 @@
             </a>
         </div>
 
-        @if ($actionType === 'cancel_activity')
-            @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete_activity')
-            @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @else
-            @include('components.signature-modal', ['method' => 'sign'])
-        @endif
+        @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-activity-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-completion-' . $carePlan->id"
+            />
+        @endcan
+
+        @include('components.signature-modal', ['method' => 'sign'])
 
         @if ($isPolling)
             <div wire:poll.2s="checkApprovalJobStatus" class="hidden"></div>

@@ -37,7 +37,6 @@ class CarePlanLockedStateTest extends TestCase
                 'searchResults',
                 'selectedProduct',
                 'availableConditions',
-                'outcomeReferences',
                 'approvalId',
                 'pollingLinkId',
                 'currentAuthMethod',
@@ -97,9 +96,6 @@ class CarePlanLockedStateTest extends TestCase
                 'activityForm',
                 'searchQuery',
                 'selectedProgram',
-                'statusReason',
-                'outcomeCode',
-                'selectedOutcomeReference',
                 'showSignatureModal',
             ],
             CarePlanApprovals::class => [

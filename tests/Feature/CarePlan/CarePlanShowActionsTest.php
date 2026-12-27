@@ -237,22 +237,6 @@ class CarePlanShowActionsTest extends TestCase
             ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
-    public function test_unknown_activity_renders_error_in_the_action_response_without_event_or_signature(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $message = __('care-plan.document_context_unavailable');
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan]);
-        $component->call('openSignatureModal', 'cancel_activity', PHP_INT_MAX)
-            ->assertSet('showSignatureModal', false)
-            ->assertSee($message)
-            ->assertNotDispatched('flashMessage');
-        $this->assertNull(session('error'));
-        $this->assertFalse(session()->has('success'));
-    }
-
     public function test_referral_sync_checks_ownership_for_the_requested_resource_kind(): void
     {
         $this->actingAs($this->user);

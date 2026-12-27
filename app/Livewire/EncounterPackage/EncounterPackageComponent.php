@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\EncounterPackage;
 
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\ClinicalImpression\Status as ClinicalImpressionStatus;
@@ -1024,12 +1025,12 @@ class EncounterPackageComponent extends Component
                     'page' => $page,
                 ]);
 
-                $items = [...$items, ...$response->validate()];
+                $items = [...$items, ...$response->validate()->all()];
                 $page++;
             } while ($response->isNotLast());
 
             $this->deviceRequests = collect($items)
-                ->map(function (array $request): ?array {
+                ->map(function (DeviceRequestDetails $request): ?array {
                     $deviceCode = data_get($request, 'code.coding.0.code');
                     $deviceCodeSystem = data_get($request, 'code.coding.0.system', 'eHealth/assistive_devices');
                     $deviceDefinitionId = data_get($request, 'code_reference.identifier.value');
@@ -1057,8 +1058,8 @@ class EncounterPackageComponent extends Component
                     $hasQuantityLimit = is_numeric($quantity);
 
                     return [
-                        'uuid' => data_get($request, 'uuid'),
-                        'requestNumber' => data_get($request, 'requisition') ?: data_get($request, 'uuid'),
+                        'uuid' => $request->get('id'),
+                        'requestNumber' => $request->get('requisition'),
                         'status' => data_get($request, 'status'),
                         'intent' => data_get($request, 'intent'),
                         'itemName' => $itemName ?: __('device-dispenses.medical_device'),
@@ -1072,7 +1073,12 @@ class EncounterPackageComponent extends Component
                         'quantityDetailsLoaded' => false,
                         'authoredOn' => data_get($request, 'authored_on'),
                         'programId' => data_get($request, 'program.identifier.value'),
-                        'carePlanUuid' => data_get($request, 'based_on.identifier.value'),
+                        'carePlanUuid' => data_get(
+                            collect($request->get('based_on'))->first(
+                                static fn(array $basis): bool => data_get($basis, 'identifier.type.coding.0.code') === 'care_plan',
+                            ),
+                            'identifier.value',
+                        ),
                         'dispenseValidTo' => data_get($request, 'dispense_valid_to'),
                     ];
                 })
@@ -1081,6 +1087,9 @@ class EncounterPackageComponent extends Component
                 ->toArray();
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while loading active Device Requests');
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Active device requests are not valid', ['errors' => $exception->errors()]);
+            Session::flash('error', __('device-requests.messages.invalid_response'));
         }
     }
 
@@ -1107,13 +1116,9 @@ class EncounterPackageComponent extends Component
         try {
             $request = EHealth::deviceRequest()
                 ->getById($this->patientUuid, $deviceRequestId)
-                ->getData();
+                ->validate();
 
-            $remainingQuantity = data_get(
-                $request,
-                'remaining_quantity.value',
-                $request['remaining_quantity'] ?? null,
-            );
+            $remainingQuantity = data_get($request, 'remaining_quantity.value');
 
             $quantityValue = data_get(
                 $request,
@@ -1129,7 +1134,7 @@ class EncounterPackageComponent extends Component
                 'remainingQuantity' => $hasQuantityLimit && is_numeric($remainingQuantity) ? (int) $remainingQuantity : null,
                 'quantityValue' => $quantityValue,
                 'quantityCode' => data_get($request, 'quantity.code') ?? ($cachedRequest['quantityCode'] ?? null),
-                'quantityDetailsLoaded' => !empty($request) && (!$hasQuantityLimit || is_numeric($remainingQuantity)),
+                'quantityDetailsLoaded' => !$hasQuantityLimit || is_numeric($remainingQuantity),
                 'hasQuantityLimit' => $hasQuantityLimit,
                 'authoredOn' => $authoredOn,
                 'authoredOnLocal' => $authoredOn
@@ -1145,6 +1150,11 @@ class EncounterPackageComponent extends Component
             return $details;
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while loading Device Request details');
+
+            return [];
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Device request is not valid', ['errors' => $exception->errors()]);
+            Session::flash('error', __('device-requests.messages.invalid_response'));
 
             return [];
         }

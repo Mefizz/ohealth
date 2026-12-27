@@ -199,6 +199,43 @@ class EncounterServiceRequestRequestTest extends TestCase
             ->assertSee($refusal->getFormattedMessage());
     }
 
+    public function test_draft_is_checked_in_ehealth_without_opening_the_signature(): void
+    {
+        $draft = $this->storedDraft(['form.programId' => (string) Str::uuid()]);
+        $this->mock(ServiceRequestApi::class)->shouldReceive('prequalify')->once()
+            ->andReturn($this->validatedResponse($this->qualifiedPrograms()));
+
+        $this->editPage($draft)
+            ->call('prequalify')
+            ->assertHasNoErrors()
+            ->assertDispatched('prequalify-service-request-request', uuid: $draft->uuid);
+        $this->submission()->call('prequalify', $draft->uuid)
+            ->assertSet('showSignatureModal', false)
+            ->assertSee(__('referrals.prequalify_passed'));
+    }
+
+    public function test_program_requiring_a_care_plan_is_not_accepted_for_a_separate_service_request(): void
+    {
+        $programId = (string) Str::uuid();
+        $this->cacheDictionary(MedicalProgramDictionary::KEY, [[
+            'id' => $programId, 'name' => 'Реабілітація', 'type' => 'SERVICE', 'is_active' => true,
+            'medical_program_settings' => ['care_plan_required' => true],
+        ]]);
+
+        $this->createPage()
+            ->set('form.serviceId', (string) Str::uuid())
+            ->set('form.programId', '')
+            ->assertSet('isInCarePlan', false)
+            ->set('form.programId', $programId)
+            ->assertSet('isInCarePlan', true)
+            ->assertSee(__('referrals.program_requires_care_plan'))
+            ->set('isInCarePlan', false)
+            ->call('save')
+            ->assertHasErrors('form.programId');
+
+        $this->assertSame(0, ServiceRequestRequest::wherePersonId($this->person->id)->count());
+    }
+
     #[DataProvider('signedPeriods')]
     public function test_edited_period_is_signed_and_the_submission_is_followed(string $now, string $date, string $utcStart): void
     {

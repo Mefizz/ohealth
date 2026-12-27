@@ -249,6 +249,20 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     }
 
     /**
+     * Switch to issuing the request under a care plan once the chosen medical program requires it.
+     *
+     * @return void
+     */
+    public function updatedFormProgramId(): void
+    {
+        if (!$this->isInCarePlan && $this->draftForm()->isCarePlanRequired()) {
+            $this->isInCarePlan = true;
+            $this->updatedIsInCarePlan();
+            Session::flash('info', __('referrals.program_requires_care_plan'));
+        }
+    }
+
+    /**
      * Clear the activity of the care plan chosen before.
      *
      * @return void

@@ -18,15 +18,15 @@ class MedicationRequestGetMany extends Collection
      *
      * @param  iterable|null  $items
      */
-    public function __construct(iterable|null $items = [])
+    public function __construct(?iterable $items = [])
     {
         parent::__construct($items);
 
         $this->items = array_map(
-            static fn (array|MedicationRequestDetails $item): MedicationRequestDetails => $item instanceof MedicationRequestDetails
+            static fn(array|MedicationRequestDetails $item): MedicationRequestDetails => $item instanceof MedicationRequestDetails
                 ? $item
                 : new MedicationRequestDetails($item),
-            $this->items
+            $this->items,
         );
     }
 }

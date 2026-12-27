@@ -85,7 +85,7 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
         ?Person $person = null,
         ?Preperson $preperson = null,
         ?Encounter $encounter = null,
-        ?int $referral = null
+        ?int $referral = null,
     ): void {
         $this->serviceRequestId = $referral;
 

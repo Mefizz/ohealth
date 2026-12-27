@@ -16,15 +16,15 @@ class CarePlanGetMany extends Collection
     /**
      * @param  iterable|null  $items
      */
-    public function __construct(iterable|null $items = [])
+    public function __construct(?iterable $items = [])
     {
         parent::__construct($items);
 
         $this->items = array_map(
-            static fn (array|CarePlanDetails $item): CarePlanDetails => $item instanceof CarePlanDetails
+            static fn(array|CarePlanDetails $item): CarePlanDetails => $item instanceof CarePlanDetails
                 ? $item
                 : new CarePlanDetails($item),
-            $this->items
+            $this->items,
         );
     }
 }

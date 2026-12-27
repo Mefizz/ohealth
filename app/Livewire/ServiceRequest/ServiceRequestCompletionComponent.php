@@ -133,7 +133,7 @@ abstract class ServiceRequestCompletionComponent extends ServiceRequestComponent
         $types = $this->completionTypes;
         $typeWithResources = array_find(
             array_reverse($types),
-            fn (string $type): bool => $this->resourcesOfType($type) !== [],
+            fn(string $type): bool => $this->resourcesOfType($type) !== [],
         );
 
         $this->completionForm->resourceType = $typeWithResources ?? $types[0];
@@ -167,7 +167,7 @@ abstract class ServiceRequestCompletionComponent extends ServiceRequestComponent
                     'status' => ServiceRequestStatus::COMPLETED->value,
                     'programProcessingStatus' => ServiceRequestProgramStatus::COMPLETED->value,
                 ],
-                static fn (): EHealthResponse => EHealth::serviceRequest()->complete($uuid, $requestData),
+                static fn(): EHealthResponse => EHealth::serviceRequest()->complete($uuid, $requestData),
                 self::COMPLETE_SCOPE,
             );
         } catch (EHealthException|EHealthConnectionException $exception) {
@@ -278,8 +278,8 @@ abstract class ServiceRequestCompletionComponent extends ServiceRequestComponent
                 ->with(['type.coding', 'class', 'period', 'episode'])
                 ->latest('id')
                 ->get()
-                ->filter(static fn (Encounter $encounter): bool => $encounter->belongsToCurrentLegalEntity())
-                ->map(fn (Encounter $encounter): array => [
+                ->filter(static fn(Encounter $encounter): bool => $encounter->belongsToCurrentLegalEntity())
+                ->map(fn(Encounter $encounter): array => [
                     'uuid' => $encounter->uuid,
                     'label' => $this->completionLabel($this->encounterName($encounter), $encounter->period?->start),
                 ])
@@ -300,7 +300,7 @@ abstract class ServiceRequestCompletionComponent extends ServiceRequestComponent
     protected function describeResources(Builder $resources, string $type): array
     {
         return $resources->latest('id')->get()
-            ->map(fn (Procedure|DiagnosticReport $resource): array => [
+            ->map(fn(Procedure|DiagnosticReport $resource): array => [
                 'uuid' => $resource->uuid,
                 'label' => $this->completionLabel(__("care-plan.emz_type.$type"), $resource->created_at?->format('d.m.Y H:i')),
             ])

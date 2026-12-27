@@ -14,7 +14,6 @@ use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Livewire\ServiceRequest\Forms\ServiceRequestReleaseForm;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Models\Person\Person;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
@@ -163,7 +162,7 @@ class ServiceRequestIndex extends ServiceRequestCompletionComponent
                     'status' => ServiceRequestStatus::ACTIVE->value,
                     'programProcessingStatus' => ServiceRequestProgramStatus::NEW->value,
                 ],
-                static fn (): EHealthResponse => EHealth::serviceRequest()->cancelUsage($uuid),
+                static fn(): EHealthResponse => EHealth::serviceRequest()->cancelUsage($uuid),
                 'service_request:use',
                 ['releaseExplanation' => trim($this->releaseForm->explanatoryLetter)],
             );
@@ -210,7 +209,7 @@ class ServiceRequestIndex extends ServiceRequestCompletionComponent
     {
         return array_find(
             $this->searchResults,
-            static fn (array $serviceRequest): bool => $serviceRequest['id'] === $uuid,
+            static fn(array $serviceRequest): bool => $serviceRequest['id'] === $uuid,
         );
     }
 
@@ -220,7 +219,7 @@ class ServiceRequestIndex extends ServiceRequestCompletionComponent
     protected function updateServiceRequest(string $uuid, array $changes): void
     {
         $this->searchResults = array_map(
-            static fn (array $serviceRequest): array => $serviceRequest['id'] === $uuid
+            static fn(array $serviceRequest): array => $serviceRequest['id'] === $uuid
                 ? [...$serviceRequest, ...$changes]
                 : $serviceRequest,
             $this->searchResults,
@@ -254,7 +253,7 @@ class ServiceRequestIndex extends ServiceRequestCompletionComponent
 
         return collect($serviceRequests)
             ->unique('id')
-            ->map(static fn (ServiceRequestDetails $serviceRequest): array => $serviceRequest->all())
+            ->map(static fn(ServiceRequestDetails $serviceRequest): array => $serviceRequest->all())
             ->values()
             ->all();
     }

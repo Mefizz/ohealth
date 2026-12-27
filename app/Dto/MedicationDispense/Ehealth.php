@@ -59,7 +59,7 @@ class Ehealth
                 'sell_price' => $sellPrice,
                 'sell_amount' => $sellPrice === null ? null : round($sellPrice * $quantity, 2),
                 'discount_amount' => self::amount($form->discountAmount),
-            ], static fn (string|float|null $value): bool => $value !== null),
+            ], static fn(string|float|null $value): bool => $value !== null),
         ];
     }
 

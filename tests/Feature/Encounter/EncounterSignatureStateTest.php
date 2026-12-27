@@ -78,9 +78,7 @@ class EncounterSignatureStateHarness extends EncounterPackageEdit
 {
     public string $signedAction = '';
 
-    public function boot(): void
-    {
-    }
+    public function boot(): void {}
 
     public function mount(?LegalEntity $legalEntity = null, ?Encounter $encounter = null, ?Person $person = null, ?Preperson $preperson = null): void
     {
@@ -96,6 +94,6 @@ class EncounterSignatureStateHarness extends EncounterPackageEdit
 
     public function render(): View
     {
-        return view()->file(__DIR__.'/Fixtures/encounter-signature.blade.php');
+        return view()->file(__DIR__ . '/Fixtures/encounter-signature.blade.php');
     }
 }

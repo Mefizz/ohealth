@@ -41,7 +41,7 @@ class ServiceRequestCancellationForm extends BaseForm
         return [
             'statusReason' => ['required', 'string', new InDictionary($this->reasonDictionary())],
             'explanatoryLetter' => ['required', 'string'],
-            ...$this->signingRules()
+            ...$this->signingRules(),
         ];
     }
 
@@ -54,7 +54,7 @@ class ServiceRequestCancellationForm extends BaseForm
     {
         return [
             'statusReason' => __('care-plan.referral_status_reason'),
-            'explanatoryLetter' => __('care-plan.referral_recall_letter')
+            'explanatoryLetter' => __('care-plan.referral_recall_letter'),
         ];
     }
 

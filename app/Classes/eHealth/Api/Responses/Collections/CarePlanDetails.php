@@ -18,7 +18,7 @@ class CarePlanDetails extends Collection
     /**
      * @param  iterable|null  $items
      */
-    public function __construct(iterable|null $items = [])
+    public function __construct(?iterable $items = [])
     {
         parent::__construct($items);
 

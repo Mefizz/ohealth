@@ -46,8 +46,8 @@ class ServiceRequestCompletionForm extends Form
             'resourceUuid' => [
                 'required',
                 'string',
-                Rule::in(array_column($this->component->completionResources, 'uuid'))
-            ]
+                Rule::in(array_column($this->component->completionResources, 'uuid')),
+            ],
         ];
     }
 
@@ -61,7 +61,7 @@ class ServiceRequestCompletionForm extends Form
         return [
             'resourceType.in' => __('care-plan.referral_complete_invalid_emz_type'),
             'resourceUuid.required' => __('care-plan.referral_complete_emz_required'),
-            'resourceUuid.in' => __('care-plan.referral_complete_emz_not_linked')
+            'resourceUuid.in' => __('care-plan.referral_complete_emz_not_linked'),
         ];
     }
 
@@ -74,7 +74,7 @@ class ServiceRequestCompletionForm extends Form
     {
         return [
             'resourceType' => __('care-plan.referral_complete_emz_type'),
-            'resourceUuid' => __('care-plan.referral_complete_emz_select')
+            'resourceUuid' => __('care-plan.referral_complete_emz_select'),
         ];
     }
 }

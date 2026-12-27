@@ -39,7 +39,7 @@ abstract class ServiceRequestComponent extends Component
      * Find the service request shown on the page.
      *
      * @param  string  $uuid
-     * @return array<string, mixed>|null  Null when the page does not show the service request
+     * @return array<string, mixed>|null Null when the page does not show the service request
      */
     abstract protected function findServiceRequest(string $uuid): ?array;
 
@@ -88,7 +88,7 @@ abstract class ServiceRequestComponent extends Component
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return bool  False when the service request is refused or eHealth has not confirmed the request yet
+     * @return bool False when the service request is refused or eHealth has not confirmed the request yet
      */
     protected function takeIntoWork(string $uuid, string $patientUuid): bool
     {
@@ -136,7 +136,7 @@ abstract class ServiceRequestComponent extends Component
                         'programProcessingStatus' => ServiceRequestProgramStatus::IN_PROGRESS->value,
                         ...Arr::toCamelCase($requestData),
                     ],
-                    static fn (): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
+                    static fn(): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
                     'service_request:use',
                     ['localStatus' => ServiceRequestStatus::IN_PROGRESS->value],
                 );
@@ -188,8 +188,8 @@ abstract class ServiceRequestComponent extends Component
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the service request is not stored
-     * @throws InvalidArgumentException  When the service request is stored for another patient
+     * @return ServiceRequestRequest|null Null when the service request is not stored
+     * @throws InvalidArgumentException When the service request is stored for another patient
      */
     protected function findRecord(string $uuid, string $patientUuid): ?ServiceRequestRequest
     {
@@ -208,7 +208,7 @@ abstract class ServiceRequestComponent extends Component
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the patient is not stored
+     * @return ServiceRequestRequest|null Null when the patient is not stored
      * @throws EHealthException|EHealthConnectionException|ValidationException|Throwable
      */
     protected function findDetailedRecord(string $uuid, string $patientUuid): ?ServiceRequestRequest
@@ -234,7 +234,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  string  $patientUuid
      * @return ServiceRequestDetails
      * @throws EHealthException|EHealthConnectionException|ValidationException
-     * @throws InvalidArgumentException  When eHealth returned another service request or another patient
+     * @throws InvalidArgumentException When eHealth returned another service request or another patient
      */
     protected function fetchDetails(string $uuid, string $patientUuid): ServiceRequestDetails
     {
@@ -253,7 +253,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  ServiceRequestDetails  $details
      * @param  ServiceRequestRequest|null  $record  Stored service request, null when there is none
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the patient is not stored
+     * @return ServiceRequestRequest|null Null when the patient is not stored
      * @throws Throwable
      */
     protected function storeDetails(ServiceRequestDetails $details, ?ServiceRequestRequest $record, string $patientUuid): ?ServiceRequestRequest
@@ -320,7 +320,7 @@ abstract class ServiceRequestComponent extends Component
         }
 
         $rejectedProgram = $programs->first(
-            static fn (ProgramQualificationDetails $details): bool
+            static fn(ProgramQualificationDetails $details): bool
                 => $details->get('status') === ProgramQualificationStatus::INVALID->value,
         );
 
@@ -342,7 +342,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  callable(): EHealthResponse  $send
      * @param  string  $requiredScope
      * @param  array<string, mixed>  $operationContext
-     * @return ServiceRequestDetails|array<string, mixed>|null  Null until eHealth confirms the change
+     * @return ServiceRequestDetails|array<string, mixed>|null Null until eHealth confirms the change
      * @throws EHealthException|EHealthConnectionException|ValidationException|Throwable
      */
     protected function submit(
@@ -350,7 +350,7 @@ abstract class ServiceRequestComponent extends Component
         array $changes,
         callable $send,
         string $requiredScope,
-        array $operationContext = []
+        array $operationContext = [],
     ): ServiceRequestDetails|array|null {
         if ($record !== null) {
             return RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope, $operationContext);

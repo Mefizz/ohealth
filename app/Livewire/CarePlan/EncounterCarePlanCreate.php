@@ -39,7 +39,7 @@ class EncounterCarePlanCreate extends BaseCarePlanComponent
         LegalEntity $legalEntity,
         ?Person $person = null,
         ?Preperson $preperson = null,
-        ?Encounter $encounter = null
+        ?Encounter $encounter = null,
     ): void {
         $this->encounterModel = $encounter;
 

@@ -27,7 +27,7 @@ class ServiceRequestReleaseForm extends Form
     protected function rules(): array
     {
         return [
-            'explanatoryLetter' => ['required', 'string']
+            'explanatoryLetter' => ['required', 'string'],
         ];
     }
 
@@ -39,7 +39,7 @@ class ServiceRequestReleaseForm extends Form
     public function validationAttributes(): array
     {
         return [
-            'explanatoryLetter' => __('referrals.modals.cancel_usage.letter_label')
+            'explanatoryLetter' => __('referrals.modals.cancel_usage.letter_label'),
         ];
     }
 }

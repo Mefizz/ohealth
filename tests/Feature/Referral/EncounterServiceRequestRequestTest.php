@@ -172,7 +172,7 @@ class EncounterServiceRequestRequestTest extends TestCase
                 return $this->validatedResponse(count($payloads) === 1
                     ? $this->qualifiedPrograms(ProgramQualificationStatus::INVALID, 'Послуга не входить до програми')
                     : $this->qualifiedPrograms());
-            }
+            },
         );
 
         $this->submission()->call('openSigning', $draft->uuid)
@@ -228,7 +228,7 @@ class EncounterServiceRequestRequestTest extends TestCase
         $this->editPage($draft)->assertSet('isSubmissionPending', true);
 
         app(SignatureProvider::class)->shouldHaveReceived('signData')
-            ->withArgs(static fn (array $payload): bool => $payload['id'] === $draft->uuid
+            ->withArgs(static fn(array $payload): bool => $payload['id'] === $draft->uuid
                 && $payload['occurrence_period']['start'] === $utcStart)
             ->once();
         $this->assertSame(ServiceRequestStatus::DRAFT->value, $this->draft()->status);
@@ -252,7 +252,7 @@ class EncounterServiceRequestRequestTest extends TestCase
             ->call(
                 'sign',
                 $field === 'keyContainer' ? '' : base64_encode('key-container'),
-                $field === 'password' ? '' : 'synthetic-password'
+                $field === 'password' ? '' : 'synthetic-password',
             )
             ->assertHasErrors('form.' . $field)
             ->assertSet('showSignatureModal', true);
@@ -458,7 +458,7 @@ class EncounterServiceRequestRequestTest extends TestCase
             new DivisionSearch([
                 ['uuid' => $divisionUuid, 'name' => 'Стаціонар', 'type' => 'CLINIC'],
                 ['uuid' => (string) Str::uuid(), 'name' => 'Аптека', 'type' => 'DRUGSTORE'],
-            ])
+            ]),
         ));
 
         $component = $this->createPage()
@@ -506,7 +506,7 @@ class EncounterServiceRequestRequestTest extends TestCase
     {
         return Livewire::test(
             EncounterServiceRequestRequestEdit::class,
-            $this->pageParameters() + ['referral' => $draft->id]
+            $this->pageParameters() + ['referral' => $draft->id],
         );
     }
 
@@ -578,13 +578,13 @@ class EncounterServiceRequestRequestTest extends TestCase
     {
         return new EHealthResponse(
             new PsrResponse(200, [], json_encode(['data' => $validated], JSON_THROW_ON_ERROR)),
-            static fn (): ProgramQualificationGetMany|DivisionSearch => $validated
+            static fn(): ProgramQualificationGetMany|DivisionSearch => $validated,
         );
     }
 
     protected function assertNothingSubmitted(): void
     {
-        Http::assertNotSent(static fn ($request): bool => $request->method() === 'POST');
+        Http::assertNotSent(static fn($request): bool => $request->method() === 'POST');
     }
 
     protected function createEncounter(Person $person, string $class = 'AMB'): Encounter

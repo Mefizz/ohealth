@@ -399,7 +399,7 @@ class ServiceRequestRequestSubmission extends Component
         ServiceRequestRequest $serviceRequest,
         string $signedContent,
         CarePlanActivity $activity,
-        string $signedActivity
+        string $signedActivity,
     ): void {
         $requestLink = null;
 

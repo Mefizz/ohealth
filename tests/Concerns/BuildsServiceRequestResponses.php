@@ -74,7 +74,7 @@ trait BuildsServiceRequestResponses
      */
     protected function qualifiedPrograms(
         ProgramQualificationStatus $status = ProgramQualificationStatus::VALID,
-        ?string $rejectionReason = null
+        ?string $rejectionReason = null,
     ): ProgramQualificationGetMany {
         return new ProgramQualificationGetMany([[
             'program_id' => (string) Str::uuid(),
@@ -105,7 +105,7 @@ trait BuildsServiceRequestResponses
     {
         return new EHealthResponse(
             new Response(202, [], json_encode(['data' => $this->submittedJob($jobId)], JSON_THROW_ON_ERROR)),
-            static fn (EHealthResponse $response): array => $response->getData()
+            static fn(EHealthResponse $response): array => $response->getData(),
         );
     }
 }

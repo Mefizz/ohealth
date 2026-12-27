@@ -18,15 +18,15 @@ class ProgramQualificationGetMany extends Collection
      *
      * @param  iterable|null  $items
      */
-    public function __construct(iterable|null $items = [])
+    public function __construct(?iterable $items = [])
     {
         parent::__construct($items);
 
         $this->items = array_map(
-            static fn (array|ProgramQualificationDetails $item): ProgramQualificationDetails => $item instanceof ProgramQualificationDetails
+            static fn(array|ProgramQualificationDetails $item): ProgramQualificationDetails => $item instanceof ProgramQualificationDetails
                 ? $item
                 : new ProgramQualificationDetails($item),
-            $this->items
+            $this->items,
         );
     }
 }

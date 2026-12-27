@@ -150,7 +150,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $this->reset('selectedId', 'pendingId');
         $this->resetValidation('number');
 
-        $option = array_find($this->options, static fn (array $option): bool => $option['id'] === $uuid);
+        $option = array_find($this->options, static fn(array $option): bool => $option['id'] === $uuid);
 
         if ($option === null) {
             Session::flash('error', __('encounters.messages.referral_not_found'));
@@ -266,10 +266,10 @@ class ServiceRequestSelection extends ServiceRequestComponent
         ])->validate();
 
         return collect($serviceRequests)
-            ->filter(fn (ServiceRequestDetails $details): bool => $this->isAvailableForUse($details)
+            ->filter(fn(ServiceRequestDetails $details): bool => $this->isAvailableForUse($details)
                 && $details->get('requisition') === $this->number
                 && data_get($details, 'subject.identifier.value') === $patientUuid)
-            ->map(fn (ServiceRequestDetails $details): array => $this->toOption($details))
+            ->map(fn(ServiceRequestDetails $details): array => $this->toOption($details))
             ->values()
             ->all();
     }
@@ -287,9 +287,9 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $age = data_get($details, 'identity.age');
 
         $initials = collect(['identity.first_name', 'identity.second_name'])
-            ->map(static fn (string $field): string => mb_substr((string) data_get($details, $field), 0, 1))
+            ->map(static fn(string $field): string => mb_substr((string) data_get($details, $field), 0, 1))
             ->filter()
-            ->map(static fn (string $letter): string => "$letter.");
+            ->map(static fn(string $letter): string => "$letter.");
 
         return [
             'id' => $details->get('id'),

@@ -54,7 +54,7 @@ class ServiceRequestDraftFormTest extends TestCase
         $this->assertSame(['start' => '2026-11-10T08:30:00Z', 'end' => '2026-12-10T09:45:00Z'], $payload['occurrence_period']);
         $this->assertSame([], array_intersect(
             ['note', 'supporting_info', 'performer', 'location_reference', 'performer_type'],
-            array_keys($payload)
+            array_keys($payload),
         ));
     }
 
@@ -149,7 +149,8 @@ class ServiceRequestDraftFormTest extends TestCase
      */
     protected function form(): ServiceRequestDraftForm
     {
-        $component = new class () extends Component {
+        $component = new class extends Component
+        {
             public ServiceRequestDraftForm $form;
         };
         $form = new ServiceRequestDraftForm($component, 'form');

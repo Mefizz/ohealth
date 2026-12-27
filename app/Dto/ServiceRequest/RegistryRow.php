@@ -187,7 +187,7 @@ class RegistryRow
             return $serviceId;
         }
 
-        $names = once(static fn (): array => dictionary()->services()->flattened()->pluck('name', 'id')->all());
+        $names = once(static fn(): array => dictionary()->services()->flattened()->pluck('name', 'id')->all());
         $category = self::categoryLabel($serviceRequest->category);
 
         return $names[$serviceId ?? ''] ?? ($category === '—' ? __('patients.service') : $category);
@@ -212,7 +212,7 @@ class RegistryRow
             return $displayValue;
         }
 
-        $names = once(static fn (): array => dictionary()->medicalPrograms()->pluck('name', 'id')->all());
+        $names = once(static fn(): array => dictionary()->medicalPrograms()->pluck('name', 'id')->all());
 
         return $names[$programId] ?? $programId;
     }

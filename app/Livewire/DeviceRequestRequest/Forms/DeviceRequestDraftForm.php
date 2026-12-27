@@ -429,7 +429,7 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
         $programId = (string) $activity->programUuid();
         $isLimited = $activity->plannedQuantity() !== null;
         $schedule = $this->scheduleOf($activity);
-        $planPeriod = $this->periodOf($activity->carePlan);
+        $planPeriod = $activity->carePlan->localPeriod();
         $period = $this->periodRules();
 
         return [

@@ -61,8 +61,6 @@ abstract class CarePlanComponent extends Component
     public ?string $carePlanUuid = null;
 
     // Drawer visibility controls (entangled with Alpine)
-    public bool $showServiceDrawer = false;
-    public bool $showServiceSearchDrawer = false;
     public bool $showMedicationDrawer = false;
     public bool $showMedicationSearchDrawer = false;
     public bool $showMedicationFormDrawer = false;
@@ -229,10 +227,6 @@ abstract class CarePlanComponent extends Component
 
             $this->dictionaries['medical_programs_device'] = $this->filterDevicePrograms(
                 $programs->filter(fn ($program) => strtoupper($program['type'] ?? '') === Type::DEVICE->value)
-            )->pluck('name', 'id')->toArray() ?? [];
-
-            $this->dictionaries['medical_programs_service'] = $this->filterServicePrograms(
-                $programs->filter(fn ($program) => strtoupper($program['type'] ?? '') === Type::SERVICE->value)
             )->pluck('name', 'id')->toArray() ?? [];
         } catch (Exception $exception) {
             Log::warning('CarePlanShow: failed to load medical programs: ' . $exception->getMessage());
@@ -532,42 +526,6 @@ abstract class CarePlanComponent extends Component
     protected function filterMedicationPrograms(Collection $programs): Collection
     {
         return MedicationProgramPicker::forCurrentUser($programs);
-    }
-
-    /**
-     * @param  Collection<int, array<string, mixed>>  $programs
-     * @return Collection<int, array<string, mixed>>
-     */
-    protected function filterServicePrograms(Collection $programs): Collection
-    {
-        $user = Auth::user();
-        if (!$user) {
-            return $programs->where('is_active', '=', true);
-        }
-
-        $roles = $user->allowedRoles;
-        $mainSpeciality = $user->getMainSpeciality(legalEntity());
-
-        return $programs
-            ->where('is_active', '=', true)
-            ->filter(function (array $program) use ($roles, $user, $mainSpeciality): bool {
-                $allowedEmployeeTypes = Arr::get($program, 'medical_program_settings.employee_types_to_create_request', []);
-                if (!empty($allowedEmployeeTypes) && $roles->intersect($allowedEmployeeTypes)->isEmpty()) {
-                    return false;
-                }
-
-                if ($user->hasAllowedRole(Role::SPECIALIST->value) || $user->hasAllowedRole(Role::DOCTOR->value)) {
-                    $allowedSpecialities = Arr::get($program, 'medical_program_settings.speciality_types_care_plan_activity_allowed')
-                        ?? Arr::get($program, 'medical_program_settings.speciality_types_request_allowed')
-                        ?? Arr::get($program, 'medical_program_settings.speciality_types_allowed', []);
-
-                    if (!empty($allowedSpecialities)) {
-                        return $mainSpeciality->intersect($allowedSpecialities)->isNotEmpty();
-                    }
-                }
-
-                return true;
-            });
     }
 
     public function render()

@@ -1,3 +1,4 @@
+@use(App\Enums\CarePlanActivityKind)
 @use('App\Enums\JobStatus')
 @use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
 @use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
@@ -88,13 +89,23 @@
             @endif
 
             @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper($activityStatus), ['NEW', 'DRAFT']))
-                <a
-                    href="{{ route('care-plans.show', [legalEntity(), $carePlan->id, 'edit_activity' => $activity->id]) }}"
-                    class="button-minor"
-                    wire:navigate
-                >
-                    {{ __('forms.edit') }}
-                </a>
+                @if ($activity->resolvedKind() === CarePlanActivityKind::SERVICE_REQUEST->value)
+                    <button
+                        type="button"
+                        class="button-minor"
+                        wire:click="$dispatch('edit-care-plan-service-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.edit') }}
+                    </button>
+                @else
+                    <a
+                        href="{{ route('care-plans.show', [legalEntity(), $carePlan->id, 'edit_activity' => $activity->id]) }}"
+                        class="button-minor"
+                        wire:navigate
+                    >
+                        {{ __('forms.edit') }}
+                    </a>
+                @endif
                 <button
                     type="button"
                     class="button-primary-outline"
@@ -169,6 +180,10 @@
         </div>
 
         @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-service-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-activity-' . $carePlan->id"
+            />
             <livewire:care-plan.activity.care-plan-activity-submission
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-activity-submission-' . $carePlan->id"

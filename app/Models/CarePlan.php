@@ -15,6 +15,7 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Period;
 use App\Models\Person\Person;
+use Carbon\CarbonImmutable;
 use Eloquence\Behaviours\HasCamelCasing;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
@@ -34,6 +35,11 @@ class CarePlan extends Model implements SubmittedToEHealth
     use HasFactory;
     use HasCamelCasing;
     public const string RESOURCE_TYPE = 'care_plan';
+
+    /**
+     * Categories of rehabilitation care plans.
+     */
+    public const array REHABILITATION_CATEGORIES = ['class_23', 'class_24', 'class_25'];
 
     protected $fillable = [
         'uuid',
@@ -387,6 +393,46 @@ class CarePlan extends Model implements SubmittedToEHealth
     public function hasGrantedApprovalForEmployeeUuid(?string $employeeUuid): bool
     {
         return Repository::carePlan()->hasGrantedApproval($this, $employeeUuid);
+    }
+
+    /**
+     * Start and end of the care plan in the application timezone.
+     *
+     * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
+     */
+    public function localPeriod(): array
+    {
+        return array_map(
+            static fn(?string $moment): ?CarbonImmutable => $moment === null
+                ? null
+                : CarbonImmutable::parse($moment, 'UTC')->setTimezone(config('app.timezone')),
+            [
+                'start' => $this->effectivePeriod?->getRawOriginal('start'),
+                'end' => $this->effectivePeriod?->getRawOriginal('end'),
+            ],
+        );
+    }
+
+    /**
+     * Codes and dictionaries of the diagnoses the care plan addresses.
+     *
+     * @return list<array{system: string, code: string}>
+     */
+    public function diagnosisCodings(): array
+    {
+        return array_merge(...array_column($this->addresses ?? [], 'coding'));
+    }
+
+    /**
+     * Whether the care plan is for rehabilitation, which has its own rules for the grounds of the activities.
+     *
+     * @return bool
+     */
+    public function isRehabilitation(): bool
+    {
+        $category = str_replace(' ', '_', strtolower((string) $this->categoryConcept?->coding->first()?->code));
+
+        return in_array($category, self::REHABILITATION_CATEGORIES, true);
     }
 
     public function termsOfServiceCode(): ?string

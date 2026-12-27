@@ -10,7 +10,6 @@ use App\Enums\CarePlanActivityKind;
 use App\Enums\ResourceType;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
-use App\Repositories\Repository;
 use Carbon\CarbonImmutable;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -144,7 +143,7 @@ abstract class ClinicalRequestDraftForm extends BaseForm
      */
     public function fitPeriodInto(CarePlan $carePlan): void
     {
-        ['start' => $start, 'end' => $end] = $this->periodOf($carePlan);
+        ['start' => $start, 'end' => $end] = $carePlan->localPeriod();
 
         $this->fillPeriod($start, null);
 
@@ -162,7 +161,7 @@ abstract class ClinicalRequestDraftForm extends BaseForm
      */
     public function rulesForNewActivity(CarePlan $carePlan): array
     {
-        ['start' => $start, 'end' => $end] = $this->periodOf($carePlan);
+        ['start' => $start, 'end' => $end] = $carePlan->localPeriod();
         $format = config('app.date_format');
         $rules = $this->periodRules();
 
@@ -194,24 +193,6 @@ abstract class ClinicalRequestDraftForm extends BaseForm
             ->filter()
             ->values()
             ->all();
-    }
-
-    /**
-     * Period of the care plan in the application timezone.
-     *
-     * @param  CarePlan  $carePlan
-     * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
-     */
-    protected function periodOf(CarePlan $carePlan): array
-    {
-        $period = Repository::carePlan()->getResource($carePlan)['period'] ?? [];
-
-        return array_map(
-            static fn(?string $moment): ?CarbonImmutable => $moment === null
-                ? null
-                : CarbonImmutable::parse($moment)->setTimezone(config('app.timezone')),
-            ['start' => $period['start'] ?? null, 'end' => $period['end'] ?? null],
-        );
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Casts\EHealthTimestampCast;
 use App\Enums\Person\DiagnosticReportStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\ObservationStatus;
+use App\Models\CarePlan;
 use App\Models\Person\Person;
 use App\Models\Preperson;
 use App\Models\User;
@@ -520,6 +521,26 @@ class Observation extends Model
                     static fn (Builder $approved): Builder => $approved->inApprovedDiagnosticReport($patient, $user)
                 )
         );
+    }
+
+    /**
+     * Filter the valid rehabilitation observations made in the episode the care plan was created in.
+     *
+     * @param  Builder  $query
+     * @param  CarePlan  $carePlan
+     * @return Builder
+     */
+    #[Scope]
+    protected function rehabilitationOf(Builder $query, CarePlan $carePlan): Builder
+    {
+        $encounters = Encounter::wherePersonId($carePlan->personId)
+            ->whereRelation('episode', 'value', $carePlan->encounter?->episode?->value)
+            ->pluck('uuid');
+
+        return $query->wherePersonId($carePlan->personId)
+            ->whereStatus(ObservationStatus::VALID->value)
+            ->whereHas('context', static fn(Builder $context): Builder => $context->whereIn('value', $encounters))
+            ->whereRelation('categories.coding', 'system', 'eHealth/ICF/observation_categories');
     }
 
     /**

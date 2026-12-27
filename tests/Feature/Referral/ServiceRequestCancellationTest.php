@@ -83,7 +83,12 @@ class ServiceRequestCancellationTest extends TestCase
         ]);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('getStatusCode')->andReturn(201);
-        $response->shouldReceive('validate')->andReturn($this->serviceRequestDetails(['status' => 'entered_in_error']));
+        $response->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
+            ...$snapshot,
+            'status' => 'entered_in_error',
+            'status_reason' => $reason,
+            'explanatory_letter' => 'Synthetic explanation',
+        ]));
         $this->api->shouldReceive('cancel')->once()
             ->with($this->person->uuid, $this->record->uuid, ['signed_data' => 'signed', 'signed_data_encoding' => 'base64'])
             ->andReturn($response);
@@ -95,7 +100,7 @@ class ServiceRequestCancellationTest extends TestCase
             ->assertSee(__('care-plan.referral_cancel_success'));
 
         $record = $this->record->fresh();
-        $this->assertSame('entered-in-error', $record->status);
+        $this->assertSame('entered_in_error', $record->status);
         $this->assertSame('Synthetic explanation', $record->explanatoryLetter);
     }
 
@@ -115,7 +120,7 @@ class ServiceRequestCancellationTest extends TestCase
         $link = $this->record->ehealthLinks()->firstOrFail();
         $this->assertSame('/jobs/synthetic-recall', $link->href);
         $this->assertSame('service_request:recall', $link->job->request_data['requiredScope']);
-        Bus::assertBatched(static fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
+        Bus::assertBatched(static fn($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
 
         RemoteEHealthLinksProcessing::finishSubmission(
             $link,
@@ -218,7 +223,7 @@ class ServiceRequestCancellationTest extends TestCase
 
         Livewire::test(ServiceRequestMemo::class, ['personId' => $this->person->id])
             ->dispatch('print-service-request', uuid: $this->record->uuid)
-            ->assertDispatched('service-request-memo-prepared', static fn (string $name, array $params): bool => str_contains($params['html'], 'AB12-CD34-EF56-GH78')
+            ->assertDispatched('service-request-memo-prepared', static fn(string $name, array $params): bool => str_contains($params['html'], 'AB12-CD34-EF56-GH78')
                 && str_contains($params['html'], 'data:image/png;base64,')
                 && str_contains($params['html'], __('referrals.memo.title'))
                 && str_contains($params['html'], __('care-plan.referral_status.active')));
@@ -275,7 +280,7 @@ class ServiceRequestCancellationTest extends TestCase
     private function expectSigned(?array $content = null): void
     {
         $this->fakeSigner()->shouldReceive('signData')->once()
-            ->withArgs(static fn (array $data): bool => $content === null || $data === $content)
+            ->withArgs(static fn(array $data): bool => $content === null || $data === $content)
             ->andReturn('signed');
     }
 
@@ -297,7 +302,7 @@ class ServiceRequestCancellationTest extends TestCase
     private function refusal(int $status): EHealthResponseException
     {
         return new EHealthResponseException(new ClientResponse(
-            new Response($status, [], json_encode(['error' => ['message' => 'Synthetic refusal']], JSON_THROW_ON_ERROR))
+            new Response($status, [], json_encode(['error' => ['message' => 'Synthetic refusal']], JSON_THROW_ON_ERROR)),
         ));
     }
 }

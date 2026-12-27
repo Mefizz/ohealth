@@ -556,6 +556,7 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
      * The activity stored with the previous version of the draft is deleted once the request is no longer based on it.
      *
      * @template TRequest of Model
+     *
      * @param  CarePlan|null  $carePlan  Care plan a new activity is added to
      * @param  Closure(): (TRequest|null)  $storeRequest
      * @return TRequest|null

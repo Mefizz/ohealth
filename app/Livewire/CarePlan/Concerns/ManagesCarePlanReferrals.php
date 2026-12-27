@@ -5,19 +5,17 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan\Concerns;
 
 use App\Enums\CarePlanStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthException;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
-use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Repositories\Repository;
 use App\Services\MedicalEvents\CarePlanActivityEHealthGuard;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\MedicalRequestOwnership;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use Exception;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Throwable;
 
@@ -108,92 +106,74 @@ trait ManagesCarePlanReferrals
         }
     }
 
-    public function syncReferralFromEHealth(string $requestUuid, string $kind): void
+    /**
+     * Update the electronic prescription of a medical device with its details from eHealth.
+     *
+     * @param  string  $requestUuid
+     * @return void
+     */
+    public function syncDeviceRequest(string $requestUuid): void
     {
         $this->authorizeCarePlanWrite();
+        $person = $this->carePlan->person;
 
         try {
-            $ownership = app(MedicalRequestOwnership::class);
-            $requestRecord = match ($kind) {
-                'device_request' => $ownership->deviceForPerson($requestUuid, (int) $this->carePlan->personId),
-                default => throw new ModelNotFoundException(),
-            };
+            $deviceRequest = app(MedicalRequestOwnership::class)->deviceForPerson($requestUuid, $person->id);
+            $activity = $this->ownedActivityByBasedOnUuid($deviceRequest->basedOn?->value);
         } catch (ModelNotFoundException) {
             Session::flash('error', __('care-plan.document_context_unavailable'));
-            $this->showSignatureModal = false;
-            $this->actionType = '';
 
             return;
         }
 
+        $lifecycle = app(DeviceRequestLifecycleService::class);
+
         try {
-            $activity = $this->ownedActivityByBasedOnUuid($requestRecord->basedOn?->value);
+            $details = $lifecycle->details($person, $deviceRequest->uuid);
+            $synced = $lifecycle->sync($person, $details);
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while synchronizing a device request of a care plan');
 
-            $before = [
-                'status' => (string) $requestRecord->status,
-                'request_number' => (string) ($requestRecord->requestNumber ?? ''),
-                'quantity' => (string) $requestRecord->quantity,
-                'started_at' => $requestRecord->startedAt?->format('Y-m-d'),
-                'ended_at' => $requestRecord->endedAt?->format('Y-m-d'),
-            ];
+            return;
+        } catch (ValidationException $exception) {
+            Session::flash('error', $exception->validator->errors()->first());
 
-            $dbData = $this->buildReferralSignDbData($requestRecord, $activity);
-            app(ReferralRequestLifecycleService::class)->syncReferralFromRemote(
-                $this->carePlan,
-                $activity,
-                $requestRecord,
-                $kind,
-                $dbData
-            );
-
-            ($requestRecord instanceof ServiceRequestRequest ? MedicalEventsRepository::serviceRequest() : MedicalEventsRepository::deviceRequest())->refreshRecord($requestRecord);
-
-            $after = [
-                'status' => (string) $requestRecord->status,
-                'request_number' => (string) ($requestRecord->requestNumber ?? ''),
-                'quantity' => (string) $requestRecord->quantity,
-                'started_at' => $requestRecord->startedAt?->format('Y-m-d'),
-                'ended_at' => $requestRecord->endedAt?->format('Y-m-d'),
-            ];
-
-            Log::info('CarePlanShow: referral synced from eHealth', [
-                'request_uuid' => $requestUuid,
-                'person_uuid' => $this->carePlan->person->uuid,
-                'kind' => $kind,
-                'before' => $before,
-                'after' => $after,
-            ]);
-
-            if ($activity->status === 'scheduled') {
-                Repository::carePlanActivity()->updateById($activity->id, ['status' => 'in-progress']);
-            }
-
-            $this->refreshCarePlan();
-
-            $changes = [];
-            foreach ($before as $field => $value) {
-                if (($after[$field] ?? null) !== $value) {
-                    $changes[] = match ($field) {
-                        'status' => __('статус: ') . $this->resolveReferralStatusLabel($value) . ' → ' . $this->resolveReferralStatusLabel((string) $after[$field]),
-                        'request_number' => __('номер: ') . ($value ?: '—') . ' → ' . ($after[$field] ?: '—'),
-                        'quantity' => __('кількість: ') . $value . ' → ' . $after[$field],
-                        'started_at' => __('початок: ') . ($value ?: '—') . ' → ' . ($after[$field] ?: '—'),
-                        'ended_at' => __('кінець: ') . ($value ?: '—') . ' → ' . ($after[$field] ?: '—'),
-                        default => $field,
-                    };
-                }
-            }
-
-            Session::flash('success', $changes === [] ? __('care-plan.referral_sync_no_changes') : __('care-plan.referral_sync_updated', ['changes' => implode('; ', $changes)]));
-        } catch (ModelNotFoundException) {
-            Session::flash('error', __('care-plan.document_context_unavailable'));
-            $this->showSignatureModal = false;
-            $this->actionType = '';
-
-        } catch (Exception $exception) {
-            Log::error('CarePlanShow: failed to sync referral from eHealth: ' . $exception->getMessage());
-            Session::flash('error', __('Не вдалося оновити направлення з ЕСОЗ: ') . $exception->getMessage());
+            return;
         }
+
+        $activity->fresh()->markInProgress();
+        $this->refreshCarePlan();
+
+        $changes = $this->deviceRequestChanges($deviceRequest, $synced);
+        Session::flash('success', $changes === []
+            ? __('care-plan.referral_sync_no_changes')
+            : __('care-plan.referral_sync_updated', ['changes' => implode('; ', $changes)]));
+    }
+
+    /**
+     * Describe what the synchronization changed in the electronic prescription of a medical device.
+     *
+     * @param  DeviceRequestRequest  $before
+     * @param  DeviceRequestRequest  $after
+     * @return list<string>
+     */
+    protected function deviceRequestChanges(DeviceRequestRequest $before, DeviceRequestRequest $after): array
+    {
+        $values = [
+            __('care-plan.referral_changes.status') => [
+                $this->resolveReferralStatusLabel((string) $before->status),
+                $this->resolveReferralStatusLabel((string) $after->status),
+            ],
+            __('care-plan.referral_changes.number') => [$before->requestNumber ?: '—', $after->requestNumber ?: '—'],
+            __('care-plan.referral_changes.quantity') => [(string) $before->quantity, (string) $after->quantity],
+        ];
+        $changed = array_filter($values, static fn(array $value): bool => $value[0] !== $value[1]);
+
+        return array_map(
+            static fn(string $label, array $value): string => $label . ': ' . $value[0] . ' → ' . $value[1],
+            array_keys($changed),
+            $changed,
+        );
     }
 
     /**
@@ -259,48 +239,4 @@ trait ManagesCarePlanReferrals
 
         return null;
     }
-
-    /**
-     * @return array{
-     *     employee_id: int|null,
-     *     division_id: int|null,
-     *     employee_uuid: string|null,
-     *     legal_entity_uuid: string|null
-     * }
-     */
-    protected function resolveReferralEmployeeContext(
-        ServiceRequestRequest|DeviceRequestRequest $requestRecord,
-        CarePlanActivity $activity
-    ): array {
-        $context = app(ReferralRequestLifecycleService::class)->resolveEmployeeContext(
-            $this->carePlan,
-            $activity,
-            $requestRecord->employeeId
-        );
-
-        return [
-            'employee_id' => $requestRecord->employeeId ?? $context['employee_id'],
-            'division_id' => $requestRecord->divisionId ?? $context['division_id'],
-            'employee_uuid' => $context['employee_uuid'],
-            'legal_entity_uuid' => $context['legal_entity_uuid'],
-        ];
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    protected function buildReferralSignDbData(
-        ServiceRequestRequest|DeviceRequestRequest $requestRecord,
-        CarePlanActivity $activity
-    ): array {
-        $employeeContext = $this->resolveReferralEmployeeContext($requestRecord, $activity);
-
-        return app(ReferralRequestLifecycleService::class)->buildSignDbData(
-            $requestRecord,
-            $activity,
-            $this->carePlan,
-            $employeeContext
-        );
-    }
-
 }

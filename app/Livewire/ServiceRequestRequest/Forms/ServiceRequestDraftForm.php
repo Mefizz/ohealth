@@ -11,7 +11,6 @@ use App\Livewire\ClinicalRequest\Forms\ClinicalRequestDraftForm;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
 use App\Services\Dictionary\ServiceSearch;
 use Carbon\CarbonImmutable;
@@ -193,18 +192,18 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
      */
     public function fillFromActivity(CarePlanActivity $activity, ?float $remainingQuantity): void
     {
-        $context = MedicalEventsRepository::serviceRequest()->activityContext($activity->uuid, $activity->carePlan->personId);
+        $product = $activity->productReferenceIdentifier;
         $service = dictionary()->services()->flattened()->firstWhere('id', $activity->productUuid());
 
         $this->serviceId = (string) $activity->productUuid();
-        $this->serviceType = $context['service_type'] ?? ResourceType::SERVICE->value;
+        $this->serviceType = ($product === null ? '' : DraftFormData::resourceType($product)) ?: ResourceType::SERVICE->value;
         $this->category = $this->serviceType === ResourceType::SERVICE_GROUP->value
             ? ''
             : (ServiceSearch::requestCategory($service ?? []) ?? 'procedure');
         $this->quantity = min($remainingQuantity ?? 1.0, 1.0);
-        $this->quantitySystem = $context['quantity_system'] ?? 'SERVICE_UNIT';
-        $this->quantityCode = $context['quantity_code'] ?? 'PIECE';
-        $this->programId = (string) ($context['program_id'] ?? '');
+        $this->quantitySystem = $activity->quantityQuantity?->system ?? ($activity->quantitySystem ?? 'SERVICE_UNIT');
+        $this->quantityCode = $activity->quantityQuantity?->code ?? ($activity->quantityCode ?? 'PIECE');
+        $this->programId = (string) $activity->programUuid();
         $this->reasonReference = $activity->reasonReferences
             ->map(static fn(Identifier $identifier): array => [
                 'uuid' => $identifier->value,
@@ -234,8 +233,7 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
      */
     public function rulesForActivity(CarePlanActivity $activity): array
     {
-        $context = MedicalEventsRepository::serviceRequest()->activityContext($activity->uuid, $activity->carePlan->personId);
-        $programId = (string) ($context['program_id'] ?? '');
+        $programId = (string) $activity->programUuid();
 
         return [
             'serviceId' => ['required', 'uuid', Rule::in([(string) $activity->productUuid()])],

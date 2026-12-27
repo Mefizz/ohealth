@@ -187,7 +187,7 @@ class CarePlanServiceRequestRequestTest extends TestCase
 
         $this->assertSame('Змінено', $draft->fresh()->note);
         $this->assertSame(1, ServiceRequestRequest::wherePersonId($this->person->id)->count());
-        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), 'service_requests'));
+        Http::assertNotSent(static fn(Request $request): bool => str_contains($request->url(), 'service_requests'));
     }
 
     public function test_quantity_above_the_remaining_quantity_of_the_activity_is_not_saved(): void

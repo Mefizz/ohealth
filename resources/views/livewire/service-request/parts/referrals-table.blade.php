@@ -126,16 +126,18 @@
             @endforeach
             <td>
                 {{ $referral['requisition'] ?? ($referral['request_number'] ?? ($referral['id'] ?? '—')) }}
-                @if ($referral['hasCompletion'] ?? false)
-                    <button
-                        type="button"
-                        wire:click="checkReferralCompletion('{{ $referralId }}')"
-                        wire:loading.attr="disabled"
-                        class="text-link mt-2 text-xs"
-                    >
-                        {{ __('care-plan.submission_check') }}
-                    </button>
-                @endif
+                @can('service_request:complete')
+                    @if ($referral['hasCompletion'] ?? false)
+                        <button
+                            type="button"
+                            wire:click="checkReferralCompletion('{{ $referralId }}')"
+                            wire:loading.attr="disabled"
+                            class="text-link mt-2 text-xs"
+                        >
+                            {{ __('care-plan.submission_check') }}
+                        </button>
+                    @endif
+                @endcan
             </td>
             <td class="index-table-td-actions">
                 @if ($hasActions)

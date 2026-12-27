@@ -22,7 +22,6 @@ class ReferralIndexBrowserFixture extends ReferralTest
     {
         $this->actingAs($this->user);
         $repository = $this->partialMock(ServiceRequestRequestRepository::class);
-        $repository->shouldReceive('completionStates')->andReturn([]);
         $repository->shouldReceive('findByUuid')->andReturnNull();
         $patientUuid = (string) Str::uuid();
         $rows = [];

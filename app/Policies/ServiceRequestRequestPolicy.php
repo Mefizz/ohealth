@@ -76,6 +76,17 @@ class ServiceRequestRequestPolicy
     }
 
     /**
+     * Determine whether the user can find an electronic referral and take it into work while creating an encounter.
+     *
+     * @param  User  $user
+     * @return Response
+     */
+    public function select(User $user): Response
+    {
+        return $this->search($user)->allowed() ? $this->use($user) : Response::denyWithStatus(404);
+    }
+
+    /**
      * Determine whether the user can mark an electronic referral as entered in error.
      *
      * @param  User  $user

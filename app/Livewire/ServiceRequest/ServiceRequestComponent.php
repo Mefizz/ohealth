@@ -9,18 +9,14 @@ use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
-use App\Dto\ServiceRequest\EhealthComplete as EhealthCompleteData;
 use App\Dto\ServiceRequest\EhealthUse as EhealthUseData;
 use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestProgramStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Enums\ProgramQualificationStatus;
-use App\Enums\ResourceType;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Jobs\RemoteEHealthLinksProcessing;
-use App\Livewire\ServiceRequest\Forms\ServiceRequestCompletionForm;
-use App\Livewire\ServiceRequest\Forms\ServiceRequestReleaseForm;
 use App\Models\EhealthLink;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
@@ -30,38 +26,20 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
-use Livewire\Attributes\Computed;
-use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Throwable;
 
 /**
- * Actions of the legal entity that provides the service of a service request: taking it into work, releasing it and
- * completing it with a medical record.
+ * Service request of a patient the legal entity provides the service of: taking it into work and following the
+ * submissions of its changes to eHealth.
  */
 abstract class ServiceRequestComponent extends Component
 {
-    public ServiceRequestReleaseForm $releaseForm;
-
-    public ServiceRequestCompletionForm $completionForm;
-
-    public bool $showCancelModal = false;
-
-    public bool $showCompleteModal = false;
-
-    /**
-     * Completions eHealth has not confirmed yet, keyed by the eHealth ID of the service request.
-     *
-     * @var array<string, bool>
-     */
-    #[Locked]
-    public array $pendingCompletions = [];
-
     /**
      * Find the service request shown on the page.
      *
      * @param  string  $uuid
-     * @return array<string, mixed>|null  Null when the page does not show the service request
+     * @return array<string, mixed>|null Null when the page does not show the service request
      */
     abstract protected function findServiceRequest(string $uuid): ?array;
 
@@ -73,353 +51,6 @@ abstract class ServiceRequestComponent extends Component
      * @return void
      */
     abstract protected function updateServiceRequest(string $uuid, array $changes): void;
-
-    /**
-     * Types of the medical records the category of the service request can be completed with.
-     *
-     * @return list<string>
-     */
-    #[Computed]
-    public function completionTypes(): array
-    {
-        $uuid = $this->completionForm->completingId;
-        $record = $uuid === '' ? null : Repository::serviceRequest()->findByUuid($uuid);
-
-        return $record !== null
-            ? Repository::serviceRequest()->completionTypes($record)
-            : [
-                ResourceType::ENCOUNTER->value,
-                ResourceType::PROCEDURE->value,
-                ResourceType::DIAGNOSTIC_REPORT->value,
-            ];
-    }
-
-    /**
-     * Medical records of the selected type the service request can be completed with.
-     *
-     * @return list<array{uuid: string, label: string}>
-     */
-    #[Computed]
-    public function completionResources(): array
-    {
-        return $this->resourcesOfType($this->completionForm->resourceType);
-    }
-
-    /**
-     * Clear the selected medical record once its type is changed.
-     *
-     * @return void
-     */
-    public function updatedCompletionFormResourceType(): void
-    {
-        $this->completionForm->resourceUuid = '';
-    }
-
-    /**
-     * Take the service request into work: check its medical program and reserve it for the legal entity.
-     *
-     * @param  string  $uuid
-     * @return void
-     */
-    public function process(string $uuid): void
-    {
-        abort_unless((bool) Auth::user()?->can('service_request:makeinprogress'), 403);
-
-        $serviceRequest = $this->findServiceRequest($uuid);
-
-        if ($serviceRequest === null || !$this->canTakeIntoWork($serviceRequest)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-
-        $patientUuid = data_get($serviceRequest, 'subject.identifier.value');
-
-        if ($patientUuid === null) {
-            Session::flash('error', __('referrals.messages.patient_identifier_missing'));
-
-            return;
-        }
-
-        $this->takeIntoWork($uuid, $patientUuid);
-    }
-
-    /**
-     * Open the modal for releasing the service request taken into work.
-     *
-     * @param  string  $uuid
-     * @return void
-     */
-    public function openCancelModal(string $uuid): void
-    {
-        abort_unless((bool) Auth::user()?->can('service_request:use'), 403);
-
-        $serviceRequest = $this->findServiceRequest($uuid);
-
-        if ($serviceRequest === null || !$this->canManageUsage($serviceRequest)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-
-        $this->releaseForm->reset();
-        $this->releaseForm->resetValidation();
-        $this->releaseForm->releasingId = $uuid;
-        $this->showCancelModal = true;
-    }
-
-    /**
-     * Release the service request selected in the modal, so that another legal entity can take it into work.
-     *
-     * @return void
-     */
-    public function confirmCancelUsage(): void
-    {
-        abort_unless((bool) Auth::user()?->can('service_request:use'), 403);
-
-        $uuid = $this->releaseForm->releasingId;
-        $serviceRequest = $this->findServiceRequest($uuid);
-
-        if ($serviceRequest === null || !$this->canManageUsage($serviceRequest)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-
-        $patientUuid = data_get($serviceRequest, 'subject.identifier.value');
-
-        if ($patientUuid === null) {
-            Session::flash('error', __('referrals.messages.patient_identifier_missing'));
-
-            return;
-        }
-
-        $this->releaseForm->validate();
-
-        try {
-            $response = $this->submit(
-                $this->findDetailedRecord($uuid, $patientUuid),
-                [
-                    'status' => ServiceRequestStatus::ACTIVE->value,
-                    'programProcessingStatus' => ServiceRequestProgramStatus::NEW->value,
-                ],
-                static fn (): EHealthResponse => EHealth::serviceRequest()->cancelUsage($uuid),
-                'service_request:use',
-                [
-                    'localStatus' => ServiceRequestStatus::ACTIVE->value,
-                    'releaseExplanation' => trim($this->releaseForm->explanatoryLetter),
-                ],
-            );
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while releasing a service request');
-
-            return;
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Service request is not released');
-
-            return;
-        }
-
-        $this->showCancelModal = false;
-
-        if ($response === null) {
-            Session::flash('info', __('care-plan.submission_pending'));
-
-            return;
-        }
-
-        $this->updateServiceRequest($uuid, [
-            'status' => ServiceRequestStatus::ACTIVE->value,
-            'program_processing_status' => data_get($response, 'program_processing_status'),
-        ]);
-
-        Session::flash('success', __('referrals.messages.cancel_usage_success'));
-    }
-
-    /**
-     * Open the modal for completing the service request with the first type that has a suitable medical record.
-     *
-     * @param  string  $uuid
-     * @return void
-     */
-    public function openCompleteModal(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-
-        $serviceRequest = $this->findServiceRequest($uuid);
-
-        if ($serviceRequest === null) {
-            Session::flash('error', __('referrals.messages.not_found'));
-
-            return;
-        }
-
-        if (!$this->canManageUsage($serviceRequest)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-
-        $patientUuid = data_get($serviceRequest, 'subject.identifier.value');
-
-        if ($patientUuid === null) {
-            Session::flash('error', __('referrals.messages.patient_identifier_missing'));
-
-            return;
-        }
-
-        if (!Person::whereUuid($patientUuid)->exists()) {
-            Session::flash('error', __('referrals.messages.patient_not_found'));
-
-            return;
-        }
-
-        $this->completionForm->reset();
-        $this->completionForm->resetValidation();
-        $this->completionForm->completingId = $uuid;
-
-        $types = $this->completionTypes;
-        $typeWithResources = array_find(
-            array_reverse($types),
-            fn (string $type): bool => $this->resourcesOfType($type) !== [],
-        );
-
-        $this->completionForm->resourceType = $typeWithResources ?? $types[0];
-        $this->showCompleteModal = true;
-    }
-
-    /**
-     * Complete the service request with the medical record selected in the modal.
-     *
-     * @return void
-     */
-    public function confirmComplete(): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-
-        $uuid = $this->completionForm->completingId;
-        $serviceRequest = $this->findServiceRequest($uuid);
-
-        if ($serviceRequest === null || !$this->canManageUsage($serviceRequest)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-
-        $this->completionForm->validate();
-
-        $requestData = objectMapper()->map($this->completionForm, EhealthCompleteData::class)->toArray();
-
-        try {
-            $response = $this->submit(
-                $this->findDetailedRecord($uuid, data_get($serviceRequest, 'subject.identifier.value')),
-                [
-                    'status' => ServiceRequestStatus::COMPLETED->value,
-                    'programProcessingStatus' => ServiceRequestProgramStatus::COMPLETED->value,
-                ],
-                static fn (): EHealthResponse => EHealth::serviceRequest()->complete($uuid, $requestData),
-                'service_request:complete',
-                ['localStatus' => ServiceRequestStatus::COMPLETED->value],
-            );
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while completing a service request');
-
-            return;
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Service request is not completed');
-
-            return;
-        }
-
-        $this->showCompleteModal = false;
-
-        if ($response === null) {
-            $this->pendingCompletions[$uuid] = true;
-            $this->updateServiceRequest($uuid, ['hasCompletion' => true]);
-
-            Session::flash('info', __('care-plan.submission_pending'));
-
-            return;
-        }
-
-        $this->updateServiceRequest($uuid, [
-            'status' => ServiceRequestStatus::COMPLETED->value,
-            'program_processing_status' => data_get($response, 'program_processing_status'),
-        ]);
-
-        Session::flash('success', __('referrals.messages.complete_success'));
-    }
-
-    /**
-     * Show the completions finished by the queued job since the last check. Polled by the page, so eHealth is not asked.
-     *
-     * @return void
-     */
-    public function checkPendingCompletions(): void
-    {
-        foreach (array_keys($this->pendingCompletions) as $uuid) {
-            $record = Repository::serviceRequest()->findByUuid($uuid);
-
-            if ($record === null) {
-                unset($this->pendingCompletions[$uuid]);
-
-                continue;
-            }
-
-            $this->showCompletionResult($record, Repository::serviceRequest()->latestCompletion($record));
-        }
-    }
-
-    /**
-     * Ask eHealth for the result of the completion and show it.
-     *
-     * @param  string  $uuid
-     * @return void
-     */
-    public function checkReferralCompletion(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            $this->pendingCompletions = [];
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-
-        $serviceRequest = $this->findServiceRequest($uuid);
-        $record = $serviceRequest === null ? null : Repository::serviceRequest()->findByUuid($uuid);
-
-        if ($record === null || $record->person?->uuid !== data_get($serviceRequest, 'subject.identifier.value')) {
-            unset($this->pendingCompletions[$uuid]);
-
-            return;
-        }
-
-        $submission = Repository::serviceRequest()->latestCompletion($record);
-
-        try {
-            if ($submission?->status === JobStatus::PENDING->value && $submission->href) {
-                $this->finishProcessedSubmission($submission);
-            }
-        } catch (EHealthException|EHealthConnectionException $exception) {
-            $exception->handle('Error while checking the completion of a service request');
-
-            return;
-        } catch (Throwable $exception) {
-            $this->handleOperationErrors($exception, 'Completion of a service request is not checked');
-
-            return;
-        }
-
-        $this->showCompletionResult($record, $submission);
-    }
 
     /**
      * Whether the service request can be taken into work.
@@ -457,7 +88,7 @@ abstract class ServiceRequestComponent extends Component
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return bool  False when the service request is refused or eHealth has not confirmed the request yet
+     * @return bool False when the service request is refused or eHealth has not confirmed the request yet
      */
     protected function takeIntoWork(string $uuid, string $patientUuid): bool
     {
@@ -487,13 +118,13 @@ abstract class ServiceRequestComponent extends Component
                 return false;
             }
 
-            if ($record?->detailsSyncedAt === null) {
+            if ($isUsedByLegalEntity || $record?->detailsSyncedAt === null) {
                 $record = $this->storeDetails($details, $record, $patientUuid);
             }
 
             if ($isUsedByLegalEntity) {
                 if ($record !== null) {
-                    Repository::serviceRequest()->applyExecutionResult($record, $details->all(), $programUuid);
+                    Repository::serviceRequest()->saveStatus($record, ServiceRequestStatus::IN_PROGRESS->value);
                 }
 
                 $response = $details;
@@ -505,9 +136,9 @@ abstract class ServiceRequestComponent extends Component
                         'programProcessingStatus' => ServiceRequestProgramStatus::IN_PROGRESS->value,
                         ...Arr::toCamelCase($requestData),
                     ],
-                    static fn (): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
+                    static fn(): EHealthResponse => EHealth::serviceRequest()->process($uuid, $requestData),
                     'service_request:use',
-                    ['execution' => true, 'programId' => $programUuid],
+                    ['localStatus' => ServiceRequestStatus::IN_PROGRESS->value],
                 );
             }
         } catch (EHealthException|EHealthConnectionException $exception) {
@@ -553,27 +184,12 @@ abstract class ServiceRequestComponent extends Component
     }
 
     /**
-     * Medical records of the given type that refer to the service request being completed.
-     *
-     * @param  string  $type
-     * @return list<array{uuid: string, label: string}>
-     */
-    protected function resourcesOfType(string $type): array
-    {
-        $uuid = $this->completionForm->completingId;
-        $patientUuid = data_get($this->findServiceRequest($uuid), 'subject.identifier.value');
-        $patient = $patientUuid === null ? null : Person::whereUuid($patientUuid)->first();
-
-        return $patient === null ? [] : Repository::serviceRequest()->completionResources($patient, $uuid, $type);
-    }
-
-    /**
      * Find the stored service request of the patient.
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the service request is not stored
-     * @throws InvalidArgumentException  When the service request is stored for another patient
+     * @return ServiceRequestRequest|null Null when the service request is not stored
+     * @throws InvalidArgumentException When the service request is stored for another patient
      */
     protected function findRecord(string $uuid, string $patientUuid): ?ServiceRequestRequest
     {
@@ -592,7 +208,7 @@ abstract class ServiceRequestComponent extends Component
      *
      * @param  string  $uuid
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the patient is not stored
+     * @return ServiceRequestRequest|null Null when the patient is not stored
      * @throws EHealthException|EHealthConnectionException|ValidationException|Throwable
      */
     protected function findDetailedRecord(string $uuid, string $patientUuid): ?ServiceRequestRequest
@@ -604,7 +220,7 @@ abstract class ServiceRequestComponent extends Component
         }
 
         if ($record !== null
-            && ($record->detailsSyncedAt !== null || Repository::serviceRequest()->hasPendingSubmission($record))) {
+            && ($record->detailsSyncedAt !== null || $record->isSubmissionPending())) {
             return $record;
         }
 
@@ -618,7 +234,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  string  $patientUuid
      * @return ServiceRequestDetails
      * @throws EHealthException|EHealthConnectionException|ValidationException
-     * @throws InvalidArgumentException  When eHealth returned another service request or another patient
+     * @throws InvalidArgumentException When eHealth returned another service request or another patient
      */
     protected function fetchDetails(string $uuid, string $patientUuid): ServiceRequestDetails
     {
@@ -637,7 +253,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  ServiceRequestDetails  $details
      * @param  ServiceRequestRequest|null  $record  Stored service request, null when there is none
      * @param  string  $patientUuid
-     * @return ServiceRequestRequest|null  Null when the patient is not stored
+     * @return ServiceRequestRequest|null Null when the patient is not stored
      * @throws Throwable
      */
     protected function storeDetails(ServiceRequestDetails $details, ?ServiceRequestRequest $record, string $patientUuid): ?ServiceRequestRequest
@@ -704,7 +320,7 @@ abstract class ServiceRequestComponent extends Component
         }
 
         $rejectedProgram = $programs->first(
-            static fn (ProgramQualificationDetails $details): bool
+            static fn(ProgramQualificationDetails $details): bool
                 => $details->get('status') === ProgramQualificationStatus::INVALID->value,
         );
 
@@ -726,7 +342,7 @@ abstract class ServiceRequestComponent extends Component
      * @param  callable(): EHealthResponse  $send
      * @param  string  $requiredScope
      * @param  array<string, mixed>  $operationContext
-     * @return ServiceRequestDetails|array<string, mixed>|null  Null until eHealth confirms the change
+     * @return ServiceRequestDetails|array<string, mixed>|null Null until eHealth confirms the change
      * @throws EHealthException|EHealthConnectionException|ValidationException|Throwable
      */
     protected function submit(
@@ -734,7 +350,7 @@ abstract class ServiceRequestComponent extends Component
         array $changes,
         callable $send,
         string $requiredScope,
-        array $operationContext
+        array $operationContext = [],
     ): ServiceRequestDetails|array|null {
         if ($record !== null) {
             return RemoteEHealthLinksProcessing::submitOperation($record, $changes, $send, $requiredScope, $operationContext);
@@ -777,44 +393,6 @@ abstract class ServiceRequestComponent extends Component
         );
 
         $submission->refresh()->load('job');
-    }
-
-    /**
-     * Show the result of the completion, keep following it while eHealth has not processed it.
-     *
-     * @param  ServiceRequestRequest  $record
-     * @param  EhealthLink|null  $submission  Null when the service request was not completed by the legal entity
-     * @return void
-     */
-    protected function showCompletionResult(ServiceRequestRequest $record, ?EhealthLink $submission): void
-    {
-        if ($submission?->status === JobStatus::PENDING->value) {
-            $this->pendingCompletions[$record->uuid] = true;
-
-            return;
-        }
-
-        unset($this->pendingCompletions[$record->uuid]);
-
-        if ($submission?->status === JobStatus::FAILED->value) {
-            $this->showRejection($submission, 'eHealth rejected the completion of a service request');
-            $this->updateServiceRequest($record->uuid, ['hasCompletion' => true]);
-
-            return;
-        }
-
-        $record->refresh();
-
-        $this->updateServiceRequest($record->uuid, [
-            'status' => $record->status,
-            'program_processing_status' => $record->programProcessingStatus,
-        ]);
-
-        if ($record->status === ServiceRequestStatus::COMPLETED->value) {
-            Session::flash('success', __('referrals.messages.complete_success'));
-        } else {
-            Session::flash('warning', __('referrals.messages.action_unavailable'));
-        }
     }
 
     /**

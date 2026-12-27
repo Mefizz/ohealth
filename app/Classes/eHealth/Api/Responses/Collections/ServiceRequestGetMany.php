@@ -18,15 +18,15 @@ class ServiceRequestGetMany extends Collection
      *
      * @param  iterable|null  $items
      */
-    public function __construct(iterable|null $items = [])
+    public function __construct(?iterable $items = [])
     {
         parent::__construct($items);
 
         $this->items = array_map(
-            static fn (array|ServiceRequestDetails $item): ServiceRequestDetails => $item instanceof ServiceRequestDetails
+            static fn(array|ServiceRequestDetails $item): ServiceRequestDetails => $item instanceof ServiceRequestDetails
                 ? $item
                 : new ServiceRequestDetails($item),
-            $this->items
+            $this->items,
         );
     }
 }

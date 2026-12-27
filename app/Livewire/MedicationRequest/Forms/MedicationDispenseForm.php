@@ -134,13 +134,13 @@ class MedicationDispenseForm extends BaseForm
     /**
      * Get the chosen medication of the medical program.
      *
-     * @return array<string, mixed>|null  Null when no medication is chosen
+     * @return array<string, mixed>|null Null when no medication is chosen
      */
     public function participant(): ?array
     {
         return array_find(
             $this->participants,
-            fn (array $participant): bool => $participant['id'] === $this->participantId,
+            fn(array $participant): bool => $participant['id'] === $this->participantId,
         );
     }
 }

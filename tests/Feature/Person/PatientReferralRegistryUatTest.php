@@ -6,9 +6,13 @@ namespace Tests\Feature\Person;
 
 use App\Livewire\Person\Records\PatientReferrals;
 use App\Livewire\ServiceRequest\ServiceRequestCancellation;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\DeviceRequestRequestRepository;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -42,10 +46,19 @@ class PatientReferralRegistryUatTest extends TestCase
 
     public function test_referral_encounter_links_use_the_required_route_parameter(): void
     {
-        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture();
-        $encounterId = 987654;
-        $this->mock(ServiceRequestRequestRepository::class)->shouldReceive('completionStates')->andReturn([])->getMock()->shouldReceive('searchByPersonId')->once()->andReturn([
-            ['uuid' => (string) Str::uuid(), 'id' => 123, 'kind' => 'service_request', 'encounterId' => $encounterId, 'basisLabel' => 'Test encounter', 'canSign' => true],
+        ['person' => $person, 'legalEntity' => $legalEntity, 'employee' => $employee] = $this->compositionFixture(
+            scopes: ['service_request:read', 'patient_summary:read'],
+        );
+        $encounter = Encounter::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'status' => 'finished',
+            'episode_id' => Identifier::create(['value' => (string) Str::uuid()])->id,
+            'class_id' => Coding::create(['code' => 'AMB', 'system' => 'eHealth/encounter_classes'])->id,
+            'type_id' => CodeableConcept::create()->id,
+        ]);
+        $encounterId = $encounter->id;
+        ServiceRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'employee_id' => $employee->id, 'status' => 'draft',
+            'service_id' => 'synthetic-service', 'context_id' => Identifier::create(['value' => $encounter->uuid])->id,
         ]);
         $this->mock(DeviceRequestRequestRepository::class)->shouldReceive('searchByPersonId')->once()->andReturn([]);
 

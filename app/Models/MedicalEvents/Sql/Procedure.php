@@ -7,6 +7,7 @@ namespace App\Models\MedicalEvents\Sql;
 use App\Casts\EHealthTimestampCast;
 use App\Contracts\SubmittedToEHealth;
 use App\Enums\Person\EncounterStatus;
+use App\Enums\Person\ProcedureStatus;
 use App\Models\EhealthLink;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
@@ -266,6 +267,21 @@ class Procedure extends Model implements SubmittedToEHealth
         return $patient instanceof Preperson
             ? $query->wherePrepersonId($patient->id)
             : $query->wherePersonId($patient->id);
+    }
+
+    /**
+     * Filter the finished procedures provided by the service request in the current legal entity.
+     *
+     * @param  Builder  $query
+     * @param  string  $serviceRequestUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function providedBy(Builder $query, string $serviceRequestUuid): Builder
+    {
+        return $query->whereStatus(ProcedureStatus::COMPLETED->value)
+            ->whereHas('managingOrganization', static fn (Builder $identifier): Builder => $identifier->whereValue(legalEntity()->uuid))
+            ->whereHas('basedOn', static fn (Builder $identifier): Builder => $identifier->whereValue($serviceRequestUuid));
     }
 
     /**

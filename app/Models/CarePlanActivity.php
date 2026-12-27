@@ -251,6 +251,17 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     }
 
     /**
+     * UUID of the medical program the activity is paid under, null when it has none. It is kept as a reference; the
+     * column holds it only in the activities stored before the references.
+     *
+     * @return string|null
+     */
+    public function programUuid(): ?string
+    {
+        return $this->programIdentifier?->value ?? $this->program;
+    }
+
+    /**
      * Quantity the activity sets, null when it sets none. It is kept as a related record; the column holds it only
      * in the activities stored before those records.
      *

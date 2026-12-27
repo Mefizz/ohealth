@@ -7,13 +7,15 @@ namespace Tests\Feature\Referral;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequestApi;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
+use App\Dto\ServiceRequest\ModelProcessed;
 use App\Livewire\DiagnosticReport\DiagnosticReportCreate;
 use App\Livewire\EncounterPackage\EncounterPackageComponent;
 use App\Livewire\Procedure\ProcedureCreate;
 use App\Models\Employee\Employee;
-use App\Models\Person\Person;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
+use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -91,9 +93,10 @@ class ServiceRequestFhirPersistenceTest extends TestCase
         $person = $this->person();
         $repo = app(ServiceRequestRequestRepository::class);
         $record = $repo->storeResource($this->resource(), $person->id);
-        $form = $repo->formData($record);
+        $mapper = new ServiceRequestMapper();
+        $form = $mapper->fromFhir($repo->getResource($record));
         $form['note'] = 'Updated synthetic note';
-        $repo->store((new \App\Services\MedicalEvents\Mappers\ServiceRequestMapper())->toFhir($form, ['resource' => $repo->getResource($record)]), $person->id);
+        $repo->store($mapper->toFhir($form, ['resource' => $repo->getResource($record)]), $person->id);
         $actual = $repo->getResource($record->id);
         $this->assertSame('Updated synthetic note', $actual['note']);
         $this->assertSame($this->resource()['code'], $actual['code']);
@@ -193,11 +196,17 @@ class ServiceRequestFhirPersistenceTest extends TestCase
     {
         $repo = app(ServiceRequestRequestRepository::class);
         $record = $repo->storeResource($this->resource(), $this->person()->id);
-        $repo->applyExecutionResult($record, ['status' => 'processed'], null);
+        $processed = new ModelProcessed();
+        $processed->localStatus = 'in_progress';
+        $processed->programProcessingStatus = 'in_progress';
+        $repo->storeProcessed($record, $processed);
+        $this->assertSame('in_progress', $record->status);
         $actual = $repo->getResource($record);
         $this->assertSame('active', $actual['status']);
         $this->assertSame('in_progress', $actual['programProcessingStatus']);
-        $repo->updateClinicalStatus($record, 'recalled');
+        $recalled = new ModelProcessed();
+        $recalled->status = 'recalled';
+        $repo->storeProcessed($record, $recalled);
         $this->assertSame('recalled', $repo->getResource($record)['status']);
     }
 

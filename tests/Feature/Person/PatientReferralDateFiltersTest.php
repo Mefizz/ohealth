@@ -6,7 +6,6 @@ namespace Tests\Feature\Person;
 
 use App\Livewire\Person\Records\PatientReferrals;
 use App\Repositories\MedicalEvents\DeviceRequestRequestRepository;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
@@ -54,7 +53,7 @@ class PatientReferralDateFiltersTest extends TestCase
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture();
         $this->fakeSignatureService();
-        foreach ([ServiceRequestRequestRepository::class, DeviceRequestRequestRepository::class] as $repository) {
+        foreach ([DeviceRequestRequestRepository::class] as $repository) {
             $mock = $this->mock($repository);
             foreach ([$this->filters(), $this->filters($prefix, '2026-10-01'),
                 $this->filters($prefix, '2026-10-01', '2026-10-29'), $this->filters(),
@@ -88,7 +87,7 @@ class PatientReferralDateFiltersTest extends TestCase
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture();
         $this->fakeSignatureService();
-        foreach ([ServiceRequestRequestRepository::class, DeviceRequestRequestRepository::class] as $repository) {
+        foreach ([DeviceRequestRequestRepository::class] as $repository) {
             $mock = $this->mock($repository);
             $mock->shouldReceive('searchByPersonId')->twice()->with($person->id, $this->filters())->andReturn([]);
         }

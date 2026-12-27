@@ -8,6 +8,7 @@ use App\Classes\eHealth\Api\Job;
 use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Errors\CompositionErrorTranslator;
+use App\Dto\ServiceRequest\RegistryRow;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -83,7 +84,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $link = $record->ehealthLinks()->firstOrFail();
         $this->assertSame('/jobs/synthetic-job', $link->href);
         $this->assertSame('service_request:cancel', $link->job->request_data['requiredScope']);
-        $this->assertFalse($repository->toPatientRegistryRow($record)['canCancel']);
+        $this->assertFalse(objectMapper()->map($record->fresh(), RegistryRow::class)->canCancel);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->first() instanceof RemoteEHealthLinksProcessing);
         foreach (['submit', 'edit'] as $operation) {
             try {
@@ -176,7 +177,10 @@ class ServiceRequestSubmissionTest extends TestCase
         $before = $repository->getResource($record);
         $link = $repository->beginSubmission($record, ['status' => 'recalled'], 'service_request:recall');
         try {
-            $repository->finishSubmission($link, ['status' => 'processed', 'result' => ['id' => (string) Str::uuid(), 'status' => 'recalled']]);
+            RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, [
+                'status' => 'processed',
+                'result' => $this->serviceRequestDetails([...$before, 'id' => (string) Str::uuid(), 'status' => 'recalled']),
+            ]);
             $this->fail('A different identity must not finish the receipt.');
         } catch (\InvalidArgumentException) {
             $this->assertTrue($repository->hasPendingSubmission($record));
@@ -229,7 +233,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertSame('active', $record->fresh()->status);
         $this->assertTrue($repository->hasPendingSubmission($record));
         $link = $record->ehealthLinks()->firstOrFail();
-        $repository->finishSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic confirmed rejection']]);
+        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic confirmed rejection']]);
         try {
             RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'recalled'], fn () => throw new \App\Exceptions\EHealth\EHealthResponseException(new \Illuminate\Http\Client\Response(new \GuzzleHttp\Psr7\Response(408))));
             $this->fail('A timeout must propagate and retain the pending receipt.');
@@ -274,9 +278,10 @@ class ServiceRequestSubmissionTest extends TestCase
     public function test_execution_receipt_keeps_clinical_status_and_records_execution_progress(): void
     {
         [$repository, $record] = $this->context();
-        $link = $repository->beginSubmission($record, ['status' => 'active', 'programProcessingStatus' => 'in_progress'], 'service_request:use', ['execution' => true]);
-        $repository->finishSubmission($link, ['status' => 'processed']);
+        $link = $repository->beginSubmission($record, ['status' => 'active', 'programProcessingStatus' => 'in_progress'], 'service_request:use', ['localStatus' => 'in_progress']);
+        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, ['status' => 'processed']);
         $actual = $repository->getResource($record->fresh());
+        $this->assertSame('in_progress', $record->fresh()->status);
         $this->assertSame('active', $actual['status']);
         $this->assertSame('in_progress', $actual['programProcessingStatus']);
         $this->assertArrayNotHasKey('links', $actual);

@@ -4,45 +4,45 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Referral;
 
-use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
-use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
+use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use GuzzleHttp\Psr7\Response;
-use App\Models\CarePlanActivity;
-use App\Models\Person\Person;
-use App\Models\Employee\Employee;
-use App\Models\MedicalEvents\Sql\Encounter;
-use App\Models\MedicalEvents\Sql\Identifier;
-use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
-use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Http\Client\Response as ClientResponse;
-use Illuminate\Support\Str;
-use Mockery;
-use Mockery\MockInterface;
-use Tests\Concerns\BuildsServiceRequestResponses;
-use Tests\Concerns\CreatesFhirRequestIdentifiers;
-use Tests\Concerns\MocksBasicDictionaries;
-use Tests\Concerns\CreatesFhirCarePlans;
-use Tests\TestCase;
-use Livewire\Livewire;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\ServiceRequest\ServiceRequestCancellation;
 use App\Livewire\ServiceRequest\ServiceRequestMemo;
 use App\Livewire\ServiceRequestRequest\ServiceRequestRequestSubmission;
+use App\Models\CarePlanActivity;
+use App\Models\Employee\Employee;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Person\Person;
+use App\Repositories\MedicalEvents\Repository;
+use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
+use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\Response as ClientResponse;
+use Illuminate\Support\Str;
+use Livewire\Livewire;
+use Mockery;
+use Mockery\MockInterface;
+use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
+use Tests\Concerns\CreatesFhirRequestIdentifiers;
+use Tests\Concerns\MocksBasicDictionaries;
+use Tests\Concerns\StoresServiceRequests;
+use Tests\TestCase;
 
 class ReferralLifecycleTest extends TestCase
 {
     use BuildsServiceRequestResponses;
     use CreatesFhirRequestIdentifiers;
     use DatabaseTransactions;
+    use StoresServiceRequests;
     use CreatesFhirCarePlans;
     use MocksBasicDictionaries;
 
@@ -52,57 +52,6 @@ class ReferralLifecycleTest extends TestCase
     protected \App\Models\User $user;
     protected CarePlanActivity $serviceActivity;
     protected CarePlanActivity $deviceActivity;
-
-    public function test_transfer_without_program_is_prequalified_before_draft_persistence(): void
-    {
-        $destination = (string) Str::uuid();
-        $division = (string) Str::uuid();
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $api->shouldReceive('prequalify')->once()->with($this->person->uuid, Mockery::on(function (array $payload) use ($destination, $division) {
-            $this->assertSame([], $payload['programs']);
-            $this->assertSame($destination, data_get($payload, 'service_request.performer.identifier.value'));
-            $this->assertSame($division, data_get($payload, 'service_request.location_reference.identifier.value'));
-
-            return true;
-        }))->andReturn(new EHealthResponse(
-            new Response(200, [], json_encode(['data' => []], JSON_THROW_ON_ERROR)),
-            static fn (): ProgramQualificationGetMany => new ProgramQualificationGetMany()
-        ));
-        $this->instance(ServiceRequestApi::class, $api);
-
-        $uuid = app(ReferralRequestLifecycleService::class)->prepareEncounterDraftForSigning($this->encounter, [
-            'quantity' => 1.0, 'category' => 'transfer_of_care', 'service_id' => (string) Str::uuid(),
-            'performer' => $destination, 'location_reference' => $division,
-        ], [
-            'employee_id' => $this->employee->id, 'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => legalEntity()->uuid,
-        ]);
-
-        $record = Repository::serviceRequest()->findByUuid($uuid);
-        $this->assertNotNull($record);
-        $this->assertSame($destination, $record->performer->value);
-        $this->assertSame($division, $record->locationReference->value);
-    }
-
-    public function test_transfer_rejected_by_ehealth_is_not_persisted_even_without_program(): void
-    {
-        $api = Mockery::mock(ServiceRequestApi::class)->makePartial();
-        $api->shouldReceive('prequalify')->once()->andThrow(new EHealthValidationException([
-            'error' => ['message' => 'LocationReference is not an active division'],
-        ]));
-        $this->instance(ServiceRequestApi::class, $api);
-        $count = ServiceRequestRequest::count();
-
-        try {
-            app(ReferralRequestLifecycleService::class)->prepareEncounterDraftForSigning($this->encounter, [
-                'quantity' => 1.0, 'category' => 'transfer_of_care', 'service_id' => (string) Str::uuid(),
-                'performer' => (string) Str::uuid(), 'location_reference' => (string) Str::uuid(),
-            ], ['employee_id' => $this->employee->id, 'employee_uuid' => $this->employee->uuid, 'legal_entity_uuid' => legalEntity()->uuid]);
-            $this->fail('eHealth rejection must stop transfer persistence.');
-        } catch (EHealthValidationException) {
-            $this->assertSame($count, ServiceRequestRequest::count());
-        }
-    }
 
     protected function migrateDatabases()
     {
@@ -278,7 +227,6 @@ class ReferralLifecycleTest extends TestCase
 
     public function test_can_persist_referral_requests_locally(): void
     {
-        $serviceRepo = Repository::serviceRequest();
         $deviceRepo = Repository::deviceRequest();
 
         $serviceUuid = (string) Str::uuid();
@@ -311,8 +259,12 @@ class ReferralLifecycleTest extends TestCase
             'note' => 'Patient needs wheelchair',
         ];
 
-        $serviceData = array_replace($serviceData, $serviceRepo->activityContext($this->serviceActivity->uuid, $this->person->id));
-        $serviceId = app(ReferralRequestLifecycleService::class)->saveServiceRequest($serviceData, $this->person->id, [
+        $serviceData += [
+            'service_type' => 'service',
+            'quantity_system' => 'SERVICE_UNIT',
+            'quantity_code' => 'PIECE',
+        ];
+        $serviceId = $this->storeServiceRequest($serviceData, $this->person->id, [
             'person_uuid' => $this->person->uuid, 'encounter_uuid' => $this->encounter->uuid,
             'employee_uuid' => $this->employee->uuid, 'legal_entity_uuid' => $this->employee->legalEntity->uuid,
         ])->id;
@@ -682,109 +634,6 @@ class ReferralLifecycleTest extends TestCase
         $this->assertSame('draft', ServiceRequestRequest::whereUuid($draftUuid)->sole()->status);
     }
 
-    public function test_create_care_plan_device_draft_skips_prequalify_without_program(): void
-    {
-        app(\App\Repositories\CarePlanActivityRepository::class)->update($this->deviceActivity, [
-            'program' => null,
-            'quantity_system' => 'device_unit',
-            'quantity_code' => 'piece',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        $mockDeviceApi = Mockery::mock(DeviceRequestApi::class);
-        $mockDeviceApi->shouldReceive('prequalify')->never();
-        $this->instance(DeviceRequestApi::class, $mockDeviceApi);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $carePlan = $this->deviceActivity->carePlan->loadMissing(['person', 'encounter']);
-
-        try {
-            $service->createCarePlanDraft(
-                $carePlan,
-                [
-                    'activity_id' => $this->deviceActivity->id,
-                    'kind' => 'device_request',
-                    'started_at' => now()->format('d.m.Y'),
-                    'ended_at' => now()->addWeek()->format('d.m.Y'),
-                    'priority' => 'routine',
-                    'intent' => 'order',
-                    'program_id' => null,
-                ],
-                1.0,
-                [
-                    'employee_id' => $this->employee->id,
-                    'employee_uuid' => $this->employee->uuid,
-                    'legal_entity_uuid' => $this->employee->legalEntity->uuid,
-                    'division_id' => null,
-                ]
-            );
-        } catch (\Throwable) {
-            // Persist may hit local schema drift; the contract under test is skipping PreQualify.
-        }
-
-        $this->addToAssertionCount(1);
-    }
-
-    public function test_create_care_plan_device_draft_still_prequalifies_with_program(): void
-    {
-        $programId = (string) Str::uuid();
-        app(\App\Repositories\CarePlanActivityRepository::class)->update($this->deviceActivity, [
-            'program' => $programId,
-            'quantity_system' => 'device_unit',
-            'quantity_code' => 'piece',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData', 'validate')->andReturn([
-            'data' => [
-                ['status' => 'VALID'],
-            ],
-        ]);
-
-        $mockDeviceApi = Mockery::mock(DeviceRequestApi::class);
-        $mockDeviceApi->shouldReceive('prequalify')
-            ->once()
-            ->withArgs(function (string $personUuid, array $payload) use ($programId): bool {
-                return $personUuid === $this->person->uuid
-                    && isset($payload['programs'][0]['identifier']['value'])
-                    && $payload['programs'][0]['identifier']['value'] === $programId;
-            })
-            ->andReturn($prequalifyResponse);
-        $this->instance(DeviceRequestApi::class, $mockDeviceApi);
-
-        $service = app(ReferralRequestLifecycleService::class);
-        $carePlan = $this->deviceActivity->carePlan->loadMissing(['person', 'encounter']);
-
-        try {
-            $service->createCarePlanDraft(
-                $carePlan,
-                [
-                    'activity_id' => $this->deviceActivity->id,
-                    'kind' => 'device_request',
-                    'started_at' => now()->format('d.m.Y'),
-                    'ended_at' => now()->addWeek()->format('d.m.Y'),
-                    'priority' => 'routine',
-                    'intent' => 'order',
-                    'program_id' => $programId,
-                ],
-                1.0,
-                [
-                    'employee_id' => $this->employee->id,
-                    'employee_uuid' => $this->employee->uuid,
-                    'legal_entity_uuid' => $this->employee->legalEntity->uuid,
-                    'division_id' => null,
-                ]
-            );
-        } catch (\Throwable) {
-            // Persist may hit local schema drift; PreQualify-with-program is the contract under test.
-        }
-
-        $this->addToAssertionCount(1);
-    }
-
     public function test_activity_page_offers_the_actions_of_an_active_service_request(): void
     {
         $this->actingAs($this->user);
@@ -841,7 +690,7 @@ class ReferralLifecycleTest extends TestCase
         $createResponse = Mockery::mock(EHealthResponse::class);
         $createResponse->shouldReceive('getStatusCode')->andReturn(201);
         $createResponse->shouldReceive('validate')->andReturn($this->serviceRequestDetails([
-            'id' => $signedUuid,
+            ...Repository::serviceRequest()->getResource(ServiceRequestRequest::whereUuid($draftUuid)->firstOrFail()),
             'status' => 'active',
             'requisition' => 'SR-12345678',
         ]));
@@ -1070,7 +919,7 @@ class ReferralLifecycleTest extends TestCase
             }
         }
         $data += ['quantity_system' => 'SERVICE_UNIT', 'quantity_code' => 'PIECE', 'context_type' => 'encounter'];
-        $id = app(ReferralRequestLifecycleService::class)->saveServiceRequest($data, $data['person_id'], [
+        $id = $this->storeServiceRequest($data, $data['person_id'], [
             'person_uuid' => $this->person->uuid,
             'encounter_uuid' => $data['context_uuid'] ?? null,
             'employee_uuid' => $this->employee->uuid,
@@ -1079,5 +928,4 @@ class ReferralLifecycleTest extends TestCase
 
         return ServiceRequestRequest::findOrFail($id);
     }
-
 }

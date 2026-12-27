@@ -48,7 +48,7 @@ class CarePlanEdit extends BaseCarePlanComponent
         LegalEntity $legalEntity,
         ?Person $person = null,
         ?Preperson $preperson = null,
-        ?CarePlan $carePlan = null
+        ?CarePlan $carePlan = null,
     ): void {
         $this->carePlanModel = $carePlan;
         $this->carePlanId = $carePlan->id;

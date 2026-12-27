@@ -379,10 +379,15 @@ class ReferralTest extends TestCase
             'password' => 'unused',
         ]);
         $this->actingAs($unauthorizedUser);
-        Livewire::test(ServiceRequestIndexFixture::class)
-            ->call('openCancelModal', (string) Str::uuid())->assertForbidden();
-        Livewire::test(ServiceRequestIndexFixture::class)
-            ->call('openCompleteModal', (string) Str::uuid())->assertSee(__('referrals.messages.complete_forbidden'));
+        $component = Livewire::test(ServiceRequestIndexFixture::class)->call('seedResults', [[
+            'id' => (string) Str::uuid(), 'status' => 'in_progress',
+        ]]);
+
+        foreach (['process(', 'openCancelModal(', 'openCompleteModal(', 'checkReferralCompletion('] as $action) {
+            $component->assertDontSeeHtml($action);
+        }
+
+        $this->assertFalse($unauthorizedUser->can('search', ServiceRequestRequest::class));
     }
 
     private function createInProgressReferral(): array

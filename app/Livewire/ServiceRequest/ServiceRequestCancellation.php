@@ -155,7 +155,7 @@ class ServiceRequestCancellation extends Component
             Session::flash('info', __('care-plan.submission_pending'));
         } else {
             Session::flash('success', __(
-                $this->form->isRecall() ? 'care-plan.referral_recall_success' : 'care-plan.referral_cancel_success'
+                $this->form->isRecall() ? 'care-plan.referral_recall_success' : 'care-plan.referral_cancel_success',
             ));
         }
     }
@@ -230,13 +230,13 @@ class ServiceRequestCancellation extends Component
      * @param  ServiceRequestRequest  $record
      * @param  array<string, mixed>  $serviceRequest  Service request as eHealth keeps it
      * @param  array<string, mixed>  $signingData  Validated values of the form
-     * @return ServiceRequestDetails|array|null  Null until eHealth confirms the change
+     * @return ServiceRequestDetails|array|null Null until eHealth confirms the change
      * @throws SignatureException|EHealthException|EHealthConnectionException|ValidationException|Throwable
      */
     protected function submitSigned(
         ServiceRequestRequest $record,
         array $serviceRequest,
-        array $signingData
+        array $signingData,
     ): ServiceRequestDetails|array|null {
         $requestData = objectMapper()->map($this->form, EhealthCancelData::class)->toArray();
         $signedContent = signatureService()->signData(
@@ -247,19 +247,12 @@ class ServiceRequestCancellation extends Component
             Auth::user()->party->taxId,
         );
 
-        $response = RemoteEHealthLinksProcessing::submitOperation(
+        return RemoteEHealthLinksProcessing::submitOperation(
             $record,
             ['status' => $this->form->status->value, ...Arr::toCamelCase($requestData)],
-            fn (): EHealthResponse => $this->send($record, $signedContent),
+            fn(): EHealthResponse => $this->send($record, $signedContent),
             $this->form->isRecall() ? 'service_request:recall' : 'service_request:cancel',
         );
-
-        if ($response !== null) {
-            $status = ServiceRequestStatus::resolve(data_get($response, 'status')) ?? $this->form->status;
-            Repository::serviceRequest()->updateClinicalStatus($record, $status->value);
-        }
-
-        return $response;
     }
 
     /**

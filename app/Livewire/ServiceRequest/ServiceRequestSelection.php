@@ -6,6 +6,7 @@ namespace App\Livewire\ServiceRequest;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
+use App\Dto\ServiceRequest\RegistryRow;
 use App\Enums\JobStatus;
 use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
@@ -14,9 +15,7 @@ use App\Models\EhealthLink;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestRegistryMapper;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Modelable;
@@ -80,28 +79,20 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function loadOptions(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
-
-        $mapper = new ServiceRequestRegistryMapper();
-
         $this->options = ServiceRequestRequest::forPerson($this->personId)
             ->offeredForEncounter()
-            ->with(['category.coding', 'priority', 'programReference', 'basedOn', 'context'])
+            ->withRegistryDetails()
             ->latest('id')
             ->get()
-            ->map(function (ServiceRequestRequest $record) use ($mapper): array {
-                $row = $mapper->map($record);
+            ->map(static function (ServiceRequestRequest $record): array {
+                $row = objectMapper()->map($record, RegistryRow::class);
 
                 return [
                     'id' => $record->uuid,
-                    'requisition' => $row['requestNumber'],
-                    'serviceName' => $row['itemName'],
-                    'description' => implode(' · ', [$row['categoryLabel'], $row['priorityLabel'], $row['statusLabel']]),
-                    'programName' => implode(' · ', [$row['programName'], $row['periodLabel']]),
+                    'requisition' => $row->requestNumber,
+                    'serviceName' => $row->itemName,
+                    'description' => implode(' · ', [$row->categoryLabel, $row->priorityLabel, $row->statusLabel]),
+                    'programName' => implode(' · ', [$row->programName, $row->periodLabel]),
                     'identity' => null,
                 ];
             })
@@ -115,13 +106,6 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function search(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)
-            || Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $this->reset('selectedId', 'pendingId');
         $this->number = $this->formatRequisition((string) $this->number);
 
@@ -163,16 +147,10 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function select(string $uuid): void
     {
-        if (Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $this->reset('selectedId', 'pendingId');
         $this->resetValidation('number');
 
-        $option = array_find($this->options, static fn (array $option): bool => $option['id'] === $uuid);
+        $option = array_find($this->options, static fn(array $option): bool => $option['id'] === $uuid);
 
         if ($option === null) {
             Session::flash('error', __('encounters.messages.referral_not_found'));
@@ -205,7 +183,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $record = $this->pendingRecord();
 
         if ($record !== null) {
-            $this->showUseResult($record, Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE));
+            $this->showUseResult($record, $record->latestSubmission(self::USE_SCOPE));
         }
     }
 
@@ -216,19 +194,13 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function checkUse(): void
     {
-        if (Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $record = $this->pendingRecord();
 
         if ($record === null) {
             return;
         }
 
-        $submission = Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE);
+        $submission = $record->latestSubmission(self::USE_SCOPE);
 
         try {
             if ($submission?->status === JobStatus::PENDING->value && $submission->href) {
@@ -294,10 +266,10 @@ class ServiceRequestSelection extends ServiceRequestComponent
         ])->validate();
 
         return collect($serviceRequests)
-            ->filter(fn (ServiceRequestDetails $details): bool => $this->isAvailableForUse($details)
+            ->filter(fn(ServiceRequestDetails $details): bool => $this->isAvailableForUse($details)
                 && $details->get('requisition') === $this->number
                 && data_get($details, 'subject.identifier.value') === $patientUuid)
-            ->map(fn (ServiceRequestDetails $details): array => $this->toOption($details))
+            ->map(fn(ServiceRequestDetails $details): array => $this->toOption($details))
             ->values()
             ->all();
     }
@@ -315,9 +287,9 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $age = data_get($details, 'identity.age');
 
         $initials = collect(['identity.first_name', 'identity.second_name'])
-            ->map(static fn (string $field): string => mb_substr((string) data_get($details, $field), 0, 1))
+            ->map(static fn(string $field): string => mb_substr((string) data_get($details, $field), 0, 1))
             ->filter()
-            ->map(static fn (string $letter): string => "$letter.");
+            ->map(static fn(string $letter): string => "$letter.");
 
         return [
             'id' => $details->get('id'),
@@ -363,7 +335,7 @@ class ServiceRequestSelection extends ServiceRequestComponent
         $record = Repository::serviceRequest()->findByUuid($uuid);
 
         return $record !== null
-            && Repository::serviceRequest()->latestCompletion($record, self::USE_SCOPE)?->status === JobStatus::PENDING->value;
+            && $record->latestSubmission(self::USE_SCOPE)?->status === JobStatus::PENDING->value;
     }
 
     /**

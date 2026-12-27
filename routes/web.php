@@ -75,6 +75,7 @@ use App\Models\License;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Relations\Party;
 use App\Repositories\Repository;
@@ -239,7 +240,7 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
             // --- Referrals ---
             Route::prefix('referrals')->name('referrals.')->group(function () {
                 Route::get('/', ServiceRequestIndex::class)
-                    ->middleware('permission:service_request:read')
+                    ->can('search', ServiceRequestRequest::class)
                     ->name('index');
             });
 

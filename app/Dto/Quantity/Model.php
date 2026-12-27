@@ -65,7 +65,7 @@ class Model
             'comparator' => $this->comparator,
             'unit' => $this->unit,
             'system' => $this->system,
-            'code' => $this->code
+            'code' => $this->code,
         ];
     }
 }

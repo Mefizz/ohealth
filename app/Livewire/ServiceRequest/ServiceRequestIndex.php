@@ -6,18 +6,20 @@ namespace App\Livewire\ServiceRequest;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
+use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
+use App\Enums\Person\ServiceRequestProgramStatus;
+use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
+use App\Livewire\ServiceRequest\Forms\ServiceRequestReleaseForm;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Throwable;
 
-class ServiceRequestIndex extends ServiceRequestComponent
+class ServiceRequestIndex extends ServiceRequestCompletionComponent
 {
     /**
      * Statuses the search is repeated for, since eHealth returns only active service requests when none is given.
@@ -25,6 +27,10 @@ class ServiceRequestIndex extends ServiceRequestComponent
      * @var list<string>
      */
     protected const array SEARCH_STATUSES = ['active', 'completed', 'entered_in_error', 'recalled'];
+
+    public ServiceRequestReleaseForm $releaseForm;
+
+    public bool $showCancelModal = false;
 
     public string $requisition = '';
 
@@ -47,12 +53,6 @@ class ServiceRequestIndex extends ServiceRequestComponent
      */
     public function search(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
-
         $this->reset('searchResults', 'pendingCompletions', 'errorMessage', 'hasSearched');
 
         $this->requisition = $this->formatRequisition($this->requisition);
@@ -81,6 +81,118 @@ class ServiceRequestIndex extends ServiceRequestComponent
     }
 
     /**
+     * Take the service request into work: check its medical program and reserve it for the legal entity.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function process(string $uuid): void
+    {
+        $serviceRequest = $this->findServiceRequest($uuid);
+
+        if ($serviceRequest === null || !$this->canTakeIntoWork($serviceRequest)) {
+            Session::flash('error', __('referrals.messages.action_unavailable'));
+
+            return;
+        }
+
+        $patientUuid = data_get($serviceRequest, 'subject.identifier.value');
+
+        if ($patientUuid === null) {
+            Session::flash('error', __('referrals.messages.patient_identifier_missing'));
+
+            return;
+        }
+
+        $this->takeIntoWork($uuid, $patientUuid);
+    }
+
+    /**
+     * Open the modal for releasing the service request taken into work.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function openCancelModal(string $uuid): void
+    {
+        $serviceRequest = $this->findServiceRequest($uuid);
+
+        if ($serviceRequest === null || !$this->canManageUsage($serviceRequest)) {
+            Session::flash('error', __('referrals.messages.action_unavailable'));
+
+            return;
+        }
+
+        $this->releaseForm->reset();
+        $this->releaseForm->resetValidation();
+        $this->releaseForm->releasingId = $uuid;
+        $this->showCancelModal = true;
+    }
+
+    /**
+     * Release the service request selected in the modal, so that another legal entity can take it into work.
+     *
+     * @return void
+     */
+    public function confirmCancelUsage(): void
+    {
+        $uuid = $this->releaseForm->releasingId;
+        $serviceRequest = $this->findServiceRequest($uuid);
+
+        if ($serviceRequest === null || !$this->canManageUsage($serviceRequest)) {
+            Session::flash('error', __('referrals.messages.action_unavailable'));
+
+            return;
+        }
+
+        $patientUuid = data_get($serviceRequest, 'subject.identifier.value');
+
+        if ($patientUuid === null) {
+            Session::flash('error', __('referrals.messages.patient_identifier_missing'));
+
+            return;
+        }
+
+        $this->releaseForm->validate();
+
+        try {
+            $response = $this->submit(
+                $this->findDetailedRecord($uuid, $patientUuid),
+                [
+                    'status' => ServiceRequestStatus::ACTIVE->value,
+                    'programProcessingStatus' => ServiceRequestProgramStatus::NEW->value,
+                ],
+                static fn(): EHealthResponse => EHealth::serviceRequest()->cancelUsage($uuid),
+                'service_request:use',
+                ['releaseExplanation' => trim($this->releaseForm->explanatoryLetter)],
+            );
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while releasing a service request');
+
+            return;
+        } catch (Throwable $exception) {
+            $this->handleOperationErrors($exception, 'Service request is not released');
+
+            return;
+        }
+
+        $this->showCancelModal = false;
+
+        if ($response === null) {
+            Session::flash('info', __('care-plan.submission_pending'));
+
+            return;
+        }
+
+        $this->updateServiceRequest($uuid, [
+            'status' => ServiceRequestStatus::ACTIVE->value,
+            'program_processing_status' => data_get($response, 'program_processing_status'),
+        ]);
+
+        Session::flash('success', __('referrals.messages.cancel_usage_success'));
+    }
+
+    /**
      * Render the search page of service requests.
      *
      * @return View
@@ -97,7 +209,7 @@ class ServiceRequestIndex extends ServiceRequestComponent
     {
         return array_find(
             $this->searchResults,
-            static fn (array $serviceRequest): bool => $serviceRequest['id'] === $uuid,
+            static fn(array $serviceRequest): bool => $serviceRequest['id'] === $uuid,
         );
     }
 
@@ -107,7 +219,7 @@ class ServiceRequestIndex extends ServiceRequestComponent
     protected function updateServiceRequest(string $uuid, array $changes): void
     {
         $this->searchResults = array_map(
-            static fn (array $serviceRequest): array => $serviceRequest['id'] === $uuid
+            static fn(array $serviceRequest): array => $serviceRequest['id'] === $uuid
                 ? [...$serviceRequest, ...$changes]
                 : $serviceRequest,
             $this->searchResults,
@@ -141,7 +253,7 @@ class ServiceRequestIndex extends ServiceRequestComponent
 
         return collect($serviceRequests)
             ->unique('id')
-            ->map(static fn (ServiceRequestDetails $serviceRequest): array => $serviceRequest->all())
+            ->map(static fn(ServiceRequestDetails $serviceRequest): array => $serviceRequest->all())
             ->values()
             ->all();
     }
@@ -153,13 +265,21 @@ class ServiceRequestIndex extends ServiceRequestComponent
      */
     protected function restoreCompletionTracking(): void
     {
-        $statuses = Repository::serviceRequest()->completionStates(array_column($this->searchResults, 'id'));
+        $serviceRequests = ServiceRequestRequest::whereIn('uuid', array_column($this->searchResults, 'id'))
+            ->withSubmissionsBy(legalEntity(), self::COMPLETE_SCOPE)
+            ->get();
 
-        foreach ($statuses as $uuid => $status) {
-            $this->updateServiceRequest($uuid, ['hasCompletion' => true]);
+        foreach ($serviceRequests as $serviceRequest) {
+            $completion = $serviceRequest->ehealthLinks->first();
 
-            if ($status === JobStatus::PENDING->value) {
-                $this->pendingCompletions[$uuid] = true;
+            if ($completion === null) {
+                continue;
+            }
+
+            $this->updateServiceRequest($serviceRequest->uuid, ['hasCompletion' => true]);
+
+            if ($completion->status === JobStatus::PENDING->value) {
+                $this->pendingCompletions[$serviceRequest->uuid] = true;
             }
         }
     }

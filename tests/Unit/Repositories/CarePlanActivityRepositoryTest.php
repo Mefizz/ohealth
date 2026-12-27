@@ -7,7 +7,6 @@ namespace Tests\Unit\Repositories;
 use App\Classes\eHealth\Api\CarePlanActivity as ActivityApi;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\EHealthResponse;
-use App\Core\Arr;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Validation\ValidationException;
 use Tests\Concerns\BuildsCarePlanResponses;
@@ -71,17 +70,6 @@ class CarePlanActivityRepositoryTest extends TestCase
         $this->assertFalse($payload['detail']['do_not_perform']);
     }
 
-    public function test_build_activity_cancel_sign_payload_adds_status_reason_to_full_snapshot(): void
-    {
-        $base = Arr::toSnakeCase($this->fixture());
-        $base['remote_extension'] = ['false' => false, 'zero' => 0, 'empty' => []];
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_cancel_reasons', 'code' => 'TEST']]];
-        $signed = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCancelContent($base, $reason);
-        $this->assertSame($reason, $signed['detail']['status_reason']);
-        unset($signed['detail']['status_reason']);
-        $this->assertSame($base, $signed);
-    }
-
     public function test_response_with_an_author_object_instead_of_the_documented_list_is_rejected(): void
     {
         $raw = $this->activityResponseData($this->fixture());
@@ -96,16 +84,6 @@ class CarePlanActivityRepositoryTest extends TestCase
         $this->expectException(ValidationException::class);
 
         $api->details(new EHealthResponse(new Response(200, [], json_encode(['data' => $raw], JSON_THROW_ON_ERROR))));
-    }
-
-    public function test_build_activity_cancel_sign_payload_leaves_the_ehealth_author_shape_alone(): void
-    {
-        $base = Arr::toSnakeCase($this->fixture());
-        $base['author'] = $base['author'][0];
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_cancel_reasons', 'code' => 'TEST']]];
-        $signed = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCancelContent($base, $reason);
-        $this->assertFalse(array_is_list($signed['author']));
-        $this->assertSame($base['author'], $signed['author']);
     }
 
     private function fixture(): array

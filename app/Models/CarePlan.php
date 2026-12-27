@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Contracts\SubmittedToEHealth;
 use App\Enums\CarePlanStatus;
+use App\Enums\CarePlanTermsOfService;
 use App\Enums\JobStatus;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
@@ -176,6 +177,47 @@ class CarePlan extends Model implements SubmittedToEHealth
                 ->whereAccessLevel('write')
                 ->grantedToEmployees($user, $legalEntity)
                 ->select('approvable_id'));
+    }
+
+    /**
+     * Filter the signed care plans whose activities the user can add and close: the ones the user can write to and
+     * the inpatient ones managed by the legal entity, which need no approval of the patient.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function activitiesManageableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('care_plan:write') || Employee::forUserInLegalEntity($user, $legalEntity)->doesntExist()) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->whereLegalEntityId($legalEntity->id)
+            ->whereIn('status', [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value])
+            ->whereNotNull('details_synced_at')
+            ->where(static fn (Builder $accessible): Builder => $accessible
+                ->where(static fn (Builder $approved): Builder => $approved->writableFor($user, $legalEntity))
+                ->orWhere(static fn (Builder $inpatient): Builder => $inpatient->inpatientOf($legalEntity)));
+    }
+
+    /**
+     * Filter the inpatient care plans managed by the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function inpatientOf(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereLegalEntityId($legalEntity->id)
+            ->whereRelation('termsOfServiceConcept.coding', 'code', CarePlanTermsOfService::INPATIENT->value)
+            ->where(static fn (Builder $managed): Builder => $managed
+                ->whereNull('managing_organization_id')
+                ->orWhereRelation('managingOrganization', 'value', $legalEntity->uuid));
     }
 
     /**

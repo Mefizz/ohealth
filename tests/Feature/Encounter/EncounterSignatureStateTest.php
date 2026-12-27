@@ -25,15 +25,12 @@ class EncounterSignatureStateTest extends TestCase
         $this->mock(SignatureProvider::class)->shouldReceive('getCertificateAuthorities')->andReturn([]);
     }
 
-    public function test_prescription_signature_renders_only_the_creation_handler(): void
+    public function test_package_signature_renders_only_its_handler(): void
     {
         Livewire::test(EncounterSignatureStateHarness::class)
-            ->set('actionType', 'sign_eprescription')
             ->set('showSignatureModal', true)
             ->assertSeeHtml('wire:submit="sign"')
-            ->assertDontSeeHtml('wire:submit="cancelSelectedEncounter"')
-            ->call('sign')
-            ->assertSet('signedAction', 'sign_eprescription');
+            ->assertDontSeeHtml('wire:submit="cancelSelectedEncounter"');
     }
 
     public function test_cancellation_signature_renders_only_the_cancellation_handler(): void
@@ -59,7 +56,7 @@ class EncounterSignatureStateTest extends TestCase
 
     public static function unrelatedSignatureActions(): array
     {
-        return ['prescription' => ['sign_eprescription'], 'encounter' => [null]];
+        return ['another document' => ['sign_document'], 'encounter' => [null]];
     }
 
     public function test_cancellation_requires_its_reason_and_explanation(): void
@@ -76,8 +73,6 @@ class EncounterSignatureStateTest extends TestCase
 
 class EncounterSignatureStateHarness extends EncounterPackageEdit
 {
-    public string $signedAction = '';
-
     public function boot(): void {}
 
     public function mount(?LegalEntity $legalEntity = null, ?Encounter $encounter = null, ?Person $person = null, ?Preperson $preperson = null): void
@@ -85,11 +80,6 @@ class EncounterSignatureStateHarness extends EncounterPackageEdit
         $this->isReadonly = true;
         $this->form->encounter['periodDate'] = '22.10.2026';
         $this->dictionaries['eHealth/encounter_classes'] = [];
-    }
-
-    public function signEncounterEPrescription(): void
-    {
-        $this->signedAction = 'sign_eprescription';
     }
 
     public function render(): View

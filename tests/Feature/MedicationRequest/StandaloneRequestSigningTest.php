@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature\MedicationRequest;
 
+use App\Contracts\SignatureProvider;
 use App\Livewire\DeviceRequest\DeviceRequestForm;
-use App\Livewire\MedicationRequest\MedicationRequestForm;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
@@ -13,8 +13,6 @@ use App\Models\User;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
-use App\Contracts\SignatureProvider;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -114,96 +112,6 @@ class StandaloneRequestSigningTest extends TestCase
             ['id' => 'knedp-1', 'name' => 'Тестовий КНЕДП'],
         ]);
         $this->app->instance(SignatureProvider::class, $this->signature);
-    }
-
-    public function test_prescription_is_signed_with_the_kep_over_the_ehealth_draft_content(): void
-    {
-        $draftId = (string) Str::uuid();
-        $draftContent = ['id' => $draftId, 'status' => 'NEW', 'medication_id' => (string) Str::uuid()];
-
-        $lifecycle = Mockery::mock(MedicationRequestLifecycleService::class);
-        $lifecycle->shouldReceive('createDraft')->once()->andReturn($draftContent);
-        $lifecycle->shouldReceive('sign')
-            ->once()
-            ->withArgs(static function (string $id, array $payload) use ($draftId): bool {
-                return $id === $draftId
-                    && $payload['signed_medication_request_request'] === 'REAL-KEP-SIGNATURE'
-                    && $payload['signed_content_encoding'] === 'base64';
-            })
-            ->andReturn([]);
-        $this->app->instance(MedicationRequestLifecycleService::class, $lifecycle);
-
-        $this->signature->shouldReceive('signData')
-            ->once()
-            ->withArgs(static function (array $data, string $knedp, string $keyContainer, string $password, string $taxId) use ($draftContent): bool {
-                return $data === $draftContent
-                    && $password === 'secret'
-                    && $knedp === 'knedp-1'
-                    && $keyContainer === base64_encode('key-container')
-                    && $taxId === '9876543210';
-            })
-            ->andReturn('REAL-KEP-SIGNATURE');
-
-        Livewire::test(MedicationRequestForm::class, ['legalEntity' => $this->legalEntity])
-            ->set('patientId', (string) Str::uuid())
-            ->set('medicalProgram', (string) Str::uuid())
-            ->set('dosageInstruction', 'Take 1 pill')
-            ->set('duration', '30')
-            ->call('createDraft')
-            ->assertSet('isDraftCreated', true)
-            ->assertSet('draftId', $draftId)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSet('showSignatureModal', false)
-            ->assertHasNoErrors();
-    }
-
-    public function test_prescription_cannot_be_signed_without_kep_credentials(): void
-    {
-        $draftId = (string) Str::uuid();
-
-        $lifecycle = Mockery::mock(MedicationRequestLifecycleService::class);
-        $lifecycle->shouldReceive('createDraft')->once()->andReturn(['id' => $draftId]);
-        $lifecycle->shouldNotReceive('sign');
-        $this->app->instance(MedicationRequestLifecycleService::class, $lifecycle);
-
-        $this->signature->shouldNotReceive('signData');
-
-        Livewire::test(MedicationRequestForm::class, ['legalEntity' => $this->legalEntity])
-            ->set('patientId', (string) Str::uuid())
-            ->set('medicalProgram', (string) Str::uuid())
-            ->set('dosageInstruction', 'Take 1 pill')
-            ->set('duration', '30')
-            ->call('createDraft')
-            ->call('sign')
-            ->assertHasErrors(['form.knedp', 'form.keyContainer', 'form.password']);
-    }
-
-    public function test_prescription_signing_is_refused_before_a_draft_exists(): void
-    {
-        $lifecycle = Mockery::mock(MedicationRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('sign');
-        $this->app->instance(MedicationRequestLifecycleService::class, $lifecycle);
-
-        Livewire::test(MedicationRequestForm::class, ['legalEntity' => $this->legalEntity])
-            ->call('sign')
-            ->assertSet('showSignatureModal', false);
-    }
-
-    public function test_draft_without_an_identifier_is_not_treated_as_created(): void
-    {
-        $lifecycle = Mockery::mock(MedicationRequestLifecycleService::class);
-        $lifecycle->shouldReceive('createDraft')->once()->andReturn(['status' => 'NEW']);
-        $this->app->instance(MedicationRequestLifecycleService::class, $lifecycle);
-
-        Livewire::test(MedicationRequestForm::class, ['legalEntity' => $this->legalEntity])
-            ->set('patientId', (string) Str::uuid())
-            ->set('medicalProgram', (string) Str::uuid())
-            ->set('dosageInstruction', 'Take 1 pill')
-            ->set('duration', '30')
-            ->call('createDraft')
-            ->assertSet('isDraftCreated', false)
-            ->assertSet('draftId', null);
     }
 
     public function test_device_request_signs_the_persisted_draft_after_fresh_validation(): void

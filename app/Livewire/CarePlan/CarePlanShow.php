@@ -6,7 +6,6 @@ namespace App\Livewire\CarePlan;
 
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
 use App\Livewire\CarePlan\Concerns\ManagesCarePlanActivities;
-use App\Livewire\CarePlan\Concerns\ManagesCarePlanEPrescription;
 use App\Livewire\CarePlan\Concerns\ManagesCarePlanReferrals;
 use App\Models\CarePlan;
 use App\Repositories\CarePlanActivityRepository;
@@ -17,7 +16,6 @@ class CarePlanShow extends CarePlanComponent
 {
     use CarePlanManager;
     use ManagesCarePlanActivities;
-    use ManagesCarePlanEPrescription;
     use ManagesCarePlanReferrals;
 
     #[Locked]
@@ -54,6 +52,7 @@ class CarePlanShow extends CarePlanComponent
     #[On('submission-rejected')]
     #[On('care-plan-submission-status-updated')]
     #[On('service-request-updated')]
+    #[On('medication-request-updated')]
     public function checkPlanSubmissionStatus(): void
     {
         $repository = app(\App\Repositories\CarePlanRepository::class);

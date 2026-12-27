@@ -6,7 +6,6 @@ namespace App\Livewire\CarePlan\Activity\Show;
 
 use App\Classes\eHealth\EHealth;
 use App\Livewire\CarePlan\CarePlanComponent;
-use App\Livewire\CarePlan\Concerns\ManagesCarePlanEPrescription;
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
 use App\Livewire\CarePlan\Concerns\ManagesCarePlanReferrals;
 use App\Models\CarePlan;
@@ -20,7 +19,6 @@ use Livewire\Attributes\On;
 
 class CarePlanActivityShow extends CarePlanComponent
 {
-    use ManagesCarePlanEPrescription;
     use CarePlanManager;
     use ManagesCarePlanReferrals;
 
@@ -52,6 +50,7 @@ class CarePlanActivityShow extends CarePlanComponent
      * @return void
      */
     #[On('service-request-updated')]
+    #[On('medication-request-updated')]
     public function checkSubmissionStatus(): void
     {
         $this->refreshCarePlan();

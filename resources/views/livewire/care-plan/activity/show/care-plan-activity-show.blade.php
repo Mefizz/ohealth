@@ -1,4 +1,5 @@
 @use('App\Enums\JobStatus')
+@use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 
 <section
     class="section-form"
@@ -43,13 +44,11 @@
         @endcan
     @endif
 
+    @if ($resolvedKind === 'medication_request')
+        @include('livewire.medication-request.parts.issued-components', ['personId' => $carePlan->personId, 'carePlanUuid' => $carePlan->uuid])
+    @endif
+
     <div
-        x-data="{
-        showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live,
-    }"
-        @close-drawers.window="
-            showEPrescriptionDrawer = false;
-        "
         class="form shift-content space-y-6 px-4"
     >
         @include('livewire.care-plan.parts.activity.submission-status')
@@ -91,13 +90,12 @@
                 </button>
             @elseif ($this->canManageActivities && !$hasPendingSubmission && in_array(strtoupper($activityStatus), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
                 @if ($resolvedKind === 'medication_request')
-                    <button
-                        type="button"
-                        class="button-primary"
-                        wire:click="initEPrescriptionForm({{ $activity->id }})"
-                    >
-                        {{ __('care-plan.issue_eprescription') }}
-                    </button>
+                    @can('create', [MedicationRequestRequest::class, legalEntity()])
+                        <a
+                            href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                            class="button-primary"
+                        >{{ __('care-plan.issue_eprescription') }}</a>
+                    @endcan
                 @endif
                 @if ($resolvedKind === 'device_request')
                     <button type="button" class="button-primary" wire:click="openDeviceRequestForm({{ $activity->id }})">
@@ -169,6 +167,5 @@
             @include('livewire.care-plan.modals.method-selection')
         @endif
 
-        @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
     </div>
 </section>

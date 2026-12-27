@@ -19,7 +19,7 @@
 
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
 
-    <div class="breadcrumb-form shift-content p-4" @if ($isStored) wire:init="loadPage" @endif>
+    <div class="breadcrumb-form shift-content p-4" @if ($isStored || filled($plannedActivityId ?? '')) wire:init="loadPage" @endif>
         <div class="mt-6 w-full max-w-screen-xl">
             @if ($encounterId !== null)
                 <p class="mb-6 text-sm text-gray-600 dark:text-gray-300">

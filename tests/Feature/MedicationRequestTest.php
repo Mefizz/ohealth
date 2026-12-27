@@ -4,18 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestApi;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\User;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\TestCase;
-use Mockery;
 
 class MedicationRequestTest extends TestCase
 {
@@ -86,41 +82,6 @@ class MedicationRequestTest extends TestCase
         $this->user->employees()->attach($this->employee->id);
     }
 
-    public function test_it_can_prequalify_medication_request(): void
-    {
-        Http::fake([
-            '*' => Http::response(['data' => [['program_id' => '11111111-1111-4111-8111-111111111111', 'program_name' => 'Доступні ліки', 'status' => 'VALID']]], 200),
-        ]);
-        $this->bindFakedMedicationRequestClient();
-
-        $result = app(MedicationRequestLifecycleService::class)->preQualify([
-            'person_id' => 'patient-123',
-        ]);
-
-        $this->assertSame('VALID', $result[0]['status']);
-        Http::assertSent(static function (Request $request): bool {
-            return $request->method() === 'POST'
-                && str_contains($request->url(), '/api/medication_request_requests/prequalify')
-                && ($request->data()['person_id'] ?? null) === 'patient-123';
-        });
-    }
-
-    /**
-     * Http::fake() stubs live on the Factory. The eHealth client is a PendingRequest
-     * subclass and only sees those stubs when they are copied onto the instance.
-     */
-    private function bindFakedMedicationRequestClient(): void
-    {
-        $factory = Http::getFacadeRoot();
-        $api = new MedicationRequestApi($factory);
-        $stubs = (function () {
-            return $this->stubCallbacks;
-        })->call($factory);
-        $api->stub($stubs);
-
-        $this->app->instance(MedicationRequestApi::class, $api);
-    }
-
     public function test_medication_request_index_component_renders()
     {
         $this->actingAs($this->user);
@@ -128,22 +89,5 @@ class MedicationRequestTest extends TestCase
         Livewire::test(\App\Livewire\MedicationRequest\MedicationRequestIndex::class)
             ->assertStatus(200)
             ->assertSee('Електронні рецепти');
-    }
-
-    public function test_medication_request_form_component_prequalify()
-    {
-        $this->actingAs($this->user);
-
-        $mockService = Mockery::mock(MedicationRequestLifecycleService::class);
-        $mockService->shouldReceive('preQualify')->once()->andReturn([]);
-        $this->app->instance(MedicationRequestLifecycleService::class, $mockService);
-
-        Livewire::test(\App\Livewire\MedicationRequest\MedicationRequestForm::class, ['legalEntity' => $this->legalEntity])
-            ->set('patientId', 'uuid-123')
-            ->set('medicalProgram', 'program-123')
-            ->set('dosageInstruction', 'Take 1 pill')
-            ->set('duration', '30')
-            ->call('preQualify')
-            ->assertSee('PreQualify успішно пройдено');
     }
 }

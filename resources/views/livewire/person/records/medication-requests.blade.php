@@ -37,15 +37,19 @@
                 />
             @endif
 
-            <x-buttons.sync
-                wire:click="synchronizeSignedPrescriptions"
-                wire:loading.attr="disabled"
-                wire:target="synchronizeSignedPrescriptions"
-            >
-                {{ __('medication-requests.synchronize_signed_details') }}
-            </x-buttons.sync>
+            @if ($personId)
+                @can('medication_request:read')
+                    <x-buttons.sync @click="$dispatch('synchronize-medication-requests')">
+                        {{ __('medication-requests.synchronize') }}
+                    </x-buttons.sync>
+                @endcan
+            @endif
         </div>
     </x-slot>
+
+    @if ($personId)
+        @include('livewire.medication-request.parts.issued-components')
+    @endif
 
     <div class="breadcrumb-form shift-content p-4">
         <div class="mt-6 w-full" x-data="{ showAdditionalParams: false }">
@@ -321,6 +325,9 @@
                                                     {{ __('medication-requests.open_request') }}
                                                 </a>
                                             @endcan
+                                        @endif
+                                        @if (!$isSearchMode && $activeTab === 'prescriptions' && $personId)
+                                            @include('livewire.medication-request.parts.issued-actions', ['prescription' => $record, 'actionClass' => 'dropdown-item'])
                                         @endif
                                         @if ($isSearchMode && $importId !== '')
                                             <button

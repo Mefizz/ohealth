@@ -42,11 +42,6 @@ class ClinicalFhirCompatibilityTest extends TestCase
         $activity = app(CarePlanActivityRepository::class)->storeResource($activityResource, $plan);
         $medications = app(MedicationRequestRepository::class);
         $request = $medications->importDetails($native, $person->id, MedicationRequestRequest::TYPE_REQUEST);
-        $medications->assertActivityBasis($plan, $activity, ['medication_id' => $native['medication_info']['medication_id']]);
-        $this->assertSame($activity->id, $medications->findActivity($activity->uuid, $person->id, $plan->id, $legalEntity->id)?->id);
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id, $plan->id + 1, $legalEntity->id));
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id + 1, $plan->id, $legalEntity->id));
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id, $plan->id, $legalEntity->id + 1));
 
         $referralResource = $this->fixture('ServiceRequest/resource.json');
         $serviceActivity = $activityResource;

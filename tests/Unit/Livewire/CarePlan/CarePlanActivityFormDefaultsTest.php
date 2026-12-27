@@ -33,17 +33,4 @@ class CarePlanActivityFormDefaultsTest extends TestCase
             $this->assertStringContainsString('care_plan_activity_goals', $blade);
         }
     }
-
-    #[Test]
-    public function eprescription_program_card_uses_readable_dark_theme_classes(): void
-    {
-        $blade = file_get_contents(
-            resource_path('views/livewire/care-plan/parts/modals/eprescription-form-drawer.blade.php')
-        );
-
-        $this->assertNotFalse($blade);
-        $this->assertStringNotContainsString('dark:bg-gray-750', $blade);
-        $this->assertStringContainsString('dark:bg-gray-700', $blade);
-        $this->assertStringContainsString('dark:text-gray-200', $blade);
-    }
 }

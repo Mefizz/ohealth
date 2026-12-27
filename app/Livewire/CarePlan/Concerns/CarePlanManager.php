@@ -141,19 +141,6 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'sign_eprescription') {
-            if (!method_exists($this, 'signEPrescription')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signEPrescription($signingData);
-
-            return;
-        }
-
         if ($this->actionType === 'sign_devicerequest') {
             if (!method_exists($this, 'signReferral')) {
                 Session::flash('error', __('care-plan.unexpected_error'));
@@ -169,20 +156,6 @@ trait CarePlanManager
 
         if (in_array($this->actionType, ['complete_activity', 'cancel_activity'])) {
             $this->signStatusActivity($activityRepository, $signingData);
-
-            return;
-        }
-
-        if ($this->actionType === 'cancel_prescription' || $this->actionType === 'reject_prescription') {
-            if (!method_exists($this, 'signRejectPrescription')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            // eHealth medication-request flow in this app uses reject (no separate cancel signer).
-            $this->signRejectPrescription($signingData);
 
             return;
         }

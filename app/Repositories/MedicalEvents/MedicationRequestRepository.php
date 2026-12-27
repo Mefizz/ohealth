@@ -22,7 +22,6 @@ use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
 use App\Services\MedicalEvents\Mappers\MedicationRequestMapper;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -139,6 +138,90 @@ class MedicationRequestRepository extends BaseRepository
     }
 
     /**
+     * Store the prescriptions of the patient, or the requests to issue them, returned by eHealth.
+     *
+     * @param  list<MedicationRequestData>  $records
+     * @param  Person  $person
+     * @param  string  $resourceType  Type of the records, see the constants of MedicationRequestRequest
+     * @return void
+     * @throws Throwable
+     */
+    public function syncMany(array $records, Person $person, string $resourceType): void
+    {
+        $this->storageTransaction(function () use ($records, $person, $resourceType): void {
+            foreach ($records as $data) {
+                $this->sync($data->withPatient($person->uuid), $person, $resourceType);
+            }
+        });
+    }
+
+    /**
+     * Store the record returned by eHealth, linking a prescription to its signed request and to its author when they are
+     * stored. A request already linked to its prescription stays signed.
+     *
+     * @param  MedicationRequestData  $data
+     * @param  Person  $person
+     * @param  string  $resourceType
+     * @return void
+     * @throws Throwable
+     */
+    protected function sync(MedicationRequestData $data, Person $person, string $resourceType): void
+    {
+        if ($data->subject->identifier->value !== $person->uuid) {
+            throw new InvalidArgumentException('The record belongs to another patient.');
+        }
+
+        $request = $resourceType === MedicationRequestRequest::TYPE_PRESCRIPTION ? $this->signedRequest($data, $person) : null;
+
+        if ($request !== null) {
+            $this->savePrescription($data, $request);
+
+            return;
+        }
+
+        $record = $this->model->newQuery()->whereUuid($data->uuid)->lockForUpdate()->first()
+            ?? $this->model->newInstance([
+                'person_id' => $person->id,
+                'source' => MedicationRequestRequest::SOURCE_EHEALTH,
+                'resource_type' => $resourceType,
+            ]);
+
+        if ($record->personId !== $person->id || ($record->detailsSyncedAt !== null && $record->resourceType !== $resourceType)) {
+            throw new InvalidArgumentException('The record is stored for another patient or as another type.');
+        }
+
+        if ($resourceType === MedicationRequestRequest::TYPE_REQUEST && $record->resourceType === $resourceType && $record->prescriptionUuid() !== null) {
+            return;
+        }
+
+        $this->save($data, $record->fill([
+            'resource_type' => $resourceType,
+            'employee_id' => $record->employeeId ?? Employee::whereUuid($data->requester->identifier->value)->value('id'),
+        ]));
+    }
+
+    /**
+     * Request the prescription is created from: the one linked to it, or the only one with its number not linked yet.
+     *
+     * @param  MedicationRequestData  $data
+     * @param  Person  $person
+     * @return MedicationRequestRequest|null
+     */
+    protected function signedRequest(MedicationRequestData $data, Person $person): ?MedicationRequestRequest
+    {
+        $requests = $this->model->newQuery()->forPerson($person->id)->onlyRequests()->lockForUpdate();
+        $linked = (clone $requests)->where('ehealth_payload->active_id', $data->uuid)->first();
+
+        if ($linked !== null || $data->requestNumber === null) {
+            return $linked;
+        }
+
+        $candidates = $requests->whereRequestNumber($data->requestNumber)->whereNull('ehealth_payload->active_id')->limit(2)->get();
+
+        return $candidates->count() === 1 ? $candidates->first() : null;
+    }
+
+    /**
      * Turn the request rejected in eHealth back into a local draft, which is sent as a new request.
      *
      * @param  MedicationRequestRequest  $request
@@ -252,7 +335,7 @@ class MedicationRequestRepository extends BaseRepository
         ], $beforeSubmission ? 'clinical-storage.submission_update_required' : 'clinical-storage.update_required');
     }
 
-    /** Store a complete profile. List summaries must use upsertFromEHealth instead. */
+    /** Store a complete profile. */
     public function storeResource(
         array $resource,
         int $personId,
@@ -703,55 +786,6 @@ class MedicationRequestRepository extends BaseRepository
         return (string) Person::findOrFail($personId)->uuid;
     }
 
-    public function divisionUuid(?int $divisionId): ?string
-    {
-        return $divisionId === null ? null : Division::findOrFail($divisionId)->uuid;
-    }
-
-    public function findActivity(string $uuid, int $personId, ?int $carePlanId = null, ?int $legalEntityId = null): ?CarePlanActivity
-    {
-        return CarePlanActivity::whereUuid($uuid)
-            ->when($carePlanId !== null, fn ($query) => $query->whereCarePlanId($carePlanId))
-            ->whereHas('carePlan', function ($query) use ($personId, $legalEntityId): void {
-                $query->wherePersonId($personId);
-                if ($legalEntityId !== null) {
-                    $query->whereLegalEntityId($legalEntityId);
-                }
-            })->first();
-    }
-
-    public function assertActivityBasis(\App\Models\CarePlan $plan, CarePlanActivity $activity, array $formData): void
-    {
-        if ((int) $activity->carePlanId !== (int) $plan->id) {
-            throw new InvalidArgumentException('The medication activity belongs to another Care Plan.');
-        }
-        $repository = app(\App\Repositories\CarePlanActivityRepository::class);
-        if ($activity->detailsSyncedAt !== null && method_exists($repository, 'getResource')) {
-            $detail = $repository->getResource($activity)['detail'];
-            $kind = $detail['kind'] ?? null;
-            $product = data_get($detail, 'productReference.identifier.value');
-            $program = data_get($detail, 'program.identifier.value');
-        } else {
-            $kind = $activity->resolvedKind();
-            $product = $activity->productReference;
-            $program = $activity->program;
-        }
-        if ($kind !== 'medication_request' || ($product !== null && $product !== ($formData['medication_id'] ?? null))
-            || (!empty($formData['program_id']) && $program !== null && $program !== $formData['program_id'])) {
-            throw new InvalidArgumentException('The prescription must match the medication and program of its Activity.');
-        }
-    }
-
-    public function findAuthor(int|string $id): ?Employee
-    {
-        return Employee::where(is_numeric($id) ? 'id' : 'uuid', $id)->first();
-    }
-
-    public function updateRecord(MedicationRequestRequest $request, array $attributes): void
-    {
-        $request->fill($attributes)->save();
-    }
-
     /** Persist ESOZ acknowledgement independently of the subsequent detail import. */
     public function recordSigned(MedicationRequestRequest $request, array $prescription): void
     {
@@ -770,63 +804,12 @@ class MedicationRequestRepository extends BaseRepository
         $request->refresh();
     }
 
-    /** A GET-only recovery path; importing details must never submit another signature. */
-    public function completeSignedPrescription(MedicationRequestRequest $request, array $detail): void
-    {
-        $this->storageTransaction(function () use ($request, $detail): void {
-            $locked = $this->model->newQuery()->whereKey($request->id)->wherePersonId($request->personId)->lockForUpdate()->firstOrFail();
-            $activeId = data_get($locked->ehealthPayload, 'active_id');
-            $personUuid = $this->personUuid((int) $locked->personId);
-            if (!$activeId || ($detail['id'] ?? null) !== $activeId
-                || data_get($detail, 'person.id', $detail['person_id'] ?? null) !== $personUuid
-                || (isset($detail['person_id']) && $detail['person_id'] !== $personUuid)) {
-                throw new InvalidArgumentException('Prescription details do not match the confirmed prescription and patient.');
-            }
-            if (!in_array(strtolower((string) ($detail['status'] ?? '')), ['active', 'blocked', 'completed', 'rejected', 'expired', 'entered-in-error'], true)) {
-                throw new InvalidArgumentException('The detail endpoint did not return a prescription status.');
-            }
-            $existing = $this->model->newQuery()->whereUuid($activeId)->lockForUpdate()->first();
-            // A delayed hydration must not reactivate a prescription changed in the meantime.
-            if ($existing && in_array(strtolower((string) $existing->status), ['blocked', 'completed', 'rejected', 'expired', 'entered-in-error'], true)) {
-                $detail['status'] = $existing->status;
-            }
-            $this->importDetails($detail, (int) $locked->personId, MedicationRequestRequest::TYPE_PRESCRIPTION);
-            $locked->signedPrescriptionPending = false;
-            $locked->save();
-        });
-        $request->refresh();
-    }
-
-    public function pendingSignedPrescriptions(int $personId): \Illuminate\Support\Collection
-    {
-        return $this->model->newQuery()->wherePersonId($personId)
-            ->where('resource_type', MedicationRequestRequest::TYPE_REQUEST)
-            ->where('signed_prescription_pending', true)->get();
-    }
-
     public function occupiedQuantity(string $activityUuid, ?string $exceptUuid = null): float
     {
         return (float) $this->quantityRecords($activityUuid)
             ->when($exceptUuid, fn ($query) => $query->where('uuid', '!=', $exceptUuid))
             ->whereNotIn('status', \App\Services\MedicalEvents\ActivityRemainingQuantityGuard::occupyingStatusesExcluded())
             ->sum('medication_qty');
-    }
-
-    public function eligibleEncounters(int $personId, ?string $employeeUuid): \Illuminate\Support\Collection
-    {
-        if ($employeeUuid === null || $employeeUuid === '') {
-            return collect();
-        }
-
-        $localDay = \Carbon\CarbonImmutable::now((string) config('app.timezone'))->startOfDay();
-        $startUtc = $localDay->utc()->format('Y-m-d H:i:s');
-        $endUtc = $localDay->addDay()->utc()->format('Y-m-d H:i:s');
-
-        return Encounter::query()->where('person_id', $personId)
-            ->where('status', \App\Enums\Person\EncounterStatus::FINISHED)
-            ->whereHas('performer', fn ($query) => $query->whereValue($employeeUuid))
-            ->whereHas('period', fn ($query) => $query->where('end', '>=', $startUtc)->where('end', '<', $endUtc))
-            ->with(['period', 'performer'])->orderByDesc('id')->get();
     }
 
     public function sumIssuedQuantityByActivity(string $activityUuid): float
@@ -871,67 +854,6 @@ class MedicationRequestRepository extends BaseRepository
     }
 
     /**
-     * Cache a patient-scoped eHealth request or prescription without replacing local-only details.
-     * Resource type is supplied by the API endpoint used for the search; source records its origin.
-     *
-     * @param  array<string, mixed>  $eHealthData  Raw payload from GET /persons/{id}/medication_requests or similar.
-     * @param  int  $personId  Local person ID.
-     * @return MedicationRequestRequest
-     */
-    public function upsertFromEHealth(
-        array $eHealthData,
-        int $personId,
-        string $resourceType = MedicationRequestRequest::TYPE_PRESCRIPTION
-    ): MedicationRequestRequest {
-        $uuid = $eHealthData['id'] ?? $eHealthData['uuid'] ?? null;
-
-        if (!is_string($uuid) || !Str::isUuid($uuid)) {
-            throw new InvalidArgumentException('eHealth medication record must have a UUID.');
-        }
-        if (!in_array($resourceType, [MedicationRequestRequest::TYPE_REQUEST, MedicationRequestRequest::TYPE_PRESCRIPTION], true)) {
-            throw new InvalidArgumentException('Unknown medication resource type.');
-        }
-
-        return $this->storageTransaction(function () use ($eHealthData, $personId, $resourceType, $uuid) {
-            $request = $this->model->newQuery()->where('uuid', $uuid)->lockForUpdate()->first();
-            if ($request !== null && (int) $request->personId !== $personId) {
-                throw (new ModelNotFoundException())->setModel(MedicationRequestRequest::class);
-            }
-
-            if ($request === null) {
-                $request = $this->model->newInstance([
-                    'uuid' => $uuid,
-                    'person_id' => $personId,
-                    'source' => MedicationRequestRequest::SOURCE_EHEALTH,
-                    'status' => 'unknown',
-                ]);
-            } elseif ($request->source === MedicationRequestRequest::SOURCE_LOCAL && $resourceType !== MedicationRequestRequest::TYPE_REQUEST) {
-                throw new InvalidArgumentException('A local request cannot be overwritten by a prescription.');
-            }
-            if ($request->detailsSyncedAt !== null && $request->resourceType !== $resourceType) {
-                throw new InvalidArgumentException('A clinical medication resource cannot change resource type during list import.');
-            }
-
-            // List responses are partial; do not erase the local author, references or medication details.
-            $request->fill(array_filter([
-                'status' => $eHealthData['status'] ?? null,
-                'request_number' => $eHealthData['request_number'] ?? $eHealthData['requisition'] ?? null,
-                'started_at' => $eHealthData['started_at'] ?? null,
-                'ended_at' => $eHealthData['ended_at'] ?? null,
-                'medication_id' => $eHealthData['medication_id'] ?? data_get($eHealthData, 'medication_info.medication_id'),
-                'medication_qty' => $eHealthData['medication_qty'] ?? data_get($eHealthData, 'medication_info.medication_qty'),
-                'medication_program_id' => $eHealthData['medical_program_id'] ?? data_get($eHealthData, 'medical_program.id'),
-            ], static fn ($value) => $value !== null));
-            $request->resourceType = $resourceType;
-            // Replace supplied arrays as a whole, so removed dosage entries cannot survive a refresh.
-            $request->ehealthPayload = array_replace($request->ehealthPayload ?? [], $eHealthData);
-            $request->save();
-
-            return $request;
-        });
-    }
-
-    /**
      * Search locally-stored eHealth-sourced MedicationRequests for a patient
      * (these are the signed prescriptions, as opposed to request-requests which are drafts).
      *
@@ -956,101 +878,9 @@ class MedicationRequestRepository extends BaseRepository
         return (float) $query->sum('medication_qty');
     }
 
-    public function lastActiveForTreatment(int $personId, string $medicationUuid): ?MedicationRequestRequest
-    {
-        return $this->model->newQuery()->wherePersonId($personId)->whereMedicationId($medicationUuid)->whereIn('status', ['active', 'signed'])->orderByDesc('ended_at')->first();
-    }
-
     public function saveStatus(MedicationRequestRequest $record, string $status): void
     {
         $record->status = $status;
         $record->save();
-    }
-
-    public function synchronizeCarePlanDocuments(\Illuminate\Support\Collection $localRequests, array $activeItems, array $draftItems): int
-    {
-        return $this->storageTransaction(function () use ($localRequests, $activeItems, $draftItems): int {
-            $records = $this->model->newQuery()->whereKey($localRequests->pluck('id')->all())
-                ->with('basedOn.type.coding')->lockForUpdate()->get();
-            $updatedCount = 0;
-
-            foreach ($activeItems as $item) {
-                if (empty($item['id']) || empty($item['status'])) {
-                    continue;
-                }
-                $match = $records->firstWhere('uuid', $item['id'])
-                    ?? $records->first(fn ($record) => ($record->ehealthPayload['active_id'] ?? null) === $item['id']);
-                if ($match === null && !empty($item['request_number'])) {
-                    $candidates = $records->filter(fn ($record) => $record->resourceType === MedicationRequestRequest::TYPE_REQUEST
-                        && $record->requestNumber === $item['request_number']
-                        && empty($record->ehealthPayload['active_id']));
-                    $match = $candidates->count() === 1 ? $candidates->first() : null;
-                }
-                if ($match === null) {
-                    continue;
-                }
-                $remotePersonUuid = data_get($item, 'person.id') ?? ($item['person_id'] ?? null);
-                if ($remotePersonUuid !== null && $remotePersonUuid !== (string) Person::findOrFail($match->personId)->uuid) {
-                    throw new InvalidArgumentException('The medication sync belongs to another patient.');
-                }
-                $status = MedicationRequestStatus::resolve($item['status']);
-                if ($status === null || !in_array($status, [MedicationRequestStatus::ACTIVE, MedicationRequestStatus::BLOCKED, MedicationRequestStatus::COMPLETED, MedicationRequestStatus::EXPIRED, MedicationRequestStatus::REJECTED, MedicationRequestStatus::ENTERED_IN_ERROR], true)) {
-                    throw new InvalidArgumentException('The prescription list returned an invalid MR status.');
-                }
-                if ($match->resourceType === MedicationRequestRequest::TYPE_REQUEST && $match->uuid === $item['id']) {
-                    throw new InvalidArgumentException('An MRR and its prescription must have separate identities.');
-                }
-                $existing = $this->model->newQuery()->whereUuid($item['id'])->lockForUpdate()->first();
-                if ($existing !== null && $existing->resourceType !== MedicationRequestRequest::TYPE_PRESCRIPTION) {
-                    throw new InvalidArgumentException('A prescription cannot overwrite a medication request.');
-                }
-                $prescription = $this->upsertFromEHealth(
-                    array_replace($item, ['status' => $status->value]),
-                    (int) $match->personId,
-                    MedicationRequestRequest::TYPE_PRESCRIPTION
-                );
-                if ($existing === null || $existing->status !== $prescription->status) {
-                    $updatedCount++;
-                }
-                if ($match->resourceType === MedicationRequestRequest::TYPE_REQUEST) {
-                    // A known signing link supplies a local basis for the partial MR cache.
-                    // It remains noncanonical until its complete details are imported.
-                    if ($prescription->basedOnId === null && $match->basedOn !== null) {
-                        $basis = Repository::identifier()->update(Repository::identifier()->store($match->basedOn->value), Repository::identifier()->toReference($match->basedOn));
-                        $prescription->basedOnId = $basis->id;
-                    }
-                    $prescription->medicationQty ??= $match->medicationQty;
-                    $prescription->save();
-                    if (strtolower($match->status) !== MedicationRequestStatus::SIGNED->value) {
-                        $updatedCount++;
-                    }
-                    $match->fill(['status' => MedicationRequestStatus::SIGNED->value,
-                        'ehealth_payload' => array_replace($match->ehealthPayload ?? [], ['active_id' => $item['id']])])->save();
-                }
-            }
-
-            foreach ($draftItems as $item) {
-                $match = empty($item['id']) ? null : $records->firstWhere('uuid', $item['id']);
-                if ($match === null || $match->resourceType !== MedicationRequestRequest::TYPE_REQUEST
-                    || !in_array(strtolower($match->status), [MedicationRequestStatus::DRAFT->value, MedicationRequestStatus::NEW->value, MedicationRequestStatus::PENDING->value, MedicationRequestStatus::PROCESSING->value], true)
-                    || !empty($match->ehealthPayload['active_id']) || empty($item['status'])) {
-                    continue;
-                }
-                $remotePersonUuid = data_get($item, 'person.id') ?? ($item['person_id'] ?? null);
-                if ($remotePersonUuid !== null && $remotePersonUuid !== (string) Person::findOrFail($match->personId)->uuid) {
-                    throw new InvalidArgumentException('The medication sync belongs to another patient.');
-                }
-                $status = MedicationRequestStatus::resolve($item['status']);
-                if ($status === null || !in_array($status, [MedicationRequestStatus::NEW, MedicationRequestStatus::SIGNED, MedicationRequestStatus::REJECTED], true)) {
-                    throw new InvalidArgumentException('The request list returned an invalid MRR status.');
-                }
-                if ($match->status !== $status->value) {
-                    $match->update(['status' => $status->value]);
-                    $updatedCount++;
-                }
-            }
-
-            return $updatedCount;
-        });
     }
 }

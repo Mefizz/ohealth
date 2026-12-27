@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\MedicationRequest;
 
 use App\Classes\eHealth\Api\Drug as DrugApi;
+use App\Classes\eHealth\Api\Patient\MedicationDispense as MedicationDispenseApi;
 use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
 use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestRequestApi;
 use App\Classes\eHealth\Middleware\CheckSessionToken;
@@ -12,7 +13,10 @@ use App\Contracts\SignatureProvider;
 use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\MedicationRequestStatus;
 use App\Http\Middleware\EnsureSingleSession;
+use App\Livewire\MedicationRequest\MedicationRequestDispenses;
 use App\Livewire\MedicationRequest\MedicationRequestMemo;
+use App\Livewire\MedicationRequest\MedicationRequestRejection;
+use App\Livewire\MedicationRequest\MedicationRequestSynchronization;
 use App\Livewire\MedicationRequestRequest\EncounterMedicationRequestRequestCreate;
 use App\Livewire\MedicationRequestRequest\EncounterMedicationRequestRequestEdit;
 use App\Livewire\MedicationRequestRequest\MedicationRequestRequestSubmission;
@@ -29,7 +33,9 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
 use App\Policies\EncounterPolicy;
+use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
+use App\Services\Dictionary\DictionaryManager;
 use App\Services\Dictionary\MedicationProgramPicker;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -83,6 +89,7 @@ class EncounterMedicationRequestRequestTest extends TestCase
         $this->travelTo(CarbonImmutable::parse('2026-11-05T12:00:00+02:00'));
         $this->fakeSignatureService();
         $this->cachePrograms([]);
+        $this->cacheRejectReasons();
         $this->partialMock(EncounterPolicy::class)->shouldReceive('view')->andReturn(Response::allow());
 
         $fixture = $this->compositionFixture(scopes: [
@@ -195,6 +202,131 @@ class EncounterMedicationRequestRequestTest extends TestCase
             ->assertSee(__('medication-requests.sms_resent'))
             ->call('printMemo', (string) Str::uuid())
             ->assertSee(__('medication-requests.not_issued'));
+    }
+
+    public function test_program_without_notifications_does_not_send_the_sms(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->cachePrograms([[
+            'id' => $prescription->medicationProgramId, 'name' => 'Рецептурні', 'type' => 'MEDICATION', 'is_active' => true,
+            'medical_program_settings' => ['request_notification_disabled' => true],
+        ]]);
+
+        Livewire::test(MedicationRequestMemo::class, ['personId' => $this->person->id])
+            ->call('resendSms', $prescription->uuid)
+            ->assertSee(__('medication-requests.notification_disabled'));
+
+        Http::assertNotSent(static fn(Request $request): bool => str_ends_with($request->url(), '/actions/resend'));
+    }
+
+    public function test_active_prescription_is_rejected_with_the_signed_reason(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->answerWithPrescription(['*/actions/reject' => Http::response(['data' => $this->remotePrescription()])]);
+
+        $this->rejection($prescription)
+            ->assertSet('showSignatureModal', true)
+            ->set('form.rejectReasonCode', 'NO_REQUEST_NEEDED')
+            ->set('form.rejectReason', 'Виписано помилково')
+            ->set('form.knedp', 'ca-1')
+            ->call('sign', base64_encode('key-container'), 'synthetic-password')
+            ->assertHasNoErrors()
+            ->assertSet('showSignatureModal', false)
+            ->assertDispatched('medication-request-updated')
+            ->assertSee(__('medication-requests.rejected'));
+
+        $prescription->refresh();
+        $this->assertSame(MedicationRequestStatus::REJECTED->value, $prescription->status);
+        $this->assertSame('NO_REQUEST_NEEDED', $prescription->rejectReasonCode);
+        $this->assertSame(MedicationRequestStatus::SIGNED->value, $this->draft()->status);
+        app(SignatureProvider::class)->shouldHaveReceived('signData')->withArgs(fn(array $payload): bool => $payload === [
+            ...$this->remotePrescription(), 'reject_reason_code' => 'NO_REQUEST_NEEDED', 'reject_reason' => 'Виписано помилково',
+        ])->once();
+        Http::assertSent(static fn(Request $request): bool => str_ends_with($request->url(), self::PRESCRIPTION . '/actions/reject')
+            && $request->data() === ['signed_medication_reject' => 'base64-signed-payload', 'signed_content_encoding' => 'base64']);
+    }
+
+    public function test_prescription_redeemed_in_the_meantime_is_not_rejected(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->answerWithPrescription(status: 'COMPLETED');
+
+        $this->rejection($prescription)
+            ->set('form.rejectReasonCode', 'NO_REQUEST_NEEDED')
+            ->set('form.knedp', 'ca-1')
+            ->call('sign', base64_encode('key-container'), 'synthetic-password')
+            ->assertSee(__('medication-requests.not_active'));
+
+        $this->assertSame(MedicationRequestStatus::ACTIVE->value, $prescription->fresh()->status);
+        Http::assertNotSent(static fn(Request $request): bool => str_ends_with($request->url(), self::PRESCRIPTION . '/actions/reject'));
+    }
+
+    public function test_rejection_requires_a_reason_and_a_prescription_the_user_can_manage(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->rejection($prescription)
+            ->set('form.knedp', 'ca-1')
+            ->call('sign', base64_encode('key-container'), 'synthetic-password')
+            ->assertHasErrors('form.rejectReasonCode');
+
+        $prescription->forceFill(['employee_id' => null])->save();
+        $this->rejection($prescription)
+            ->assertSet('showSignatureModal', false)
+            ->assertSee(__('medication-requests.not_manageable'));
+    }
+
+    public function test_synchronization_stores_prescriptions_and_requests_of_the_patient(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $foundId = (string) Str::uuid();
+        $this->answer([
+            '*/persons/*/medication_requests*' => Http::response($this->eHealthBody([
+                [...$this->remotePrescription(), 'status' => 'COMPLETED'],
+                [...$this->remotePrescription(), 'id' => $foundId, 'request_number' => '0000-0000-0000-0009'],
+            ])),
+            '*/persons/*/medication_request_requests*' => Http::response($this->eHealthBody([[...$this->remoteRequest(), 'status' => 'SIGNED']])),
+        ]);
+
+        Livewire::test(MedicationRequestSynchronization::class, ['personId' => $this->person->id])
+            ->call('synchronize')
+            ->assertDispatched('medication-request-updated')
+            ->assertSee(__('medication-requests.synchronized', ['count' => 3]));
+
+        $this->assertSame(MedicationRequestStatus::COMPLETED->value, $prescription->fresh()->status);
+        $this->assertSame($this->employee->id, MedicationRequestRequest::whereUuid($foundId)->sole()->employeeId);
+        $this->assertSame(self::PRESCRIPTION, $this->draft()->prescriptionUuid());
+    }
+
+    public function test_incomplete_list_is_not_stored(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->answer(['*/persons/*/medication_requests*' => Http::response($this->eHealthBody([['id' => self::PRESCRIPTION, 'status' => 'COMPLETED']]))]);
+
+        Livewire::test(MedicationRequestSynchronization::class, ['personId' => $this->person->id])
+            ->call('synchronize')
+            ->assertNotDispatched('medication-request-updated');
+
+        $this->assertSame(MedicationRequestStatus::ACTIVE->value, $prescription->fresh()->status);
+    }
+
+    public function test_dispenses_of_the_prescription_are_shown(): void
+    {
+        $prescription = $this->issuedPrescription();
+        $this->answer(['*/medication_dispenses*' => Http::response($this->eHealthBody([]))]);
+        $component = Livewire::test(MedicationRequestDispenses::class, ['personId' => $this->person->id])
+            ->call('open', $prescription->uuid)
+            ->assertSet('showDispenses', false)
+            ->assertSee(__('medication-requests.not_dispensed'));
+
+        $this->answer(['*/medication_dispenses*' => Http::response($this->eHealthBody([[
+            'id' => (string) Str::uuid(), 'status' => 'PROCESSED', 'dispensed_at' => '2026-11-06',
+            'inserted_at' => '2026-11-06T10:00:00Z', 'updated_at' => '2026-11-06T10:00:00Z',
+            'medication_request' => ['id' => self::PRESCRIPTION, 'status' => 'COMPLETED'],
+        ]]))]);
+        $component->call('open', $prescription->uuid)
+            ->assertSet('showDispenses', true)
+            ->assertSee('06.11.2026')
+            ->assertSee(__('medication-requests.dispense_statuses.PROCESSED'));
     }
 
     public function test_program_rejected_by_ehealth_keeps_the_draft(): void
@@ -343,6 +475,40 @@ class EncounterMedicationRequestRequestTest extends TestCase
         $page->set('selectedEncounterId', (string) $this->encounter->id)->assertSet('form.encounterUuid', $this->encounter->uuid);
     }
 
+    public function test_page_opened_from_a_care_plan_is_based_on_the_activity(): void
+    {
+        $this->finishEncounter($this->encounter, now());
+        $activity = $this->activity(50);
+        $parameters = ['legalEntity' => $this->legalEntity, 'person' => $this->person];
+
+        Livewire::withQueryParams(['activity' => (string) $activity->id])
+            ->test(PatientMedicationRequestRequestCreate::class, $parameters)
+            ->assertSeeHtml('wire:init="loadPage"')
+            ->call('loadPage')
+            ->assertSet('encounterId', $this->encounter->id)
+            ->assertSet('isInCarePlan', true)
+            ->assertSet('activityId', (string) $activity->id)
+            ->assertSet('form.medicationId', self::MEDICATION)
+            ->assertSet('remainingQuantity', 50.0);
+
+        Livewire::withQueryParams(['activity' => '0'])
+            ->test(PatientMedicationRequestRequestCreate::class, $parameters)
+            ->call('loadPage')
+            ->assertSet('isInCarePlan', false)
+            ->assertSee(__('referrals.activity_required'));
+    }
+
+    public function test_program_not_covering_the_diagnosis_is_refused(): void
+    {
+        $programId = (string) Str::uuid();
+        $this->cachePrograms([[
+            'id' => $programId, 'name' => 'Діабет', 'type' => 'MEDICATION', 'is_active' => true,
+            'medical_program_settings' => ['conditions_icd10_am_allowed' => ['E11']],
+        ]]);
+
+        $this->createPage()->set('form.programId', $programId)->assertHasErrors('form.programId');
+    }
+
     public function test_medications_are_searched_within_the_chosen_program(): void
     {
         $programId = (string) Str::uuid();
@@ -428,6 +594,40 @@ class EncounterMedicationRequestRequestTest extends TestCase
     }
 
     /**
+     * Prescription eHealth created from a signed request.
+     */
+    protected function issuedPrescription(): MedicationRequestRequest
+    {
+        $this->submission()->call('openSigning', $this->storedDraft()->uuid)->set('form.knedp', 'ca-1')
+            ->call('sign', base64_encode('key-container'), 'synthetic-password');
+        $this->fakeSignatureService();
+
+        return MedicationRequestRequest::whereUuid(self::PRESCRIPTION)->sole();
+    }
+
+    protected function rejection(MedicationRequestRequest $prescription): Testable
+    {
+        return Livewire::test(MedicationRequestRejection::class, ['personId' => $this->person->id])->call('open', $prescription->uuid);
+    }
+
+    /**
+     * Prescription as eHealth keeps it.
+     *
+     * @return array<string, mixed>
+     */
+    protected function remotePrescription(string $status = 'ACTIVE'): array
+    {
+        return [...$this->remoteRequest(), 'id' => self::PRESCRIPTION, 'status' => $status];
+    }
+
+    protected function answerWithPrescription(array $answers = [], string $status = 'ACTIVE'): void
+    {
+        $this->answer($answers + [
+            '*/persons/*/medication_requests/*' => Http::response(['data' => $this->remotePrescription($status)]),
+        ]);
+    }
+
+    /**
      * The only request of the patient as it is stored now.
      */
     protected function draft(): MedicationRequestRequest
@@ -456,7 +656,7 @@ class EncounterMedicationRequestRequestTest extends TestCase
             '*' => Http::response($this->eHealthBody([])),
         ]);
 
-        foreach ([DrugApi::class, MedicationRequestApi::class, MedicationRequestRequestApi::class] as $class) {
+        foreach ([DrugApi::class, MedicationDispenseApi::class, MedicationRequestApi::class, MedicationRequestRequestApi::class] as $class) {
             $factory = Http::getFacadeRoot();
             $api = new $class($factory);
             $api->stub((fn() => $this->stubCallbacks)->call($factory));
@@ -514,10 +714,22 @@ class EncounterMedicationRequestRequestTest extends TestCase
         ];
     }
 
+    /**
+     * Add the reasons of the rejection to the cached dictionaries.
+     */
+    protected function cacheRejectReasons(): void
+    {
+        Cache::forever(BasicDictionary::KEY, [...Cache::get(BasicDictionary::KEY, []), [
+            'name' => 'MEDICATION_REQUEST_REJECT_REASON',
+            'values' => [['code' => 'NO_REQUEST_NEEDED', 'description' => 'Рецепт не потрібний', 'is_active' => true]],
+        ]]);
+    }
+
     protected function cachePrograms(array $programs): void
     {
         Cache::forever(MedicalProgramDictionary::KEY, $programs);
         Cache::forever(MedicalProgramDictionary::KEY . ':fresh', true);
+        $this->app->forgetInstance(DictionaryManager::class);
     }
 
     protected function activity(float $quantity): CarePlanActivity

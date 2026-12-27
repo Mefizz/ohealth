@@ -4,17 +4,23 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
+use App\Dto\MedicationRequestRequest\Model as MedicationRequestData;
+use App\Enums\Person\MedicationRequestStatus;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
-use App\Repositories\MedicalEvents\MedicationRequestRepository;
+use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\TestCase;
 
 class CarePlanMedicationDocumentSyncTest extends TestCase
 {
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
 
     private function request(): MedicationRequestRequest
@@ -56,44 +62,41 @@ class CarePlanMedicationDocumentSyncTest extends TestCase
     public function test_sync_keeps_separate_signed_request_and_active_prescription_identities(): void
     {
         $request = $this->request();
-        $prescriptionUuid = (string) Str::uuid();
-        $repository = app(MedicationRequestRepository::class);
-        $repository->synchronizeCarePlanDocuments(collect([$request]), [
-            ['id' => $prescriptionUuid, 'request_number' => $request->requestNumber, 'status' => 'ACTIVE'],
-        ], [['id' => $request->uuid, 'status' => 'NEW']]);
+        $prescription = $this->remotePrescription($request);
+        $this->sync($request, [$prescription]);
+        $this->sync($request, [[...$prescription, 'id' => $request->uuid, 'status' => 'SIGNED']], MedicationRequestRequest::TYPE_REQUEST);
 
+        $stored = MedicationRequestRequest::whereUuid($prescription['id'])->sole();
         $this->assertSame('signed', $request->fresh()->status);
-        $this->assertSame($prescriptionUuid, $request->fresh()->ehealthPayload['active_id']);
-        $prescription = MedicationRequestRequest::whereUuid($prescriptionUuid)->firstOrFail();
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $prescription->resourceType);
-        $this->assertSame('active', strtolower($prescription->status));
-        $this->assertNotSame($request->basedOnId, $prescription->basedOnId);
-        $this->assertSame($request->basedOn->value, $prescription->basedOn->value);
-        $this->assertSame(1.25, $repository->issuedCarePlanQuantity($request->basedOn->value));
+        $this->assertSame($prescription['id'], $request->fresh()->prescriptionUuid());
+        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $stored->resourceType);
+        $this->assertSame('active', $stored->status);
+        $this->assertNotSame($request->basedOnId, $stored->basedOnId);
+        $this->assertSame($request->basedOn->value, $stored->basedOn->value);
+        $this->assertSame(1.25, Repository::medicationRequest()->issuedCarePlanQuantity($request->basedOn->value));
+
         $identifierCount = Identifier::count();
-        $this->assertSame(0, $repository->synchronizeCarePlanDocuments(collect([$request->fresh(), $prescription->fresh()]), [
-            ['id' => $prescriptionUuid, 'request_number' => $request->requestNumber, 'status' => 'ACTIVE'],
-        ], [['id' => $request->uuid, 'status' => 'NEW']]));
+        $this->sync($request, [$prescription]);
         $this->assertSame($identifierCount, Identifier::count());
         $this->assertSame(2, MedicationRequestRequest::wherePersonId($request->personId)->count());
-
     }
 
-    public function test_linked_prescription_counts_once_and_its_expiry_releases_quantity(): void
+    #[DataProvider('releasingStatuses')]
+    public function test_closed_prescription_releases_the_quantity_and_keeps_the_request_signed(string $status, string $stored): void
     {
         $request = $this->request();
-        $repository = app(MedicationRequestRepository::class);
-        $active = ['id' => (string) Str::uuid(), 'request_number' => $request->requestNumber, 'status' => 'ACTIVE'];
-        $repository->synchronizeCarePlanDocuments(collect([$request]), [$active], []);
-        $external = $request->replicate();
-        $external->fill(['uuid' => (string) Str::uuid(), 'resource_type' => MedicationRequestRequest::TYPE_PRESCRIPTION,
-            'source' => MedicationRequestRequest::SOURCE_EHEALTH, 'status' => 'active', 'medication_qty' => 0.5])->save();
-        $this->assertSame(1.75, $repository->issuedCarePlanQuantity($request->basedOn->value));
+        $prescription = $this->remotePrescription($request);
+        $this->sync($request, [$prescription]);
+        $this->sync($request, [[...$prescription, 'status' => $status]]);
 
-        $active['status'] = 'EXPIRED';
-        $repository->synchronizeCarePlanDocuments(collect([$request->fresh()]), [$active], []);
         $this->assertSame('signed', $request->fresh()->status);
-        $this->assertSame(0.5, $repository->issuedCarePlanQuantity($request->basedOn->value));
+        $this->assertSame($stored, MedicationRequestStatus::resolve(MedicationRequestRequest::whereUuid($prescription['id'])->value('status'))->value);
+        $this->assertSame(0.0, Repository::medicationRequest()->issuedCarePlanQuantity($request->basedOn->value));
+    }
+
+    public static function releasingStatuses(): array
+    {
+        return ['expired' => ['EXPIRED', 'expired'], 'entered in error' => ['ENTERED_IN_ERROR', 'entered-in-error']];
     }
 
     public function test_ambiguous_request_number_cannot_link_another_prescription(): void
@@ -102,9 +105,7 @@ class CarePlanMedicationDocumentSyncTest extends TestCase
         $other = $request->replicate();
         $other->uuid = (string) Str::uuid();
         $other->save();
-        app(MedicationRequestRepository::class)->synchronizeCarePlanDocuments(collect([$request, $other]), [
-            ['id' => (string) Str::uuid(), 'request_number' => $request->requestNumber, 'status' => 'ACTIVE'],
-        ], []);
+        $this->sync($request, [$this->remotePrescription($request)]);
 
         $this->assertSame('new', $request->fresh()->status);
         $this->assertSame('new', $other->fresh()->status);
@@ -113,11 +114,12 @@ class CarePlanMedicationDocumentSyncTest extends TestCase
     public function test_patient_mismatch_rolls_back_the_sync(): void
     {
         $request = $this->request();
+
         try {
-            app(MedicationRequestRepository::class)->synchronizeCarePlanDocuments(collect([$request]), [
-                ['id' => (string) Str::uuid(), 'request_number' => $request->requestNumber, 'status' => 'ACTIVE',
-                    'person' => ['id' => (string) Str::uuid()]],
-            ], []);
+            $this->sync($request, [
+                $this->remotePrescription($request),
+                [...$this->remotePrescription($request), 'person' => ['id' => (string) Str::uuid()]],
+            ]);
             $this->fail('Patient mismatch must be rejected.');
         } catch (InvalidArgumentException) {
             $this->assertSame('new', $request->fresh()->status);
@@ -125,16 +127,34 @@ class CarePlanMedicationDocumentSyncTest extends TestCase
         }
     }
 
-    public function test_entered_in_error_api_spelling_releases_quantity_without_retagging_the_request(): void
+    /**
+     * Prescription eHealth created from the request.
+     *
+     * @return array<string, mixed>
+     */
+    private function remotePrescription(MedicationRequestRequest $request): array
     {
-        $request = $this->request();
-        $repository = app(MedicationRequestRepository::class);
-        $active = ['id' => (string) Str::uuid(), 'request_number' => $request->requestNumber, 'status' => 'ACTIVE'];
-        $repository->synchronizeCarePlanDocuments(collect([$request]), [$active], []);
-        $active['status'] = 'ENTERED_IN_ERROR';
-        $repository->synchronizeCarePlanDocuments(collect([$request->fresh()]), [$active], []);
-        $this->assertSame('signed', $request->fresh()->status);
-        $this->assertSame('entered-in-error', MedicationRequestRequest::whereUuid($active['id'])->firstOrFail()->status);
-        $this->assertSame(0.0, $repository->issuedCarePlanQuantity($request->basedOn->value));
+        $prescription = $this->medicationRequestResource([
+            'id' => (string) Str::uuid(),
+            'status' => 'ACTIVE',
+            'request_number' => $request->requestNumber,
+            'person' => ['id' => $request->person->uuid],
+            'legal_entity' => ['id' => (string) Str::uuid()],
+            'based_on' => [['identifier' => [
+                'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'activity']]],
+                'value' => $request->basedOn->value,
+            ]]],
+        ]);
+        $prescription['medication_info']['medication_qty'] = 1.25;
+
+        return $prescription;
+    }
+
+    private function sync(MedicationRequestRequest $request, array $resources, string $type = MedicationRequestRequest::TYPE_PRESCRIPTION): void
+    {
+        Repository::medicationRequest()->syncMany(array_map(
+            static fn(array $resource): MedicationRequestData => objectMapper()->map(new MedicationRequestDetails($resource), MedicationRequestData::class),
+            $resources,
+        ), $request->person, $type);
     }
 }

@@ -46,59 +46,20 @@ class MedicationRequestFhirStorageTest extends TestCase
         return [$person, $native, app(MedicationRequestRepository::class)];
     }
 
-    public function test_signed_acknowledgement_survives_an_invalid_detail_and_retry_is_idempotent(): void
+    public function test_signing_is_recorded_before_the_prescription_is_stored(): void
     {
         [$person, $native, $repository] = $this->fixture();
         $request = $repository->importDetails($native, $person->id, MedicationRequestRequest::TYPE_REQUEST);
-        $mrId = (string) Str::uuid();
-        $repository->recordSigned($request, ['id' => $mrId, 'status' => 'ACTIVE']);
+        $prescriptionUuid = (string) Str::uuid();
+        $repository->recordSigned($request, ['id' => $prescriptionUuid, 'status' => 'ACTIVE']);
+
         $this->assertSame('signed', $request->status);
         $this->assertTrue($request->signedPrescriptionPending);
-        $this->assertSame($mrId, $request->ehealthPayload['active_id']);
+        $this->assertSame($prescriptionUuid, $request->ehealthPayload['active_id']);
         $this->assertArrayNotHasKey('signedPrescriptionPending', $repository->getResource($request));
-        $wrong = array_replace($native, ['id' => (string) Str::uuid(), 'status' => 'ACTIVE']);
-        try {
-            $repository->completeSignedPrescription($request, $wrong);
-            $this->fail('A different MR must be rejected.');
-        } catch (InvalidArgumentException) {
-            $this->assertSame('signed', $request->fresh()->status);
-            $this->assertTrue($request->fresh()->signedPrescriptionPending);
-        }
-        $detail = array_replace($native, ['id' => $mrId, 'status' => 'ACTIVE']);
-        $repository->completeSignedPrescription($request, $detail);
-        $repository->completeSignedPrescription($request, $detail);
-        $prescription = MedicationRequestRequest::whereUuid($mrId)->firstOrFail();
-        $this->assertNotNull($prescription->detailsSyncedAt);
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $prescription->resourceType);
-        $this->assertFalse($request->signedPrescriptionPending);
-        $this->assertSame(2, MedicationRequestRequest::wherePersonId($person->id)->count());
-        $repository->saveStatus($prescription, 'rejected');
-        $repository->completeSignedPrescription($request, $detail);
-        $this->assertSame('rejected', $prescription->fresh()->status);
-    }
 
-    public function test_signed_import_failure_keeps_the_acknowledgement_and_patient_guard(): void
-    {
-        [$person, $native, $repository] = $this->fixture();
-        $request = $repository->importDetails($native, $person->id, MedicationRequestRequest::TYPE_REQUEST);
-        $mrId = (string) Str::uuid();
-        $repository->recordSigned($request, ['id' => $mrId, 'status' => 'ACTIVE']);
-        foreach (['patient', 'dosage'] as $failure) {
-            $detail = array_replace($native, ['id' => $mrId, 'status' => 'ACTIVE']);
-            if ($failure === 'patient') {
-                $detail['person']['id'] = (string) Str::uuid();
-            } else {
-                unset($detail['dosage_instruction']);
-            }
-            try {
-                $repository->completeSignedPrescription($request, $detail);
-                $this->fail('Incomplete or foreign details must fail.');
-            } catch (InvalidArgumentException) {
-                $this->assertSame('signed', $request->fresh()->status);
-                $this->assertTrue($request->fresh()->signedPrescriptionPending);
-                $this->assertDatabaseMissing('medication_request_requests', ['uuid' => $mrId]);
-            }
-        }
+        $this->expectException(InvalidArgumentException::class);
+        $repository->recordSigned($request, ['id' => (string) Str::uuid(), 'status' => 'ACTIVE']);
     }
 
     public function test_complete_detail_survives_normalized_storage_and_keeps_dosage_ids(): void
@@ -131,11 +92,10 @@ class MedicationRequestFhirStorageTest extends TestCase
         $this->assertNull($request->fresh()->basedOnId);
     }
 
-    public function test_partial_list_import_cannot_erase_dosages_or_change_resource_type(): void
+    public function test_stored_record_cannot_change_its_resource_type(): void
     {
         [$person, $native, $repository] = $this->fixture();
         $request = $repository->importDetails($native, $person->id, MedicationRequestRequest::TYPE_REQUEST);
-        $repository->upsertFromEHealth(['id' => $native['id'], 'status' => 'NEW'], $person->id, MedicationRequestRequest::TYPE_REQUEST);
         $this->assertEquals($this->storedProfile((new MedicationRequestMapper())->fromEHealth($native)), $repository->getResource($request->fresh()));
         $this->expectException(InvalidArgumentException::class);
         $repository->storeResource((new MedicationRequestMapper())->fromEHealth($native), $person->id, resourceType: MedicationRequestRequest::TYPE_PRESCRIPTION);

@@ -8,6 +8,8 @@ use App\Enums\Medication\RequestResourceType;
 use App\Enums\Medication\RequestSource;
 use App\Enums\Person\MedicationRequestStatus;
 use App\Models\CarePlanActivity;
+use App\Models\User;
+use App\Models\CarePlan;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
@@ -217,6 +219,40 @@ class MedicationRequestRequest extends Model
     protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
     {
         return $query->whereHas('employee', static fn(Builder $employee): Builder => $employee->whereLegalEntityId($legalEntity->id));
+    }
+
+    /**
+     * Filter the records the user can reject: the ones issued by the legal entity and the ones based on the activities
+     * of the care plans the user can change.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function manageableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->where(static fn(Builder $manageable): Builder => $manageable
+            ->issuedByLegalEntity($legalEntity)
+            ->orWhereHas('basedOn', static fn(Builder $identifier): Builder => $identifier->whereIn(
+                'value',
+                CarePlanActivity::whereIn('care_plan_id', CarePlan::writableFor($user, $legalEntity)->select('id'))->selectRaw('uuid::text'),
+            )));
+    }
+
+    /**
+     * Whether eHealth does not inform patients about prescriptions of the medical program.
+     *
+     * @return bool
+     */
+    public function isNotificationDisabled(): bool
+    {
+        return (bool) data_get(
+            dictionary()->medicalPrograms()->firstWhere('id', $this->medicationProgramId),
+            'medical_program_settings.request_notification_disabled',
+            false,
+        );
     }
 
     /**

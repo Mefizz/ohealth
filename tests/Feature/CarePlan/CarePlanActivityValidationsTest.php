@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
-use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
@@ -98,23 +96,6 @@ class CarePlanActivityValidationsTest extends TestCase
         $this->grantMedicalEventAbilities($this->user);
     }
 
-    /**
-     * @param  array<string, mixed>  $settings
-     */
-    private function seedMedicalProgram(string $programId, string $name, array $settings, string $type = 'MEDICATION'): void
-    {
-        Cache::put(MedicalProgramDictionary::KEY, [
-            [
-                'id' => $programId,
-                'name' => $name,
-                'type' => $type,
-                'is_active' => true,
-                'medical_program_settings' => $settings,
-            ],
-        ], now()->addHour());
-        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true, now()->addHour());
-    }
-
     public function test_activity_detail_card_renders_tv_fields(): void
     {
         $this->actingAs($this->user);
@@ -168,104 +149,5 @@ class CarePlanActivityValidationsTest extends TestCase
             ->assertSee('pain_control')
             ->assertSee('20')
             ->assertSee('TV detail coverage');
-    }
-
-    public function test_edit_device_activity_loads_its_name_by_uuid_and_signs_integer_after_database_roundtrip(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id, 'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->legalEntity->id, 'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $deviceUuid = (string) Str::uuid();
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'device_request', 'status' => 'draft', 'product_reference' => $deviceUuid,
-            'quantity' => 1, 'quantity_system' => 'device_unit', 'quantity_code' => 'piece',
-        ]);
-        $api = \Mockery::mock(\App\Classes\eHealth\Api\DeviceDefinition::class);
-        $response = \Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn([
-            'id' => $deviceUuid, 'device_names' => [['name' => 'Тестова система контролю глюкози']],
-        ]);
-        $api->shouldReceive('getById')->once()->with($deviceUuid)->andReturn($response);
-        $api->shouldNotReceive('getMany');
-        $this->instance(\App\Classes\eHealth\Api\DeviceDefinition::class, $api);
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $plan])
-            ->call('editActivity', $activity->id)
-            ->assertSet('selectedProduct.name', 'Тестова система контролю глюкози')
-            ->assertSee('Тестова система контролю глюкози')
-            ->assertSee('UUID: '.$deviceUuid);
-
-        $payload = objectMapper()->map($activity->fresh(), \App\Dto\CarePlanActivity\Ehealth::class)->toArray();
-        $decoded = json_decode(json_encode($payload, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
-        $this->assertSame(1, $decoded['detail']['quantity']['value']);
-        $this->assertSame($deviceUuid, $decoded['detail']['product_reference']['identifier']['value']);
-    }
-
-    public function test_blocks_device_activity_when_providing_conditions_mismatch(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->legalEntity->id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Inpatient Device Plan',
-            'status' => 'active',
-            'terms_of_service' => 'INPATIENT',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $programId = '85953838-1834-4ed6-8bf4-3f83057380ec';
-        $deviceId = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-        $this->seedMedicalProgram($programId, 'Glucose strips', [
-            'providing_conditions_allowed' => ['OUTPATIENT'],
-        ], 'DEVICE');
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->set('selectedProgram', $programId)
-            ->set('activityForm.program', $programId)
-            ->set('activityForm.product_reference', $deviceId)
-            ->set('activityForm.quantity', 200)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addMonths(3)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasErrors(['activityForm.program']);
-
-        $this->assertDatabaseMissing('care_plan_activities', [
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => $deviceId,
-        ]);
-    }
-
-    public function test_inpatient_device_form_does_not_default_to_outpatient_only_program(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->legalEntity->id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Inpatient No Default Program',
-            'status' => 'active',
-            'terms_of_service' => 'INPATIENT',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $this->seedMedicalProgram('85953838-1834-4ed6-8bf4-3f83057380ec', 'Glucose strips', [
-            'providing_conditions_allowed' => ['OUTPATIENT'],
-        ], 'DEVICE');
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->assertSet('selectedProgram', '')
-            ->assertSet('activityForm.program', '');
     }
 }

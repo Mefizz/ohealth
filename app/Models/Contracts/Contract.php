@@ -7,6 +7,7 @@ namespace App\Models\Contracts;
 use App\Enums\Contract\ContractStatus;
 use App\Enums\JobStatus;
 use App\Models\LegalEntity;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Contract extends BaseContract
@@ -60,6 +61,19 @@ class Contract extends BaseContract
         'external_contractors' => 'array',
         'data' => 'array',
     ];
+
+    /**
+     * Contracts of the legal entity in force.
+     *
+     * @param  Builder  $query
+     * @param  int  $legalEntityId
+     * @return Builder
+     */
+    public function scopeVerifiedOf(Builder $query, int $legalEntityId): Builder
+    {
+        return $query->where('legal_entity_id', $legalEntityId)
+            ->whereIn('status', ContractStatus::expandFilterValues([ContractStatus::VERIFIED->value]));
+    }
 
     public function legalEntity(): BelongsTo
     {

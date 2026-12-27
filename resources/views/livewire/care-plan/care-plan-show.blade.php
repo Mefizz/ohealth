@@ -47,16 +47,8 @@
         data-livewire-background-actions="checkPlanSubmissionStatus checkApprovalJobStatus checkPlanSyncStatus checkSmsResendStatus event:care-plan-approvals-changed event:submission-processed event:submission-rejected event:care-plan-submission-status-updated"
         x-data="{
             activeTab: 'info',
-            openDropdown: false,
-            showMedicalDeviceDrawer: @entangle('showMedicalDeviceDrawer'),
-            showMedicalDeviceSearchDrawer: @entangle('showMedicalDeviceSearchDrawer'),
-            showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer')
+            openDropdown: false
          }"
-        @close-drawers.window="
-            showMedicalDeviceDrawer = false;
-            showMedicalDeviceSearchDrawer = false;
-            showMedicalDeviceFormDrawer = false;
-        "
         wire:key="care-plan-show-container"
     >
         <div class="w-full max-w-screen-xl">
@@ -152,11 +144,8 @@
                                     </button>
                                     <button
                                         type="button"
-                                        @click="
-                                            openDropdown = false;
-                                            showMedicalDeviceDrawer = true;
-                                        "
-                                        wire:click="initActivityForm('device_request')"
+                                        @click="openDropdown = false"
+                                        wire:click="$dispatch('create-care-plan-device-activity')"
                                         class="block w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-600"
                                     >
                                         {{ __('care-plan.medical_device_prescription') }}
@@ -684,7 +673,7 @@
                                                     @elseif ($activity->resolvedKind() === CarePlanActivityKind::MEDICATION_REQUEST->value)
                                                         wire:click="$dispatch('edit-care-plan-medication-activity', { activityId: {{ $activity->id }} })"
                                                     @else
-                                                        wire:click="editActivity({{ $activity->id }})"
+                                                        wire:click="$dispatch('edit-care-plan-device-activity', { activityId: {{ $activity->id }} })"
                                                     @endif
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
@@ -812,6 +801,10 @@
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-medication-activity-' . $carePlan->id"
             />
+            <livewire:care-plan.activity.care-plan-device-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-device-activity-' . $carePlan->id"
+            />
             <livewire:care-plan.activity.care-plan-activity-submission
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-activity-submission-' . $carePlan->id"
@@ -861,9 +854,5 @@
             </x-slot>
         </x-confirmation-modal>
 
-        {{-- Drawers --}}
-        @include('livewire.care-plan.parts.modals.medical-devices-drawer')
-        @include('livewire.care-plan.parts.modals.medical-device-search-drawer')
-        @include('livewire.care-plan.parts.modals.medical-device-form-drawer')
     </div>
 </x-layouts.patient>

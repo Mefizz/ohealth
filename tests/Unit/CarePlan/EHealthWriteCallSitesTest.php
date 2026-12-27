@@ -8,12 +8,12 @@ use Tests\TestCase;
 
 class EHealthWriteCallSitesTest extends TestCase
 {
-    public function test_care_plan_show_defers_activity_form_to_a_concern(): void
+    public function test_care_plan_show_defers_activity_forms_to_their_components(): void
     {
         $show = file_get_contents(app_path('Livewire/CarePlan/CarePlanShow.php'));
 
         $this->assertIsString($show);
-        $this->assertStringContainsString('use ManagesCarePlanActivities;', $show);
+        $this->assertStringNotContainsString('ManagesCarePlanActivities', $show);
         $this->assertStringNotContainsString('function saveActivity', $show);
         $this->assertStringNotContainsString('function initActivityForm', $show);
     }
@@ -45,7 +45,8 @@ class EHealthWriteCallSitesTest extends TestCase
             app_path('Livewire/CarePlan/CarePlanShow.php'),
             app_path('Livewire/CarePlan/CarePlanApprovals.php'),
             app_path('Livewire/CarePlan/Concerns/CarePlanManager.php'),
-            app_path('Livewire/CarePlan/Concerns/ManagesCarePlanActivities.php'),
+            app_path('Livewire/CarePlan/Activity/CarePlanActivityFormComponent.php'),
+            app_path('Livewire/CarePlan/Activity/CarePlanDeviceActivity.php'),
             app_path('Livewire/Person/Records/PatientReferrals.php'),
             app_path('Livewire/ServiceRequestRequest/EncounterServiceRequestRequestEdit.php'),
         ];

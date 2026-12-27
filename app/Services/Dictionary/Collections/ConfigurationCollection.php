@@ -36,6 +36,32 @@ class ConfigurationCollection extends Collection
     }
 
     /**
+     * Dictionary values the named configuration allows, keyed by the dictionary and the code.
+     *
+     * @param  string  $name
+     * @param  BasicDictionaryCollection  $dictionaries
+     * @return array<string, array{system: string, code: string, label: string}>
+     */
+    public function allowedValues(string $name, BasicDictionaryCollection $dictionaries): array
+    {
+        $values = [];
+
+        foreach ($this->allowedCodes($name) as $allowed) {
+            $labels = $dictionaries->contains('name', $allowed['system'])
+                ? $dictionaries->byName($allowed['system'])->flattenedChildValues()->all()
+                : [];
+
+            foreach ($labels as $code => $label) {
+                if (!isset($allowed['codes']) || in_array((string) $code, $allowed['codes'], true)) {
+                    $values[$allowed['system'] . '|' . $code] = ['system' => $allowed['system'], 'code' => (string) $code, 'label' => $label];
+                }
+            }
+        }
+
+        return $values;
+    }
+
+    /**
      * Decoded settings of the configuration, empty when they are malformed.
      *
      * @param  array{settings: string|array}  $configuration

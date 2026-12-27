@@ -7,11 +7,8 @@ namespace Tests\Unit\CarePlan;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The care plan drawers (service / medication / medical device) toggle their
- * visibility through Alpine `x-show` bound to state declared on the
- * `shift-content` root. A single unbalanced `</div>` closes that root early,
- * which silently pushes the drawer includes out of the Alpine scope: the
- * Livewire round trip still runs, but no drawer ever opens or closes.
+ * The tabs and the menus of the page use Alpine state declared on the `shift-content` root. A single unbalanced
+ * `</div>` closes that root early and pushes them out of the Alpine scope.
  */
 class CarePlanShowDrawerScopeTest extends TestCase
 {
@@ -20,45 +17,6 @@ class CarePlanShowDrawerScopeTest extends TestCase
     public function test_div_tags_are_balanced(): void
     {
         $this->assertSame(0, $this->depthAtLine(null), 'Unbalanced <div> tags in '.self::VIEW);
-    }
-
-    public function test_drawer_includes_stay_inside_the_alpine_root(): void
-    {
-        $drawers = [
-            'medical-devices-drawer',
-            'medical-device-search-drawer',
-            'medical-device-form-drawer',
-        ];
-
-        $depths = $this->includeDepths();
-
-        foreach ($drawers as $drawer) {
-            $this->assertArrayHasKey($drawer, $depths, "Drawer include [$drawer] is missing from ".self::VIEW);
-            $this->assertSame(
-                1,
-                $depths[$drawer],
-                "Drawer include [$drawer] must sit at depth 1, directly inside the shift-content Alpine root."
-            );
-        }
-    }
-
-    /**
-     * @return array<string, int>
-     */
-    private function includeDepths(): array
-    {
-        $depths = [];
-        $depth = 0;
-
-        foreach ($this->lines() as $line) {
-            $depth += $this->netDivs($line);
-
-            if (preg_match("/@include\('livewire\.care-plan\.parts\.modals\.([a-z0-9-]+)'/", $line, $matches) === 1) {
-                $depths[$matches[1]] = $depth;
-            }
-        }
-
-        return $depths;
     }
 
     private function depthAtLine(?int $stopAt): int

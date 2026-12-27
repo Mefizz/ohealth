@@ -343,8 +343,10 @@ class CarePlanShowActionsTest extends TestCase
     public function test_show_page_offers_ehealth_sync_next_to_new_activity_actions(): void
     {
         $this->actingAs($this->user);
+        $carePlan = $this->makeSignedNewPlan();
+        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
 
-        Livewire::test(CarePlanShow::class, ['carePlan' => $this->makeSignedNewPlan()])
+        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan])
             ->assertSee(__('forms.synchronise_with_eHealth'))
             ->assertSee(__('care-plan.new_prescription'));
     }

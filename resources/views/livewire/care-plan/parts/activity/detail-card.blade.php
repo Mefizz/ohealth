@@ -33,7 +33,6 @@
 
     $programLabel = $activity->program
         ? ($dictionaries['medical_programs'][$activity->program]
-            ?? $dictionaries['medical_programs_device'][$activity->program]
             ?? $activity->program)
         : null;
 

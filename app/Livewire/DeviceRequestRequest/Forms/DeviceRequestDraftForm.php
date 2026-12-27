@@ -32,7 +32,7 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
     /**
      * Configuration listing the types of devices requested under a medical program.
      */
-    protected const string PROGRAM_TYPES = 'prescribable_device_codes';
+    public const string PROGRAM_TYPES = 'prescribable_device_codes';
 
     /**
      * Configuration listing the assistive devices, which are requested without a medical program.
@@ -751,17 +751,7 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
      */
     protected function typesOf(string $configuration): array
     {
-        $types = [];
-
-        foreach (dictionary()->dictionaryConfigurations()->allowedCodes($configuration) as $allowed) {
-            foreach ($this->labels($allowed['system']) as $code => $label) {
-                if (!isset($allowed['codes']) || in_array((string) $code, $allowed['codes'], true)) {
-                    $types[$allowed['system'] . '|' . $code] = ['system' => $allowed['system'], 'code' => (string) $code, 'label' => $label];
-                }
-            }
-        }
-
-        return $types;
+        return dictionary()->dictionaryConfigurations()->allowedValues($configuration, dictionary()->basics());
     }
 
     /**

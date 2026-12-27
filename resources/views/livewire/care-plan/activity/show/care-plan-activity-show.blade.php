@@ -106,13 +106,13 @@
                         {{ __('forms.edit') }}
                     </button>
                 @else
-                    <a
-                        href="{{ route('care-plans.show', [legalEntity(), $carePlan->id, 'edit_activity' => $activity->id]) }}"
+                    <button
+                        type="button"
                         class="button-minor"
-                        wire:navigate
+                        wire:click="$dispatch('edit-care-plan-device-activity', { activityId: {{ $activity->id }} })"
                     >
                         {{ __('forms.edit') }}
-                    </a>
+                    </button>
                 @endif
                 <button
                     type="button"
@@ -195,6 +195,10 @@
             <livewire:care-plan.activity.care-plan-medication-activity
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-medication-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-device-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-device-activity-' . $carePlan->id"
             />
             <livewire:care-plan.activity.care-plan-activity-submission
                 :care-plan-id="$carePlan->id"

@@ -305,21 +305,6 @@ class PatientReferrals extends BasePatientComponent
     }
 
     /**
-     * Open the page that signs the electronic prescription of a medical device.
-     *
-     * @param  string  $uuid
-     * @return void
-     */
-    public function openDeviceRequestSigning(string $uuid): void
-    {
-        abort_unless($this->personId !== null, 404);
-
-        $record = app(MedicalRequestOwnership::class)->deviceForPerson($uuid, $this->personId);
-
-        $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $record->uuid]);
-    }
-
-    /**
      * Prepare the memo about the electronic prescription of a medical device.
      *
      * @param  string  $uuid

@@ -10,6 +10,8 @@ use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Jobs\UpdateDictionaryCache;
 use App\Services\Dictionary\Collections\BasicDictionaryCollection;
+use App\Services\Dictionary\Collections\ConfigurationCollection;
+use App\Services\Dictionary\Collections\DeviceConfigurationCollection;
 use App\Services\Dictionary\Collections\DeviceDefinitionCollection;
 use App\Services\Dictionary\Collections\DiagnoseGroupCollection;
 use App\Services\Dictionary\Collections\DrugCollection;
@@ -17,8 +19,11 @@ use App\Services\Dictionary\Collections\ForbiddenGroupCollection;
 use App\Services\Dictionary\Collections\RuleEngineRuleCollection;
 use App\Services\Dictionary\Collections\ServiceCollection;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
+use App\Services\Dictionary\Dictionaries\DeviceConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DeviceDefinitionDictionary;
+use App\Services\Dictionary\Dictionaries\DeviceParameterConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DiagnoseGroupDictionary;
+use App\Services\Dictionary\Dictionaries\DictionaryConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DrugDictionary;
 use App\Services\Dictionary\Dictionaries\ForbiddenGroupDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
@@ -138,6 +143,36 @@ class DictionaryManager
     {
         return DeviceDefinitionCollection::make($this->get(DeviceDefinitionDictionary::KEY))
             ->where('is_active', true);
+    }
+
+    /**
+     * Get active configurations of the types of medical devices.
+     *
+     * @return DeviceConfigurationCollection
+     */
+    public function deviceConfigurations(): DeviceConfigurationCollection
+    {
+        return DeviceConfigurationCollection::make($this->get(DeviceConfigurationDictionary::KEY));
+    }
+
+    /**
+     * Get active configurations of the parameters of medical devices.
+     *
+     * @return ConfigurationCollection
+     */
+    public function deviceParameterConfigurations(): ConfigurationCollection
+    {
+        return ConfigurationCollection::make($this->get(DeviceParameterConfigurationDictionary::KEY));
+    }
+
+    /**
+     * Get active configurations of dictionaries.
+     *
+     * @return ConfigurationCollection
+     */
+    public function dictionaryConfigurations(): ConfigurationCollection
+    {
+        return ConfigurationCollection::make($this->get(DictionaryConfigurationDictionary::KEY));
     }
 
     /**

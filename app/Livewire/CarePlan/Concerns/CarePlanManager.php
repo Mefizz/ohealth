@@ -141,19 +141,6 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'sign_devicerequest') {
-            if (!method_exists($this, 'signReferral')) {
-                Session::flash('error', __('care-plan.unexpected_error'));
-                $this->showSignatureModal = false;
-
-                return;
-            }
-
-            $this->signReferral($signingData);
-
-            return;
-        }
-
         if (in_array($this->actionType, ['complete_activity', 'cancel_activity'])) {
             $this->signStatusActivity($activityRepository, $signingData);
 

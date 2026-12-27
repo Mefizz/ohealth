@@ -293,23 +293,6 @@ class MedicationRequestRepository extends BaseRepository
     }
 
     /**
-     * Delete identifiers no record refers to along with their types.
-     *
-     * @param  Collection<int, Identifier>  $references
-     * @return void
-     */
-    protected function deleteReferences(Collection $references): void
-    {
-        foreach ($references as $reference) {
-            foreach ($reference->type as $concept) {
-                Repository::codeableConcept()->delete($concept);
-            }
-
-            $reference->delete();
-        }
-    }
-
-    /**
      * Store the dosage instructions of the record in their order, deleting the ones it no longer has.
      *
      * @param  MedicationRequestRequest  $record

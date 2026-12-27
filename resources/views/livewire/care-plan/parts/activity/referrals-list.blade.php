@@ -97,19 +97,25 @@
                             </button>
 
                             @if (($submissionStates[$referral['uuid']]['status'] ?? null) !== \App\Enums\JobStatus::PENDING->value && in_array($status, [\App\Enums\Person\ServiceRequestStatus::DRAFT, \App\Enums\Person\ServiceRequestStatus::NEW], true) && ($referralKind === 'device_request' || $status === \App\Enums\Person\ServiceRequestStatus::DRAFT))
-                                <button
-                                    type="button"
-                                    class="flex items-center gap-1 text-green-500 transition-colors hover:text-green-600 dark:text-green-400 dark:hover:text-green-300"
-                                    title="Підписати КЕП"
-                                    @if ($referralKind === 'service_request')
+                                @if ($referralKind === 'service_request')
+                                    <button
+                                        type="button"
+                                        class="flex items-center gap-1 text-green-500 transition-colors hover:text-green-600 dark:text-green-400 dark:hover:text-green-300"
+                                        title="Підписати КЕП"
                                         wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
-                                    @else
-                                        wire:click="openSignatureModal('sign_devicerequest', null, '{{ $referral['uuid'] }}')"
-                                    @endif
-                                >
-                                    @icon('key', 'w-4 h-4')
-                                    <span class="text-xs">Підписати</span>
-                                </button>
+                                    >
+                                        @icon('key', 'w-4 h-4')
+                                        <span class="text-xs">Підписати</span>
+                                    </button>
+                                @else
+                                    <a
+                                        href="{{ route('persons.device-requests.edit', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'deviceRequest' => $referral['uuid']]) }}"
+                                        class="flex items-center gap-1 text-green-500 transition-colors hover:text-green-600 dark:text-green-400 dark:hover:text-green-300"
+                                    >
+                                        @icon('key', 'w-4 h-4')
+                                        <span class="text-xs">{{ __('device-requests.labels.open_draft') }}</span>
+                                    </a>
+                                @endif
                             @endif
 
                             @if ($status === \App\Enums\Person\ServiceRequestStatus::ACTIVE)

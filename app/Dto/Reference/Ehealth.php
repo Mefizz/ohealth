@@ -92,6 +92,17 @@ class Ehealth
     }
 
     /**
+     * Reference to the model of a medical device with the given UUID.
+     *
+     * @param  string  $uuid
+     * @return self
+     */
+    public static function deviceDefinition(string $uuid): self
+    {
+        return self::reference($uuid, ResourceType::DEVICE_DEFINITION);
+    }
+
+    /**
      * Reference to the service or the group of services with the given UUID.
      *
      * @param  string  $uuid

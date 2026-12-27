@@ -4,12 +4,18 @@ declare(strict_types=1);
 
 namespace App\Repositories\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
+use App\Dto\DeviceRequest\Model as DeviceRequestData;
 use App\Enums\Person\DeviceRequestStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Enums\Person\ServiceRequestStatus;
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Models\CarePlanActivity;
+use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
@@ -19,9 +25,13 @@ use App\Models\Person\Person;
 use App\Models\User;
 use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
 use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
+use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -117,6 +127,149 @@ class DeviceRequestRequestRepository extends BaseRepository
         }
 
         return $options;
+    }
+
+    /**
+     * Store the device request mapped from the form or an eHealth response along with its references.
+     *
+     * @param  DeviceRequestData  $data
+     * @param  DeviceRequestRequest  $record
+     * @return DeviceRequestRequest
+     * @throws Throwable
+     */
+    public function save(DeviceRequestData $data, DeviceRequestRequest $record): DeviceRequestRequest
+    {
+        return $this->storageTransaction(function () use ($data, $record): DeviceRequestRequest {
+            objectMapper()->map($data, $record);
+
+            $record->requestPayload = $data->requestPayload ?? $record->requestPayload;
+            $record->remoteDetails = $data->remoteDetails ?? $record->remoteDetails;
+            $record->intent()->associate(Coding::firstOrCreate(['system' => self::REQUEST_INTENT_SYSTEM, 'code' => $data->intentCode]));
+            $record->priority()->associate($data->priorityCode === null ? null : CodeableConcept::firstOrCreate(['text' => $data->priorityCode]));
+            $record->basedOn()->associate($this->storeReference($record->basedOn, $data->basedOnReference));
+            $record->context()->associate($this->storeReference($record->context, $data->contextReference));
+            $record->save();
+
+            return $record;
+        });
+    }
+
+    /**
+     * Store the device request as eHealth keeps it, which also finishes the submission it confirms.
+     *
+     * @param  DeviceRequestDetails  $details
+     * @param  Person  $person
+     * @return DeviceRequestRequest
+     * @throws InvalidArgumentException  When the device request belongs to another patient or its author is not known
+     * @throws Throwable
+     */
+    public function sync(DeviceRequestDetails $details, Person $person): DeviceRequestRequest
+    {
+        return $this->storageTransaction(function () use ($details, $person): DeviceRequestRequest {
+            $data = objectMapper()->map($details, DeviceRequestData::class);
+            $record = $this->model->newQuery()->whereUuid($data->uuid)->lockForUpdate()->first()
+                ?? new DeviceRequestRequest(['person_id' => $person->id]);
+
+            if ($record->personId !== $person->id || $data->patientUuid !== $person->uuid) {
+                throw new InvalidArgumentException(__('care-plan.document_context_unavailable'));
+            }
+
+            $record->employeeId = Employee::whereUuid($data->requesterUuid)->value('id') ?? $record->employeeId;
+
+            if ($record->employeeId === null) {
+                throw new InvalidArgumentException(__('device-requests.validation.requester_not_synced'));
+            }
+
+            $this->save($data, $record);
+            $this->reconcileSubmissionFromResource($record, $details->all());
+
+            return $record->unsetRelations();
+        });
+    }
+
+    /**
+     * Delete the draft along with its references.
+     *
+     * @param  DeviceRequestRequest  $record
+     * @return void
+     * @throws Throwable
+     */
+    public function delete(DeviceRequestRequest $record): void
+    {
+        $this->storageTransaction(function () use ($record): void {
+            $references = new Collection(array_filter([$record->basedOn, $record->context]));
+
+            $record->delete();
+            $this->deleteReferences($references);
+        });
+    }
+
+    /**
+     * Run the change on the locked device request of the patient.
+     *
+     * @param  int  $personId
+     * @param  int  $deviceRequestId
+     * @param  Closure(DeviceRequestRequest): (DeviceRequestRequest|null)  $edit
+     * @return DeviceRequestRequest|null
+     * @throws Throwable
+     */
+    public function withLockedRequest(int $personId, int $deviceRequestId, Closure $edit): ?DeviceRequestRequest
+    {
+        return $this->storageTransaction(
+            fn(): ?DeviceRequestRequest => $edit(
+                $this->model->newQuery()->wherePersonId($personId)->lockForUpdate()->findOrFail($deviceRequestId),
+            ),
+        );
+    }
+
+    /**
+     * Quantity taken by the device requests based on the activity.
+     *
+     * @param  string  $activityUuid
+     * @param  list<string>  $excludedStatuses
+     * @param  string|null  $exceptUuid  UUID of the device request left out
+     * @return float
+     */
+    public function issuedCarePlanQuantity(string $activityUuid, array $excludedStatuses, ?string $exceptUuid = null): float
+    {
+        return (float) $this->model->newQuery()
+            ->whereHas('basedOn', static fn(Builder $identifier): Builder => $identifier->whereValue($activityUuid))
+            ->whereNotIn('status', $excludedStatuses)
+            ->when($exceptUuid, static fn(Builder $requests, string $uuid): Builder => $requests->where('uuid', '!=', $uuid))
+            ->sum('quantity');
+    }
+
+    /**
+     * Mark the device request as submitted before it is sent to eHealth, unless the last result is still unknown.
+     *
+     * @param  DeviceRequestRequest  $record
+     * @param  array{status: string}  $changes
+     * @param  string  $requiredScope
+     * @param  array  $operationContext
+     * @return EhealthLink
+     * @throws ValidationException|Throwable
+     */
+    public function beginSubmission(
+        DeviceRequestRequest $record,
+        array $changes,
+        string $requiredScope = 'device_request:write',
+        array $operationContext = [],
+    ): EhealthLink {
+        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext): EhealthLink {
+            $record = $this->model->newQuery()->whereKey($record->id)->lockForUpdate()->firstOrFail();
+
+            if ($record->isSubmissionPending()) {
+                throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
+            }
+
+            return RemoteEHealthLinksProcessing::startSubmission($record, [
+                'resource' => ['id' => $record->uuid, 'status' => $record->status],
+                'changes' => $changes,
+                'requiredScope' => $requiredScope,
+                'operationContext' => $operationContext,
+                'legalEntityId' => legalEntity()->id,
+            ]);
+        });
     }
 
     /**

@@ -31,7 +31,6 @@ class CarePlanLockedStateTest extends TestCase
                 'activityToSign',
                 'activityToDelete',
                 'dictionaries',
-                'referralRequestIdToSign',
                 'participatingDeviceProgramIds',
                 'activePrescriptions',
                 'activeReferrals',

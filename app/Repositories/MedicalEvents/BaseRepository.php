@@ -309,6 +309,23 @@ abstract class BaseRepository
     }
 
     /**
+     * Delete identifiers no record refers to along with their types.
+     *
+     * @param  Collection<int, Identifier>  $references
+     * @return void
+     */
+    protected function deleteReferences(Collection $references): void
+    {
+        foreach ($references as $reference) {
+            foreach ($reference->type as $concept) {
+                Repository::codeableConcept()->delete($concept);
+            }
+
+            $reference->delete();
+        }
+    }
+
+    /**
      * Sync a BelongsToMany pivot, retaining positions for ordered clinical collections.
      *
      * @param  Model  $model

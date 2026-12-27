@@ -487,7 +487,7 @@ class ServiceRequestRequestSubmission extends Component
     protected function cancelSubmission(?EhealthLink $requestLink): void
     {
         if ($requestLink !== null) {
-            RemoteEHealthLinksProcessing::finishServiceRequestSubmission($requestLink, [
+            RemoteEHealthLinksProcessing::finishRequestSubmission($requestLink, [
                 'status' => JobStatus::FAILED->value,
                 'error' => ['message' => __('referrals.activity_not_created')],
             ]);

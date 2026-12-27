@@ -20,7 +20,6 @@ use App\Models\MedicalEvents\Sql\DetectedIssue;
 use App\Models\MedicalEvents\Sql\Device;
 use App\Models\MedicalEvents\Sql\DeviceAssociation;
 use App\Models\MedicalEvents\Sql\DeviceDispense;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
@@ -32,7 +31,6 @@ use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Person\Person;
 use App\Models\Preperson;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\Fhir;
 use App\Traits\HandlesEncounterCancellation;
 use Illuminate\Database\Eloquent\Builder;
@@ -143,26 +141,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
             legalEntity(),
             'person' => $this->personId,
         ]) . '?' . $query;
-    }
-
-    public function openDeviceRequest(): void
-    {
-        abort_unless($this->personId !== null, 403);
-        if (Auth::user()->cannot('create', DeviceRequestRequest::class)) {
-            Session::flash('error', __('device-requests.policy.perform'));
-
-            return;
-        }
-        try {
-            $service = app(DeviceRequestLifecycleService::class);
-            $person = $this->patient();
-            $encounter = Repository::deviceRequest()->encounterForPerson($person, $this->encounterUuid);
-            $employee = $service->authorizeAction(legalEntity(), 'device_request:write', $encounter->performer?->value);
-            $service->encounter($person, $employee, $this->encounterUuid);
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $person, 'encounter' => $this->encounterId]);
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-        }
     }
 
     /**

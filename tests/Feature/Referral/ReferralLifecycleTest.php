@@ -21,7 +21,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -300,7 +299,6 @@ class ReferralLifecycleTest extends TestCase
     public function test_can_map_to_fhir_payloads(): void
     {
         $serviceMapper = new ServiceRequestMapper();
-        $deviceMapper = new DeviceRequestMapper();
 
         $serviceData = [
             'uuid' => (string) Str::uuid(),
@@ -316,19 +314,6 @@ class ReferralLifecycleTest extends TestCase
             'ended_at' => '2026-09-01',
         ];
 
-        $deviceData = [
-            'uuid' => (string) Str::uuid(),
-            'status' => 'draft',
-            'intent' => 'order',
-            'device_id' => 'D-707',
-            'quantity' => 1.0,
-            'based_on_uuid' => $this->deviceActivity->uuid,
-            'priority' => 'urgent',
-            'note' => 'Device note',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ];
-
         $uuids = [
             'person_uuid' => $this->person->uuid,
             'encounter_uuid' => $this->encounter->uuid,
@@ -337,7 +322,6 @@ class ReferralLifecycleTest extends TestCase
         ];
 
         $serviceFhir = $serviceMapper->toFhir($serviceData, $uuids);
-        $deviceFhir = $deviceMapper->toFhir($deviceData, $uuids);
 
         // ServiceRequest assertions
         $this->assertEquals($serviceData['uuid'], $serviceFhir['id']);
@@ -345,19 +329,11 @@ class ReferralLifecycleTest extends TestCase
         $this->assertEquals('59300-00', $serviceFhir['code']['identifier']['value']);
         $this->assertEquals($this->serviceActivity->uuid, $serviceFhir['basedOn'][0]['identifier']['value']);
         $this->assertEquals(2, $serviceFhir['quantity']['value']);
-
-        // DeviceRequest assertions
-        $this->assertEquals($deviceData['uuid'], $deviceFhir['id']);
-        $this->assertEquals('draft', $deviceFhir['status']);
-        $this->assertEquals('D-707', $deviceFhir['codeCodeableConcept']['coding'][0]['code']);
-        $this->assertEquals($this->deviceActivity->uuid, $deviceFhir['basedOn'][0]['identifier']['value']);
-        $this->assertEquals(1, $deviceFhir['quantityInteger']);
     }
 
     public function test_can_map_to_prequalify_payloads(): void
     {
         $serviceMapper = new ServiceRequestMapper();
-        $deviceMapper = new DeviceRequestMapper();
 
         $carePlanUuid = $this->serviceActivity->carePlan->uuid;
 
@@ -368,18 +344,6 @@ class ReferralLifecycleTest extends TestCase
             'category' => 'procedure',
             'program_id' => 'program-uuid',
             'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-            'supporting_info' => [
-                ['type' => 'condition', 'uuid' => (string) Str::uuid()],
-            ],
-        ];
-
-        $deviceData = [
-            'device_id' => 'D-707',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            'program_id' => 'program-uuid',
             'started_at' => '2026-06-01',
             'ended_at' => '2026-09-01',
             'supporting_info' => [
@@ -400,12 +364,6 @@ class ReferralLifecycleTest extends TestCase
             $carePlanUuid,
             (string) $this->serviceActivity->uuid
         );
-        $devicePrequalify = $deviceMapper->toPrequalifyPayload(
-            $deviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->deviceActivity->uuid
-        );
 
         $this->assertArrayHasKey('service_request', $servicePrequalify);
         $this->assertEquals('active', $servicePrequalify['service_request']['status']);
@@ -414,73 +372,11 @@ class ReferralLifecycleTest extends TestCase
         $this->assertArrayNotHasKey('patient', $servicePrequalify['service_request']);
         $this->assertArrayHasKey('quantity', $servicePrequalify['service_request']);
         $this->assertArrayHasKey('programs', $servicePrequalify);
-
-        $this->assertArrayHasKey('device_request', $devicePrequalify);
-        $this->assertEquals('D-707', $devicePrequalify['device_request']['code']['coding'][0]['code']);
-        $this->assertEquals(1, $devicePrequalify['device_request']['quantity']['value']);
-        $this->assertArrayHasKey('identifier', $devicePrequalify['device_request']['requester']);
-        $this->assertArrayNotHasKey('agent', $devicePrequalify['device_request']['requester']);
-        $this->assertArrayHasKey('authored_on', $devicePrequalify['device_request']);
-        $this->assertArrayHasKey('occurrence_period', $devicePrequalify['device_request']);
-        $this->assertArrayHasKey('programs', $devicePrequalify);
-        $this->assertArrayNotHasKey('programs', $devicePrequalify['device_request']);
-
-        $devicePrequalifyWithoutDates = $deviceMapper->toPrequalifyPayload(
-            [
-                'device_id' => 'D-707',
-                'quantity' => 1.0,
-                'intent' => 'order',
-                'program_id' => 'program-uuid',
-            ],
-            $uuids,
-            $carePlanUuid,
-            (string) $this->deviceActivity->uuid
-        );
-
-        $this->assertArrayHasKey('occurrence_period', $devicePrequalifyWithoutDates['device_request']);
-    }
-
-    public function test_device_prequalify_uses_device_definition_identifier_for_uuid(): void
-    {
-        $deviceMapper = new DeviceRequestMapper();
-        $carePlanUuid = $this->serviceActivity->carePlan->uuid;
-        $deviceUuid = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-
-        $deviceData = [
-            'device_id' => $deviceUuid,
-            'device_code_type' => 'DEVICE_DEFINITION',
-            'quantity' => 100.0,
-            'quantity_code' => 'piece',
-            'intent' => 'order',
-            'program_id' => 'program-uuid',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ];
-
-        $uuids = [
-            'person_uuid' => $this->person->uuid,
-            'encounter_uuid' => $this->encounter->uuid,
-            'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => $this->employee->legalEntity->uuid,
-        ];
-
-        $devicePrequalify = $deviceMapper->toPrequalifyPayload(
-            $deviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->deviceActivity->uuid
-        );
-
-        $this->assertArrayNotHasKey('code', $devicePrequalify['device_request']);
-        $this->assertSame($deviceUuid, $devicePrequalify['device_request']['code_reference']['identifier']['value']);
-        $this->assertSame('device_definition', $devicePrequalify['device_request']['code_reference']['identifier']['type']['coding'][0]['code']);
-        $this->assertSame('piece', $devicePrequalify['device_request']['quantity']['code']);
     }
 
     public function test_can_map_to_create_signed_payloads(): void
     {
         $serviceMapper = new ServiceRequestMapper();
-        $deviceMapper = new DeviceRequestMapper();
 
         $carePlanUuid = $this->serviceActivity->carePlan->uuid;
         $requestUuid = (string) Str::uuid();
@@ -493,17 +389,6 @@ class ReferralLifecycleTest extends TestCase
             'category' => 'procedure',
             'program_id' => 'program-uuid',
             'priority' => 'routine',
-            'started_at' => '2026-06-01',
-            'ended_at' => '2026-09-01',
-        ];
-
-        $deviceData = [
-            'uuid' => $requestUuid,
-            'device_id' => 'D-707',
-            'quantity' => 1.0,
-            'intent' => 'order',
-            'program_id' => 'program-uuid',
-            'priority' => 'urgent',
             'started_at' => '2026-06-01',
             'ended_at' => '2026-09-01',
         ];
@@ -521,39 +406,17 @@ class ReferralLifecycleTest extends TestCase
             $carePlanUuid,
             (string) $this->serviceActivity->uuid
         );
-        $deviceSigned = $deviceMapper->toCreateSignedPayload(
-            $deviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->deviceActivity->uuid
-        );
 
         $this->assertEquals($requestUuid, $serviceSigned['service_request']['id']);
         $this->assertEquals('active', $serviceSigned['service_request']['status']);
         $this->assertArrayNotHasKey('authored_on', $serviceSigned['service_request']);
         $this->assertArrayHasKey('programs', $serviceSigned);
 
-        // Create Device Request signed payload is a flat Device Request (API-007-020-0003),
-        // not the PreQualify envelope {device_request, programs}.
-        $this->assertEquals($requestUuid, $deviceSigned['id']);
-        $this->assertEquals('active', $deviceSigned['status']);
-        $this->assertArrayHasKey('authored_on', $deviceSigned);
-        $this->assertArrayHasKey('occurrence_period', $deviceSigned);
-        $this->assertArrayHasKey('program', $deviceSigned);
-        $this->assertArrayNotHasKey('programs', $deviceSigned);
-        $this->assertArrayNotHasKey('device_request', $deviceSigned);
-
         $serviceSignContent = $serviceMapper->toCreateSignedContent(
             $serviceData,
             $uuids,
             $carePlanUuid,
             (string) $this->serviceActivity->uuid
-        );
-        $deviceSignContent = $deviceMapper->toCreateSignedContent(
-            $deviceData,
-            $uuids,
-            $carePlanUuid,
-            (string) $this->deviceActivity->uuid
         );
 
         $this->assertArrayNotHasKey('authored_on', $serviceSignContent);
@@ -564,13 +427,6 @@ class ReferralLifecycleTest extends TestCase
         $this->assertArrayHasKey('program', $serviceSignContent);
         $this->assertSame('program-uuid', $serviceSignContent['program']['identifier']['value']);
         $this->assertSame('medical_program', $serviceSignContent['program']['identifier']['type']['coding'][0]['code']);
-
-        $this->assertSame($deviceSigned, $deviceSignContent);
-        $this->assertArrayHasKey('authored_on', $deviceSignContent);
-        $this->assertEquals($requestUuid, $deviceSignContent['id']);
-        $this->assertArrayHasKey('program', $deviceSignContent);
-        $this->assertArrayNotHasKey('programs', $deviceSignContent);
-        $this->assertArrayNotHasKey('device_request', $deviceSignContent);
     }
 
     public function test_mock_api_create_and_sign_lifecycle(): void

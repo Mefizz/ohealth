@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Dto\CarePlanActivity;
 
 use App\Dto\ServiceRequest\DraftForm as DraftFormData;
+use App\Enums\DeviceRequest\CodeType;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Identifier;
@@ -29,11 +30,17 @@ class DraftForm
     #[Map(source: '[authorReferences]', transform: [self::class, 'author'])]
     public string $authorUuid = '';
 
-    #[Map(source: '[productReferenceIdentifier?][value]', if: new IsNotNull())]
+    #[Map(source: '[productReferenceIdentifier]', transform: [self::class, 'product'])]
     public string $productId = '';
 
     #[Map(source: '[productReferenceIdentifier]', if: new IsNotNull(), transform: [DraftFormData::class, 'resourceType'])]
     public string $productType = '';
+
+    #[Map(source: '[productConcept]', if: new IsNotNull(), transform: [self::class, 'system'])]
+    public string $productSystem = '';
+
+    #[Map(source: '[productConcept]', transform: [self::class, 'codeType'])]
+    public string $codeType = CodeType::DEVICE_DEFINITION->value;
 
     #[Map(source: '[programIdentifier?][value]', if: new IsNotNull())]
     public string $programId = '';
@@ -72,6 +79,40 @@ class DraftForm
     public static function author(Collection $authors): string
     {
         return (string) $authors->first()?->value;
+    }
+
+    /**
+     * UUID of the requested product or the code of its type, an empty string when the draft has none.
+     *
+     * @param  Identifier|null  $product
+     * @param  CarePlanActivity  $activity
+     * @return string
+     */
+    public static function product(?Identifier $product, CarePlanActivity $activity): string
+    {
+        return (string) ($product?->value ?? $activity->productConcept?->coding->first()?->code);
+    }
+
+    /**
+     * Dictionary of the type of the requested product.
+     *
+     * @param  CodeableConcept  $concept
+     * @return string
+     */
+    public static function system(CodeableConcept $concept): string
+    {
+        return (string) $concept->coding->first()?->system;
+    }
+
+    /**
+     * Whether the device is requested by its type or its model.
+     *
+     * @param  CodeableConcept|null  $concept
+     * @return string
+     */
+    public static function codeType(?CodeableConcept $concept): string
+    {
+        return ($concept === null ? CodeType::DEVICE_DEFINITION : CodeType::CLASSIFICATION_TYPE)->value;
     }
 
     /**

@@ -119,6 +119,16 @@ abstract class CarePlanActivityDraftForm extends Form
     }
 
     /**
+     * Type of the product the activity requests instead of a product of the catalog, empty when it requests none.
+     *
+     * @return array{system: string, code: string}|array{}
+     */
+    public function requestedConcept(): array
+    {
+        return [];
+    }
+
+    /**
      * Bind the activity to the care plan it is added to.
      *
      * @param  CarePlan  $carePlan

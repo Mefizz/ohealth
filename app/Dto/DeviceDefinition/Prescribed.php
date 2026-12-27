@@ -56,6 +56,18 @@ class Prescribed
     public ?float $maxDailyCount = null;
 
     /**
+     * Whether care plan activities can request the model under the medical program it was searched by today.
+     */
+    #[Map(source: '[program_devices?]', transform: [self::class, 'isPlannable'])]
+    public bool $isPlannable = false;
+
+    /**
+     * Highest number of devices a day care plan activities can request, null when the medical program sets no limit.
+     */
+    #[Map(source: '[program_devices?]', transform: [self::class, 'maxPlannedDailyCount'])]
+    public ?float $maxPlannedDailyCount = null;
+
+    /**
      * Properties of the model, each with its type and one of the values.
      *
      * @var list<array<string, mixed>>
@@ -112,6 +124,30 @@ class Prescribed
     }
 
     /**
+     * Whether care plan activities of the medical program are allowed for the model today.
+     *
+     * @param  list<array<string, mixed>>|null  $programDevices
+     * @return bool
+     */
+    public static function isPlannable(?array $programDevices): bool
+    {
+        return self::currentProgramDevice($programDevices, 'care_plan_activity_allowed') !== null;
+    }
+
+    /**
+     * Daily limit of the medical program for the care plan activities requesting the model.
+     *
+     * @param  list<array<string, mixed>>|null  $programDevices
+     * @return float|null
+     */
+    public static function maxPlannedDailyCount(?array $programDevices): ?float
+    {
+        $limit = self::currentProgramDevice($programDevices, 'care_plan_activity_allowed')['max_daily_count'] ?? null;
+
+        return $limit === null ? null : (float) $limit;
+    }
+
+    /**
      * Properties of the model, an empty list when it has none.
      *
      * @param  list<array<string, mixed>>|null  $properties
@@ -123,18 +159,19 @@ class Prescribed
     }
 
     /**
-     * Conditions of the medical program that allow device requests and are in force today, null when there are none.
+     * Conditions of the medical program that give the permission and are in force today, null when there are none.
      *
      * @param  list<array<string, mixed>>|null  $programDevices
+     * @param  string  $permission  Field allowing device requests or care plan activities
      * @return array<string, mixed>|null
      */
-    protected static function currentProgramDevice(?array $programDevices): ?array
+    protected static function currentProgramDevice(?array $programDevices, string $permission = 'device_request_allowed'): ?array
     {
         $today = CarbonImmutable::today(config('app.timezone'))->toDateString();
 
         return array_find(
             $programDevices ?? [],
-            static fn(array $programDevice): bool => ($programDevice['device_request_allowed'] ?? false)
+            static fn(array $programDevice): bool => ($programDevice[$permission] ?? false)
                 && ($programDevice['start_date'] ?? $today) <= $today
                 && ($programDevice['end_date'] ?? $today) >= $today,
         );

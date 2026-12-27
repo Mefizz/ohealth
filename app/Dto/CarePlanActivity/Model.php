@@ -102,6 +102,7 @@ class Model
     public ?ReferenceModel $program = null;
 
     #[Map(source: '[detail][product_codeable_concept]', if: new SourceClass(CarePlanActivityDetails::class), transform: [CodeableConceptModel::class, 'map'])]
+    #[Map(source: 'uuid', if: new SourceClass(CarePlanActivityDraftForm::class), transform: [self::class, 'conceptOfDraft'])]
     public ?CodeableConceptModel $productConcept = null;
 
     #[Map(source: '[detail][status_reason]', if: new SourceClass(CarePlanActivityDetails::class), transform: [CodeableConceptModel::class, 'map'])]
@@ -338,9 +339,21 @@ class Model
      */
     public static function productOfDraft(string $productId, CarePlanActivityDraftForm $form): ?ReferenceModel
     {
-        return $productId === ''
+        return $productId === '' || $form->requestedConcept() !== []
             ? null
             : ReferenceModel::resources([['uuid' => $productId, 'type' => $form->productType]])[0];
+    }
+
+    /**
+     * Type of the product the draft requests, null when it requests a product of the catalog.
+     *
+     * @param  string  $uuid
+     * @param  CarePlanActivityDraftForm  $form
+     * @return CodeableConceptModel|null
+     */
+    public static function conceptOfDraft(string $uuid, CarePlanActivityDraftForm $form): ?CodeableConceptModel
+    {
+        return CodeableConceptModel::map(['coding' => array_filter([$form->requestedConcept()])]);
     }
 
     /**

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Unit\Livewire;
 
 use App\Livewire\CarePlan\CarePlanApprovals;
-use App\Livewire\CarePlan\CarePlanComponent;
 use App\Livewire\CarePlan\CarePlanShow;
 use App\Traits\InteractsWithApprovals;
 use Livewire\Attributes\Locked;
@@ -29,11 +28,8 @@ class CarePlanLockedStateTest extends TestCase
                 'carePlan',
                 'carePlanUuid',
                 'dictionaries',
-                'participatingDeviceProgramIds',
                 'activePrescriptions',
                 'activeReferrals',
-                'searchResults',
-                'selectedProduct',
                 'availableConditions',
                 'approvalId',
                 'pollingLinkId',
@@ -89,11 +85,6 @@ class CarePlanLockedStateTest extends TestCase
     public function test_form_bound_properties_stay_writable(): void
     {
         $writable = [
-            CarePlanComponent::class => [
-                'activityForm',
-                'searchQuery',
-                'selectedProgram',
-            ],
             CarePlanApprovals::class => [
                 'newApproval',
                 'selectedAuthMethodUuid',

@@ -5,16 +5,13 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan;
 
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
-use App\Livewire\CarePlan\Concerns\ManagesCarePlanActivities;
 use App\Models\CarePlan;
-use App\Repositories\CarePlanActivityRepository;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 
 class CarePlanShow extends CarePlanComponent
 {
     use CarePlanManager;
-    use ManagesCarePlanActivities;
 
     #[Locked]
     public array $remotePlanDetails = [];
@@ -37,13 +34,6 @@ class CarePlanShow extends CarePlanComponent
                 $this->planSubmission['status'] === \App\Enums\JobStatus::PROCESSED->value ? __('care-plan.submission_confirmed') : ($this->planSubmission['error'] ?: __('care-plan.submission_failed_edit_draft'))
             );
         }
-
-        $editActivityId = request()->query('edit_activity');
-        if (is_numeric($editActivityId)) {
-            $this->editActivity((int) $editActivityId, app(CarePlanActivityRepository::class));
-        }
-
-        $this->activityForm['scheduled_period_end'] = now()->addDays(10)->format('d.m.Y');
     }
 
     #[On('submission-processed')]

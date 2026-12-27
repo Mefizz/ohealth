@@ -4,11 +4,8 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
-use App\Core\Arr;
 use App\Enums\CarePlanStatus;
-use App\Enums\MedicalProgram\Type;
 use App\Enums\Person\ServiceRequestStatus;
-use App\Enums\User\Role;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
@@ -16,12 +13,9 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Repositories\Repository;
 use App\Services\Dictionary\DictionaryManager;
-use App\Services\MedicalEvents\CarePlanActivityValidationService;
-use App\Services\MedicalEvents\DeviceProgramParticipationGuard;
 use App\Traits\InteractsWithApprovals;
 use Exception;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Log;
@@ -59,68 +53,17 @@ abstract class CarePlanComponent extends Component
     #[Locked]
     public ?string $carePlanUuid = null;
 
-    // Drawer visibility controls (entangled with Alpine)
-    public bool $showMedicalDeviceDrawer = false;
-    public bool $showMedicalDeviceSearchDrawer = false;
-    public bool $showMedicalDeviceFormDrawer = false;
-
-    /** @var list<string> */
-    #[Locked]
-    public array $participatingDeviceProgramIds = [];
-
-    #[Locked]
-    public string $deviceParticipationWarning = '';
-
     #[Locked]
     public array $activePrescriptions = [];
 
     #[Locked]
     public array $activeReferrals = [];
 
-    // Search and selection parameters
-    public string $searchQuery = '';
-
-    #[Locked]
-    public array $searchResults = [];
-
-    #[Locked]
-    public int $searchPage = 1;
-
-    #[Locked]
-    public ?array $selectedProduct = null;
-
-    public string $selectedProgram = '';
-
-    // Linked justification references (grounds)
-    #[Locked]
-    public array $linkedGrounds = [];
-
     #[Locked]
     public array $availableReports = [];
 
     #[Locked]
     public array $availableObservations = [];
-
-    // Activity Form state
-    public array $activityForm = [
-        'id' => null,
-        'kind' => 'service_request',
-        'program' => '',
-        'quantity' => '',
-        'quantity_system' => '',
-        'quantity_code' => '',
-        'daily_amount' => '',
-        'daily_amount_system' => '',
-        'daily_amount_code' => '',
-        'reason_code' => '',
-        'reason_reference' => '',
-        'goal' => '',
-        'description' => '',
-        'scheduled_period_start' => '',
-        'scheduled_period_end' => '',
-        'product_reference' => '',
-        'product_codeable_concept' => '',
-    ];
 
     #[Locked]
     public array $availableConditions = [];
@@ -187,19 +130,7 @@ abstract class CarePlanComponent extends Component
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
-            $this->dictionaries['care_plan_activity_goals'] = $basics->byName('eHealth/care_plan_activity_goals')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
             $this->dictionaries['device_definition_classification_type'] = $basics->byName('device_definition_classification_type')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['eHealth/assistive_devices'] = $basics->byName('eHealth/assistive_devices')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['device_definition_packaging_type'] = $basics->byName('device_definition_packaging_type')
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
@@ -211,22 +142,16 @@ abstract class CarePlanComponent extends Component
         }
 
         try {
-            // Medical programs, split by type; device/medication lists are role-filtered.
             $programs = app(DictionaryManager::class)->medicalPrograms();
             $this->dictionaries['medical_programs'] = $programs
                 ->pluck('name', 'id')
                 ->toArray() ?? [];
-
-            $this->dictionaries['medical_programs_device'] = $this->filterDevicePrograms(
-                $programs->filter(fn ($program) => strtoupper($program['type'] ?? '') === Type::DEVICE->value)
-            )->pluck('name', 'id')->toArray() ?? [];
         } catch (Exception $exception) {
             Log::warning('CarePlanShow: failed to load medical programs: ' . $exception->getMessage());
         }
 
         $this->carePlanUuid = $this->carePlan->uuid;
         $this->patientId = $this->carePlan->person->uuid;
-        $this->loadDeviceProgramParticipationState();
 
         $this->loadActivePrescriptions();
         $this->loadActiveReferrals();
@@ -286,15 +211,6 @@ abstract class CarePlanComponent extends Component
     public function onCarePlanApprovalsChanged(): void
     {
         $this->refreshCarePlan();
-    }
-
-    public function updatedSelectedProgram(): void
-    {
-        $this->activityForm['program'] = $this->selectedProgram;
-
-        if (method_exists($this, 'refreshDeviceSelectionWarning')) {
-            $this->refreshDeviceSelectionWarning();
-        }
     }
 
     protected function currentCarePlanEmployee(): ?Employee
@@ -454,61 +370,6 @@ abstract class CarePlanComponent extends Component
             $this->activeReferrals,
             static fn (array $referral): bool => ($referral['based_on_uuid'] ?? null) === $activityUuid
         ));
-    }
-
-    /**
-     * @param  Collection<int, array<string, mixed>>  $programs
-     * @return Collection<int, array<string, mixed>>
-     */
-    protected function filterDevicePrograms(Collection $programs): Collection
-    {
-        $user = Auth::user();
-        $filtered = $programs->where('is_active', '=', true);
-
-        if ($user) {
-            $roles = $user->allowedRoles;
-            $mainSpeciality = $user->getMainSpeciality(legalEntity());
-
-            $filtered = $filtered->filter(function (array $program) use ($roles, $user, $mainSpeciality): bool {
-                $allowedEmployeeTypes = Arr::get($program, 'medical_program_settings.employee_types_to_create_request', []);
-                if (!empty($allowedEmployeeTypes) && $roles->intersect($allowedEmployeeTypes)->isEmpty()) {
-                    return false;
-                }
-
-                if ($user->hasAllowedRole(Role::SPECIALIST->value) || $user->hasAllowedRole(Role::DOCTOR->value)) {
-                    $allowedSpecialities = Arr::get($program, 'medical_program_settings.speciality_types_care_plan_activity_allowed')
-                        ?? Arr::get($program, 'medical_program_settings.speciality_types_request_allowed')
-                        ?? Arr::get($program, 'medical_program_settings.speciality_types_allowed', []);
-
-                    if (!empty($allowedSpecialities)) {
-                        return $mainSpeciality->intersect($allowedSpecialities)->isNotEmpty();
-                    }
-                }
-
-                return true;
-            });
-        }
-
-        $activityValidation = app(CarePlanActivityValidationService::class);
-        $filtered = $filtered->filter(
-            fn (array $program): bool => $activityValidation->providingConditionsBlockReason($this->carePlan, $program) === null
-        );
-
-        if ($this->participatingDeviceProgramIds !== []) {
-            $filtered = app(DeviceProgramParticipationGuard::class)
-                ->filterProgramsForParticipation($filtered, $this->participatingDeviceProgramIds);
-        }
-
-        return $filtered;
-    }
-
-    protected function loadDeviceProgramParticipationState(): void
-    {
-        $guard = app(DeviceProgramParticipationGuard::class);
-        $this->participatingDeviceProgramIds = $guard->resolveParticipatingProgramIds(legalEntity());
-        $this->deviceParticipationWarning = $this->participatingDeviceProgramIds === []
-            ? __('care-plan.device_program_participation_sync_hint')
-            : '';
     }
 
     public function render()

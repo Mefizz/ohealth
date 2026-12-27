@@ -873,13 +873,6 @@ return [
         'selectedDiagnoseGroup' => 'група діагнозів',
         'selectedForbiddenGroup' => 'обмежувальна група',
 
-        // Care plan activity form (nested so validation + __() resolve the same keys)
-        'activityForm' => [
-            'daily_amount' => 'Кількість за 1 раз',
-            'quantity' => 'Кількість',
-            'goal' => 'Очікуваний результат',
-        ],
-
         // Medical conclusions (МВТН)
         'eventPeriodStart' => 'дата початку непрацездатності',
         'eventPeriodEnd' => 'дата закінчення непрацездатності',

@@ -5,43 +5,20 @@ declare(strict_types=1);
 namespace Tests\Feature\CarePlan;
 
 use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
-use App\Livewire\CarePlan\Activity\Forms\CarePlanActivityDraftForm;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanShow;
 use App\Models\CarePlan;
-use App\Models\CarePlanActivity;
-use App\Models\Employee\Employee;
-use App\Models\LegalEntity;
-use App\Models\MedicalEvents\Sql\Encounter;
-use App\Models\MedicalEvents\Sql\Identifier;
-use App\Models\MedicalEvents\Sql\Observation;
-use App\Models\Person\Person;
-use App\Models\User;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\CreatesFhirCarePlans;
-use Tests\Concerns\MocksBasicDictionaries;
-use Tests\Feature\Composition\CompositionTestFixtures;
-use Tests\TestCase;
 
-class CarePlanServiceActivityTest extends TestCase
+class CarePlanServiceActivityTest extends CarePlanActivityFormTestCase
 {
-    use CompositionTestFixtures;
-    use CreatesFhirCarePlans;
-    use DatabaseTransactions;
-    use MocksBasicDictionaries;
-
     protected const string SERVICE = '4fbe6a29-5ffb-4bde-be83-7c968ee12e25';
 
     protected const string GROUP = '7f3f8e25-35e2-4a0c-9f2c-1f7d1d3a0b21';
@@ -50,27 +27,10 @@ class CarePlanServiceActivityTest extends TestCase
 
     protected const string PROGRAM = '1318eabc-1a1a-42f6-8450-61e11c19eede';
 
-    protected LegalEntity $legalEntity;
-
-    protected Person $person;
-
-    protected Employee $employee;
-
-    protected User $user;
-
     protected function setUp(): void
     {
         parent::setUp();
 
-        app()->setLocale('uk');
-        Http::preventStrayRequests();
-        Bus::fake();
-        $this->withoutVite();
-        $this->travelTo('2026-12-10 10:00:00');
-        $this->mockBasicDictionaries([
-            CarePlanActivityDraftForm::GOAL_DICTIONARY => ['diabetes_care' => 'Контроль діабету'],
-            'SERVICE_CATEGORY' => ['procedure' => 'Процедури'],
-        ]);
         $this->cacheDictionary(ServiceDictionary::KEY, [
             [
                 'id' => self::GROUP, 'code' => 'GROUP', 'name' => 'Група послуг', 'is_active' => true, 'request_allowed' => true,
@@ -85,13 +45,6 @@ class CarePlanServiceActivityTest extends TestCase
             ],
         ]);
         $this->cacheProgram();
-
-        $fixture = $this->compositionFixture(scopes: ['care_plan:read', 'care_plan:write']);
-        $this->legalEntity = $fixture['legalEntity'];
-        $this->person = $fixture['person'];
-        $this->employee = $fixture['employee'];
-        $this->user = $fixture['user'];
-        $this->actingAs($this->user, 'ehealth');
     }
 
     public function test_new_activity_is_stored_as_a_draft_with_every_field(): void
@@ -390,74 +343,6 @@ class CarePlanServiceActivityTest extends TestCase
         return $this->open($carePlan)->dispatch('create-care-plan-service-activity');
     }
 
-    protected function activityOf(CarePlan $carePlan): CarePlanActivity
-    {
-        return CarePlanActivity::whereCarePlanId($carePlan->id)->sole();
-    }
-
-    /**
-     * @param  array<string, mixed>  $attributes
-     * @param  bool  $isApproved
-     * @return CarePlan
-     */
-    protected function addCarePlan(array $attributes = [], bool $isApproved = true): CarePlan
-    {
-        $carePlan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->legalEntity->id,
-            'status' => 'active',
-            ...$attributes,
-        ]);
-
-        if ($isApproved) {
-            $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-        }
-
-        return $carePlan;
-    }
-
-    /**
-     * Add a rehabilitation observation of the patient made in the episode of the care plan or in another one.
-     *
-     * @param  CarePlan  $carePlan
-     * @param  bool  $isOfEpisode
-     * @return Observation
-     */
-    protected function addObservation(CarePlan $carePlan, bool $isOfEpisode = true): Observation
-    {
-        $encounter = Encounter::create([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'status' => 'finished',
-            'episode_id' => Identifier::create(['value' => (string) Str::uuid()])->id,
-            'class_id' => MedicalEventsRepository::coding()->store(['system' => 'eHealth/encounter_classes', 'code' => 'AMB'])->id,
-            'type_id' => $this->concept('eHealth/encounter_types', 'TEST'),
-        ]);
-
-        if ($isOfEpisode) {
-            $carePlan->update(['encounter_id' => $encounter->id]);
-        }
-
-        $observation = Observation::create([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'status' => 'valid',
-            'context_id' => Identifier::create(['value' => $encounter->uuid])->id,
-            'code_id' => $this->concept('eHealth/ICF/classifiers', 'b280'),
-            'issued' => now(),
-            'primary_source' => true,
-        ]);
-        $observation->categories()->attach($this->concept('eHealth/ICF/observation_categories', 'functions'));
-
-        return $observation;
-    }
-
-    protected function concept(string $system, string $code): int
-    {
-        return MedicalEventsRepository::codeableConcept()->store(['coding' => [['system' => $system, 'code' => $code]]])->id;
-    }
-
     /**
      * @param  array<string, mixed>  $settings
      */
@@ -467,11 +352,5 @@ class CarePlanServiceActivityTest extends TestCase
             'id' => self::PROGRAM, 'name' => 'Програма послуг', 'type' => 'SERVICE', 'is_active' => true,
             'medical_program_settings' => $settings,
         ]]);
-    }
-
-    protected function cacheDictionary(string $key, array $values): void
-    {
-        Cache::put($key, $values, now()->addDay());
-        Cache::put($key . ':fresh', true, now()->addDay());
     }
 }

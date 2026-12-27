@@ -41,11 +41,11 @@ class DraftForm
     #[Map(source: '[quantityQuantity?][value]')]
     public ?float $quantity = null;
 
-    #[Map(source: '[quantityQuantity?][system]', if: new IsNotNull())]
-    public string $quantitySystem = 'SERVICE_UNIT';
-
     #[Map(source: '[quantityQuantity?][code]', if: new IsNotNull())]
     public string $quantityCode = 'PIECE';
+
+    #[Map(source: '[dailyAmountQuantity?][value]')]
+    public ?float $dailyAmount = null;
 
     #[Map(source: '[scheduledPeriod]', transform: [self::class, 'startDate'])]
     public string $startedAt = '';

@@ -28,7 +28,6 @@ $app->boot();
 Facade::setFacadeApplication($app);
 
 $pairs = [
-    'medication' => ['medication-form-drawer', 'medication-search-drawer'],
     'device' => ['medical-device-form-drawer', 'medical-device-search-drawer'],
 ];
 $fixtures = [];

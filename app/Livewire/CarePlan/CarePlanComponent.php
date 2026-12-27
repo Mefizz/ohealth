@@ -16,7 +16,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Repositories\Repository;
 use App\Services\Dictionary\DictionaryManager;
-use App\Services\Dictionary\MedicationProgramPicker;
 use App\Services\MedicalEvents\CarePlanActivityValidationService;
 use App\Services\MedicalEvents\DeviceProgramParticipationGuard;
 use App\Traits\InteractsWithApprovals;
@@ -61,9 +60,6 @@ abstract class CarePlanComponent extends Component
     public ?string $carePlanUuid = null;
 
     // Drawer visibility controls (entangled with Alpine)
-    public bool $showMedicationDrawer = false;
-    public bool $showMedicationSearchDrawer = false;
-    public bool $showMedicationFormDrawer = false;
     public bool $showMedicalDeviceDrawer = false;
     public bool $showMedicalDeviceSearchDrawer = false;
     public bool $showMedicalDeviceFormDrawer = false;
@@ -220,10 +216,6 @@ abstract class CarePlanComponent extends Component
             $this->dictionaries['medical_programs'] = $programs
                 ->pluck('name', 'id')
                 ->toArray() ?? [];
-
-            $this->dictionaries['medical_programs_medication'] = $this->filterMedicationPrograms(
-                $programs->filter(fn ($program) => strtoupper($program['type'] ?? '') === Type::MEDICATION->value)
-            )->pluck('name', 'id')->toArray() ?? [];
 
             $this->dictionaries['medical_programs_device'] = $this->filterDevicePrograms(
                 $programs->filter(fn ($program) => strtoupper($program['type'] ?? '') === Type::DEVICE->value)
@@ -517,15 +509,6 @@ abstract class CarePlanComponent extends Component
         $this->deviceParticipationWarning = $this->participatingDeviceProgramIds === []
             ? __('care-plan.device_program_participation_sync_hint')
             : '';
-    }
-
-    /**
-     * @param  Collection<int, array<string, mixed>>  $programs
-     * @return Collection<int, array<string, mixed>>
-     */
-    protected function filterMedicationPrograms(Collection $programs): Collection
-    {
-        return MedicationProgramPicker::forCurrentUser($programs);
     }
 
     public function render()

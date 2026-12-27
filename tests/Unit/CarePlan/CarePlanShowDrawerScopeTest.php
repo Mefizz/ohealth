@@ -25,9 +25,6 @@ class CarePlanShowDrawerScopeTest extends TestCase
     public function test_drawer_includes_stay_inside_the_alpine_root(): void
     {
         $drawers = [
-            'medications-drawer',
-            'medication-search-drawer',
-            'medication-form-drawer',
             'medical-devices-drawer',
             'medical-device-search-drawer',
             'medical-device-form-drawer',

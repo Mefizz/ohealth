@@ -97,6 +97,7 @@ class EncounterDocumentPagesTest extends TestCase
         ['legalEntity' => $legalEntity, 'person' => $person] = $this->fixture();
         $other = Person::create(['uuid' => (string) Str::uuid(), 'birth_date' => '1990-01-01', 'gender' => 'MALE']);
         $encounter = $this->encounter($other);
+        $this->app->forgetInstance(EncounterPolicy::class);
 
         $this->get(route($routeName, [$legalEntity, $person, $encounter]))->assertNotFound();
         Http::assertNothingSent();

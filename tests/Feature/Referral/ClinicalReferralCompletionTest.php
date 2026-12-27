@@ -76,7 +76,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $resource['requesterEmployee']['identifier']['value'] = $context['employee']->uuid;
         $resource['requesterLegalEntity']['identifier']['value'] = $context['legalEntity']->uuid;
         $resource['requisition'] = '1234-5678-9012-3456';
-        $resource['authoredOn'] = '2026-11-06T07:00:00Z';
+        $resource['insertedAt'] = '2026-11-06T07:00:00Z';
         $resource['programProcessingStatus'] = 'in_progress';
         unset($resource['basedOn']);
         $record = Repository::serviceRequest()->sync($this->serviceRequestDetails($resource), $context['person']);

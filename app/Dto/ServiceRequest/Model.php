@@ -50,6 +50,10 @@ class Model
     #[Map(if: new TargetClass(ServiceRequestRequest::class))]
     public ?string $requestNumber = null;
 
+    #[Map(source: '[inserted_at?]', if: new SourceClass(ServiceRequestDetails::class))]
+    #[Map(if: new TargetClass(ServiceRequestRequest::class))]
+    public ?string $authoredOn = null;
+
     #[Map(source: '[code][identifier][value]', if: new SourceClass(ServiceRequestDetails::class))]
     #[Map(source: 'serviceId', if: new SourceClass(ServiceRequestDraftForm::class))]
     #[Map(if: new TargetClass(ServiceRequestRequest::class))]

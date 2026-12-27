@@ -16,8 +16,11 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
+use App\Policies\EncounterPolicy;
+use Illuminate\Auth\Access\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -206,26 +209,16 @@ class ElectronicReferralAndPrescriptionDiagnosticTest extends TestCase
             'priority' => 'routine',
         ]);
 
+        $this->partialMock(EncounterPolicy::class)->shouldReceive('view')->andReturn(Response::allow());
         $this->createEncounter($encounterUuid)->update([
             'incoming_referral_id' => \App\Models\MedicalEvents\Sql\Identifier::create(['value' => $referralUuid])->id,
         ]);
 
-        config([
-            'ehealth.jobs.max_attempts' => 1,
-            'ehealth.jobs.interval_seconds' => 0,
-        ]);
-
+        Bus::fake();
         $this->mockRemoteReferral($referralUuid, (string) Str::uuid());
         $this->bindExecutorApi([
             'complete' => $this->submittedJob($jobId),
         ]);
-
-        $jobApi = Mockery::mock(\App\Classes\eHealth\Api\Job::class);
-        $jobApi->shouldReceive('getDetails')
-            ->andReturn($this->responseWithData(['status' => 'pending']));
-        $jobApi->shouldReceive('getDetailsByHref')
-            ->andReturn($this->responseWithData(['status' => 'pending']));
-        $this->app->instance(\App\Classes\eHealth\Api\Job::class, $jobApi);
 
         Livewire::test(ServiceRequestCompletion::class, ['personId' => $this->person->id])
             ->call('openCompleteModal', $referralUuid)

@@ -102,11 +102,11 @@ trait BuildsCarePlanResponses
      * @param  string  $type
      * @return array
      */
-    protected function carePlanReference(string $type): array
+    protected function carePlanReference(string $type, ?string $uuid = null): array
     {
         return ['identifier' => [
             'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => $type]]],
-            'value' => (string) Str::uuid(),
+            'value' => $uuid ?? (string) Str::uuid(),
         ]];
     }
 }

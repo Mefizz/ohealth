@@ -31,7 +31,7 @@ class CarePlanSyncTest extends TestCase
         for ($index = 0; $index < 2; $index++) {
             $plan = $this->fixture('plan');
             $plan['id'] = (string) Str::uuid();
-            $plan['subject']['identifier']['value'] = $person->uuid;
+            $plan['subject'] = $this->carePlanReference('patient', $person->uuid);
             $plans[] = $plan;
             $activity = $this->fixture('activity');
             $activity['id'] = (string) Str::uuid();

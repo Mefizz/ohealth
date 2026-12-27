@@ -82,6 +82,9 @@ class EncounterServiceRequestRequestTest extends TestCase
                 ['code' => 'urgent', 'description' => 'Ургентне', 'is_active' => true],
                 ['code' => 'retired', 'description' => 'Неактивний пріоритет', 'is_active' => false],
             ],
+        ], [
+            'name' => 'SPECIALITY_TYPE',
+            'values' => [['code' => 'THERAPIST', 'description' => 'Терапія', 'is_active' => true]],
         ]]);
 
         $this->partialMock(EncounterPolicy::class)->shouldReceive('view')->andReturn(Response::allow());

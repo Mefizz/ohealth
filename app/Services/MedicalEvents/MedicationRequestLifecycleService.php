@@ -529,12 +529,10 @@ class MedicationRequestLifecycleService extends EHealthRequestLifecycleService i
             throw new InvalidArgumentException('The signing context does not match this medication request.');
         }
         $personUuid = app(MedicationRequestRepository::class)->personUuid($personId);
-        $detail = EHealth::medicationRequestRequest()->getById($personUuid, $requestRecord->uuid)->validate();
-        if (isset($detail['data']) && is_array($detail['data'])) {
-            $detail = $detail['data'];
-        }
+        $response = EHealth::medicationRequestRequest()->getById($personUuid, $requestRecord->uuid);
+        $response->validate();
 
-        return \App\Livewire\MedicationRequest\Forms\MedicationRequestSigningForm::signableDetail($detail, $personUuid, $requestRecord->uuid);
+        return \App\Livewire\MedicationRequest\Forms\MedicationRequestSigningForm::signableDetail($response->getData(), $personUuid, $requestRecord->uuid);
     }
 
     /**
@@ -548,7 +546,10 @@ class MedicationRequestLifecycleService extends EHealthRequestLifecycleService i
     {
         $activeId = $this->resolveActiveEhealthId($personId, $prescriptionId);
 
-        return EHealth::medicationRequest()->resendSms($personId, $activeId);
+        $response = EHealth::medicationRequest()->resendSms($activeId);
+        $response->validate();
+
+        return $response;
     }
 
     /**

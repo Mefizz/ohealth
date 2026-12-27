@@ -8,6 +8,7 @@ use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
 use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
+use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestRequestApi;
 use App\Classes\eHealth\Api\Person as PersonApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\CarePlanStatus;
@@ -58,6 +59,7 @@ use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Concerns\MocksBasicDictionaries;
@@ -68,6 +70,7 @@ class CarePlanShowActionsTest extends TestCase
     use BuildsServiceRequestResponses;
     use CreatesFhirCarePlans;
 
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
 
@@ -293,16 +296,17 @@ class CarePlanShowActionsTest extends TestCase
             'source' => MedicationRequestRequest::SOURCE_EHEALTH, 'status' => 'active'])->save();
         $activeId = (string) Str::uuid();
         $api = Mockery::mock(MedicationRequestApi::class);
-        $response = static fn (array $data) => new EHealthResponse(new Response(200, [], json_encode(['data' => $data])));
-        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response([
+        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid)->andReturn($this->medicationRequestList([
             ['id' => $activeId, 'request_number' => 'SYNC-1', 'status' => 'ACTIVE'],
             ['id' => $records[1]->uuid, 'status' => 'COMPLETED'],
         ]));
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response([
+        $this->instance(MedicationRequestApi::class, $api);
+        $api = Mockery::mock(MedicationRequestRequestApi::class);
+        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid)->andReturn($this->medicationRequestList([
             ['id' => $records[0]->uuid, 'status' => 'REJECTED'],
             ['id' => $records[2]->uuid, 'status' => 'REJECTED'],
         ]));
-        $this->instance(MedicationRequestApi::class, $api);
+        $this->instance(MedicationRequestRequestApi::class, $api);
 
         Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->call('syncEPrescriptions');
 

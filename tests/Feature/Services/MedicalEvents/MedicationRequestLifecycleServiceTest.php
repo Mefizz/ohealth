@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Services\MedicalEvents;
 
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
 use App\Contracts\SignatureProvider;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
@@ -708,7 +709,8 @@ class MedicationRequestLifecycleServiceTest extends TestCase
         $mockApi = Mockery::mock('alias:' . \App\Classes\eHealth\Api\MedicationRequest::class);
         $requestApi = Mockery::mock(\App\Classes\eHealth\Api\Patient\MedicationRequestRequest::class);
         $requestDetail = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $requestDetail->shouldReceive('validate')->once()->andReturn(array_replace(json_decode(file_get_contents(base_path('tests/Fixtures/medication-request-sign-detail.json')), true), ['id' => $requestRecord->uuid, 'person' => ['id' => $this->person->uuid]]));
+        $requestDetail->shouldReceive('validate')->once()->andReturn(new MedicationRequestDetails());
+        $requestDetail->shouldReceive('getData')->once()->andReturn(array_replace(json_decode(file_get_contents(base_path('tests/Fixtures/medication-request-sign-detail.json')), true), ['id' => $requestRecord->uuid, 'person' => ['id' => $this->person->uuid]]));
         $requestApi->shouldReceive('getById')->once()->with($this->person->uuid, $requestRecord->uuid)->andReturn($requestDetail);
         $this->instance(\App\Classes\eHealth\Api\Patient\MedicationRequestRequest::class, $requestApi);
         $activeUuid = (string) Str::uuid();

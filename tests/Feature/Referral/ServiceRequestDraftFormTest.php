@@ -13,7 +13,9 @@ use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestDraftForm;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Component;
@@ -31,6 +33,8 @@ class ServiceRequestDraftFormTest extends TestCase
 
         $this->travelTo('2026-11-05 12:00:00');
         $this->mockBasicDictionaries(['SERVICE_REQUEST_PRIORITY' => ['routine' => 'Планове', 'urgent' => 'Ургентне']]);
+        Cache::forever(MedicalProgramDictionary::KEY, []);
+        Cache::forever(MedicalProgramDictionary::KEY . ':fresh', true);
     }
 
     public function test_form_is_mapped_to_the_documented_create_payload(): void

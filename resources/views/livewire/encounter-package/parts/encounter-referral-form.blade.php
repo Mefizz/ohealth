@@ -770,7 +770,7 @@
                     @unless ($referralPrototypeEnabled)
                         :disabled="selectedProgram?.is_demo === true"
                     @endunless
-                    wire:target="save,prepareSignature,sign"
+                    wire:target="save,prequalify,prepareSignature,sign"
                 >
                     <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z" />
@@ -778,6 +778,17 @@
                     </svg>
                     {{ __('forms.save') }}
                 </button>
+                @if (isset($serviceRequestId) && !$referralPrototypeEnabled)
+                    <button
+                        type="button"
+                        class="button-primary-outline px-4 py-2 text-sm"
+                        wire:click="prequalify"
+                        wire:loading.attr="disabled"
+                        wire:target="save,prequalify,prepareSignature,sign"
+                    >
+                        {{ __('referrals.prequalify') }}
+                    </button>
+                @endif
                 <button
                     type="submit"
                     class="button-primary px-4 py-2 text-sm"
@@ -785,7 +796,7 @@
                     @unless ($referralPrototypeEnabled)
                         :disabled="selectedProgram?.is_demo === true"
                     @endunless
-                    wire:target="save,prepareSignature,sign"
+                    wire:target="save,prequalify,prepareSignature,sign"
                 >
                     {{ __('encounters.referral_layout.create') }}
                 </button>

@@ -234,6 +234,46 @@ abstract class ClinicalRequestDraftForm extends BaseForm
     }
 
     /**
+     * Whether requests under the chosen medical program are issued only under a care plan.
+     *
+     * @return bool
+     */
+    public function isCarePlanRequired(): bool
+    {
+        return $this->programId !== '' && in_array($this->programId, $this->programsRequiringCarePlan(), true);
+    }
+
+    /**
+     * Rules of the medical program: a separate request cannot be issued under a program that requires a care plan.
+     *
+     * @return array
+     */
+    protected function programRules(): array
+    {
+        return [
+            'programId' => [
+                'nullable',
+                'uuid',
+                ...($this->programId !== '' && $this->basedOn === [] ? [Rule::notIn($this->programsRequiringCarePlan())] : []),
+            ],
+        ];
+    }
+
+    /**
+     * UUIDs of the medical programs whose requests are issued only under a care plan.
+     *
+     * @return list<string>
+     */
+    protected function programsRequiringCarePlan(): array
+    {
+        return dictionary()->medicalPrograms()
+            ->filter(static fn(array $program): bool => (bool) data_get($program, 'medical_program_settings.care_plan_required', false))
+            ->pluck('id')
+            ->values()
+            ->all();
+    }
+
+    /**
      * Rules of the period of the request.
      *
      * @return array

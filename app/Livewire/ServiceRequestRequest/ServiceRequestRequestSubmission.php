@@ -66,6 +66,7 @@ class ServiceRequestRequestSubmission extends Component
      */
     protected $listeners = [
         'sign-service-request-request' => 'openSigning',
+        'prequalify-service-request-request' => 'prequalify',
         'sync-service-request-request' => 'sync',
     ];
 
@@ -81,28 +82,28 @@ class ServiceRequestRequestSubmission extends Component
     }
 
     /**
-     * Check the draft with its medical program and open the signature modal.
+     * Check the draft with eHealth and open the signature modal.
      *
      * @param  string  $uuid
      * @return void
      */
     public function openSigning(string $uuid): void
     {
+        $this->showSignatureModal = $this->isReadyForSigning($uuid);
+    }
+
+    /**
+     * Check the draft with eHealth and tell the user that it can be issued.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function prequalify(string $uuid): void
+    {
         $this->showSignatureModal = false;
-        $serviceRequest = $this->findDraft($uuid);
 
-        if ($serviceRequest === null) {
-            Session::flash('error', __('referrals.draft_not_editable'));
-
-            return;
-        }
-
-        $this->fillForm($serviceRequest);
-        $activity = $this->draftActivity($serviceRequest);
-
-        if ($this->isSubmittable($activity) && $this->isQualified($activity)) {
-            $this->resetValidation();
-            $this->showSignatureModal = true;
+        if ($this->isReadyForSigning($uuid)) {
+            Session::flash('success', __('referrals.prequalify_passed'));
         }
     }
 
@@ -242,6 +243,33 @@ class ServiceRequestRequestSubmission extends Component
     }
 
     /**
+     * Whether the draft is complete and eHealth allows to issue it, flashing the reason when it is not.
+     *
+     * @param  string  $uuid
+     * @return bool
+     */
+    protected function isReadyForSigning(string $uuid): bool
+    {
+        $serviceRequest = $this->findDraft($uuid);
+
+        if ($serviceRequest === null) {
+            Session::flash('error', __('referrals.draft_not_editable'));
+
+            return false;
+        }
+
+        $this->fillForm($serviceRequest);
+        $activity = $this->draftActivity($serviceRequest);
+        $isReady = $this->isSubmittable($activity) && $this->isQualified($activity);
+
+        if ($isReady) {
+            $this->resetValidation();
+        }
+
+        return $isReady;
+    }
+
+    /**
      * Sign the payload with the key the user has given.
      *
      * @param  array  $payload
@@ -313,14 +341,17 @@ class ServiceRequestRequestSubmission extends Component
     /**
      * Check with eHealth that the medical program covers the service request, or the activity signed along with it:
      * eHealth cannot check a service request based on an activity it does not have yet.
-     * A transfer is checked even without a program, since eHealth checks the division along with it.
+     * Without a program, a transfer is still checked along with its division and a service request based on a signed
+     * activity is checked along with its care plan.
      *
      * @param  CarePlanActivity|null  $activity
      * @return bool
      */
     protected function isQualified(?CarePlanActivity $activity): bool
     {
-        if ($this->form->programId === '' && ($activity !== null || !$this->form->isTransferOfCare())) {
+        $isCheckedWithoutProgram = $activity === null && ($this->form->isTransferOfCare() || $this->form->basedOn !== []);
+
+        if ($this->form->programId === '' && !$isCheckedWithoutProgram) {
             return true;
         }
 

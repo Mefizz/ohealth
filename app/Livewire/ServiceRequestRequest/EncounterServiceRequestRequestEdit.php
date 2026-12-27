@@ -145,6 +145,18 @@ class EncounterServiceRequestRequestEdit extends EncounterServiceRequestRequestC
     }
 
     /**
+     * Store the draft and check with eHealth that it can be issued, without signing it.
+     *
+     * @return void
+     */
+    public function prequalify(): void
+    {
+        if ($this->storeDraft() !== null) {
+            $this->dispatch('prequalify-service-request-request', uuid: $this->form->uuid);
+        }
+    }
+
+    /**
      * Load the result of the submission and get back to the encounter once eHealth has created the service request.
      *
      * @return void

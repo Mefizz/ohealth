@@ -622,13 +622,29 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
 
         if ($request !== null) {
             if ($this->draftActivityId !== null && $this->draftActivityId !== $activity?->id) {
-                Repository::carePlanActivity()->deleteById($this->draftActivityId);
+                $this->deleteUnusedActivity($this->draftActivityId);
             }
 
             $this->draftActivityId = $activity?->id;
         }
 
         return $request;
+    }
+
+    /**
+     * Delete the draft of the activity no request is based on any more.
+     *
+     * @param  int  $activityId
+     * @return void
+     * @throws Throwable
+     */
+    protected function deleteUnusedActivity(int $activityId): void
+    {
+        $activity = CarePlanActivity::draftFor(Auth::user(), legalEntity())->find($activityId);
+
+        if ($activity !== null && !$activity->hasRequests()) {
+            Repository::carePlanActivity()->delete($activity);
+        }
     }
 
     /**

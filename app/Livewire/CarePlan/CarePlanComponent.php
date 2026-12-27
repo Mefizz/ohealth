@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan;
 
 use App\Core\Arr;
-use App\Core\BaseForm;
 use App\Enums\CarePlanStatus;
 use App\Enums\MedicalProgram\Type;
 use App\Enums\Person\ServiceRequestStatus;
@@ -23,7 +22,6 @@ use App\Services\MedicalEvents\DeviceProgramParticipationGuard;
 use App\Traits\InteractsWithApprovals;
 use Exception;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Lang;
@@ -49,12 +47,6 @@ abstract class CarePlanComponent extends Component
 
     #[Locked]
     public ?string $inpatientApprovalStatus = null;
-
-    public bool $showSignatureModal = false;
-    public string $actionType = '';
-
-    #[Locked]
-    public ?int $activityToSign = null;
 
     #[Locked]
     public array $dictionaries = [];
@@ -135,8 +127,6 @@ abstract class CarePlanComponent extends Component
         'product_reference' => '',
         'product_codeable_concept' => '',
     ];
-
-    public BaseForm $form;
 
     #[Locked]
     public array $availableConditions = [];
@@ -319,31 +309,6 @@ abstract class CarePlanComponent extends Component
         if (method_exists($this, 'refreshDeviceSelectionWarning')) {
             $this->refreshDeviceSelectionWarning();
         }
-    }
-
-    public function openSignatureModal(string $actionType, ?int $activityId = null): void
-    {
-        $this->authorizeCarePlanWrite();
-        if ($actionType === 'sign_activity') {
-            $this->authorizeCarePlanActivityWrite();
-        }
-        if ($this->guardTerminalCarePlanMutation()) {
-            return;
-        }
-
-        try {
-            $activity = $activityId ? $this->ownedActivity($activityId) : null;
-        } catch (ModelNotFoundException) {
-            Session::flash('error', __('care-plan.document_context_unavailable'));
-            $this->showSignatureModal = false;
-            $this->actionType = '';
-
-            return;
-        }
-
-        $this->actionType = $actionType;
-        $this->activityToSign = $activityId;
-        $this->showSignatureModal = true;
     }
 
     protected function currentCarePlanEmployee(): ?Employee

@@ -12,18 +12,6 @@ class CarePlanActivityPayloadTest extends TestCase
 {
     use DatabaseTransactions;
 
-    public function test_care_plan_activity_payload_contains_correct_daily_amount_code()
-    {
-        $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/activity.json')), true, flags: JSON_THROW_ON_ERROR);
-        $resource['detail']['kind'] = 'medication_request';
-        $resource['detail']['dailyAmount'] = ['value' => 5, 'system' => 'MEDICATION_UNIT', 'code' => 'MG'];
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-
-        $this->assertEquals(5, $payload['detail']['daily_amount']['value']);
-        $this->assertEquals('MEDICATION_UNIT', $payload['detail']['daily_amount']['system']);
-        $this->assertEquals('MG', $payload['detail']['daily_amount']['code']);
-    }
-
     public function test_ehealth_daily_amount_code_mismatch_error_translation()
     {
         $exception = new EHealthValidationException([

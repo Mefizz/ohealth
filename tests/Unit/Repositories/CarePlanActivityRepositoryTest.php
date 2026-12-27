@@ -17,59 +17,6 @@ class CarePlanActivityRepositoryTest extends TestCase
 {
     use BuildsCarePlanResponses;
 
-    public function test_device_request_quantity_is_integer_in_payload(): void
-    {
-        $resource = $this->fixture();
-        $resource['detail']['kind'] = 'device_request';
-        $resource['detail']['quantity']['value'] = 1;
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-        $this->assertIsInt($payload['detail']['quantity']['value']);
-        $this->assertSame(1, $payload['detail']['quantity']['value']);
-    }
-
-    public function test_device_payload_requires_an_explicit_product_variant(): void
-    {
-        $resource = $this->fixture();
-        $resource['detail']['productCodeableConcept'] = ['coding' => [['system' => 'synthetic/classification', 'code' => 'TEST']]];
-        $this->expectException(ValidationException::class);
-        \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-    }
-
-    public function test_precise_activity_schedule_is_not_rebuilt_during_signing(): void
-    {
-        $resource = $this->fixture();
-        $resource['detail']['scheduledPeriod']['start'] = '2026-06-25T16:33:00.123456Z';
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-        $this->assertSame('2026-06-25T16:33:00.123456Z', $payload['detail']['scheduled_period']['start']);
-    }
-
-    public function test_payload_author_comes_from_the_activity_not_the_current_session(): void
-    {
-        $resource = $this->fixture();
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-        $this->assertSame($resource['author'][0]['identifier']['value'], $payload['author'][0]['identifier']['value']);
-        $this->assertCount(2, $payload['author']);
-    }
-
-    public function test_payload_rejects_an_activity_without_an_author(): void
-    {
-        $resource = $this->fixture();
-        $resource['author'] = [];
-        $this->expectException(ValidationException::class);
-        \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-    }
-
-    public function test_create_content_excludes_server_fields_and_preserves_false(): void
-    {
-        $resource = $this->fixture();
-        $resource['insertedAt'] = '2026-06-25T18:14:41.040000Z';
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-        $this->assertArrayNotHasKey('inserted_at', $payload);
-        $this->assertArrayNotHasKey('remaining_quantity', $payload['detail']);
-        $this->assertArrayNotHasKey('outcome_reference', $payload);
-        $this->assertFalse($payload['detail']['do_not_perform']);
-    }
-
     public function test_response_with_an_author_object_instead_of_the_documented_list_is_rejected(): void
     {
         $raw = $this->activityResponseData($this->fixture());

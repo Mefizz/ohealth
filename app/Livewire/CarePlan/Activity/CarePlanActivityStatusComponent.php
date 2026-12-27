@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan\Activity;
 
 use App\Classes\eHealth\EHealthResponse;
+use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Jobs\RemoteEHealthLinksProcessing;
@@ -72,40 +73,41 @@ abstract class CarePlanActivityStatusComponent extends Component
      * which is followed until it is finished.
      *
      * @param  CarePlanActivity  $activity
-     * @param  array{status: string, statusReason: array, outcomeCodeableConcept?: list<array>}  $changes
+     * @param  array{status: string, statusReason?: array, outcomeCodeableConcept?: list<array>}  $changes
      * @param  callable(): EHealthResponse  $send
-     * @return void
+     * @return JobStatus Pending while eHealth processes the change
      */
-    protected function submitStatus(CarePlanActivity $activity, array $changes, callable $send): void
+    protected function submitStatus(CarePlanActivity $activity, array $changes, callable $send): JobStatus
     {
         try {
             $result = RemoteEHealthLinksProcessing::submitOperation($activity, $changes, $send);
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while changing the status of a care plan activity');
-            $this->dispatch('care-plan-activity-updated');
 
-            return;
+            return JobStatus::FAILED;
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
-            $this->dispatch('care-plan-activity-updated');
 
-            return;
+            return JobStatus::FAILED;
         } catch (Throwable $exception) {
             $this->handleDatabaseErrors($exception, 'Submitted change of an activity is not stored', __('care-plan.unexpected_error'));
 
-            return;
+            return JobStatus::FAILED;
         }
 
         if ($result === null) {
             Session::flash('info', __('care-plan.submission_pending'));
-        } else {
-            Session::flash(
-                'success',
-                __($changes['status'] === CarePlanActivity::STATUS_CANCELLED ? 'care-plan.activity_cancelled' : 'care-plan.activity_completed'),
-            );
+
+            return JobStatus::PENDING;
         }
 
-        $this->dispatch('care-plan-activity-updated');
+        Session::flash('success', match ($changes['status']) {
+            CarePlanActivity::STATUS_SCHEDULED => __('care-plan.activity_signed'),
+            CarePlanActivity::STATUS_CANCELLED => __('care-plan.activity_cancelled'),
+            CarePlanActivity::STATUS_COMPLETED => __('care-plan.activity_completed'),
+        });
+
+        return JobStatus::PROCESSED;
     }
 
     /**

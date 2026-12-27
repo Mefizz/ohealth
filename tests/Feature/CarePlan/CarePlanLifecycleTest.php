@@ -15,6 +15,7 @@ use App\Repositories\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\TestCase;
 
@@ -22,6 +23,7 @@ use Illuminate\Support\Str;
 
 class CarePlanLifecycleTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use \Tests\Concerns\CreatesFhirCarePlans;
 
     use DatabaseTransactions;
@@ -353,21 +355,15 @@ class CarePlanLifecycleTest extends TestCase
         $activitySummaryResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockActivityApi->shouldReceive('getSummary')->andReturn($activitySummaryResponse);
 
-        // Mock sync response showing plan is now ACTIVE
-        $syncResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $syncResponse->shouldReceive('getData', 'validate')->andReturn([[
-            'uuid' => $carePlanUuid,
-            'status' => 'active',
-            'title' => 'Test Plan',
-            'period' => ['start' => now()->toIso8601String()],
-            'terms_of_service' => ['coding' => [['code' => 'OUTPATIENT']]]
-        ]]);
-        $syncResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockCarePlanApi->shouldReceive('getBySearchParams')->andReturn($syncResponse);
+        // The plan eHealth returns after signing is now ACTIVE
+        $planResource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
+        $detailsResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
+        $detailsResponse->shouldReceive('validate')->andReturn($this->carePlanDetails([...$planResource, 'id' => $carePlanUuid, 'status' => 'active']));
+        $mockCarePlanApi->shouldReceive('getDetails')->once()->andReturn($detailsResponse);
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
+        Livewire::test(\App\Livewire\CarePlan\Activity\CarePlanActivitySubmission::class, ['carePlanId' => $carePlan->id])
+            ->call('open', $activity->id)
             ->set('form.knedp', '1.2.3.4')
-            ->call('openSignatureModal', 'sign_activity', $activity->id)
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
 
@@ -794,74 +790,6 @@ class CarePlanLifecycleTest extends TestCase
             ->assertSet('selectedProgram', '')
             ->assertSet('activityForm.program', '')
             ->assertSee(__('care-plan.without_medical_program'));
-    }
-
-    public function test_draft_activity_can_be_deleted(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Delete Draft Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'draft',
-            'kind' => 'medication_request',
-            'product_reference' => '008d4cbd-beb0-4e56-8b3a-5e472c54d93b',
-            'program' => '1318eabc-1a1a-42f6-8450-61e11c19eede',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('confirmDeleteActivity', $activity->id)
-            ->assertSet('confirmingActivityDeletion', true)
-            ->assertSet('activityToDelete', $activity->id)
-            ->call('deleteActivity', $activity->id)
-            ->assertSet('confirmingActivityDeletion', false)
-            ->assertSet('activityToDelete', null);
-
-        $this->assertDatabaseMissing('care_plan_activities', ['id' => $activity->id]);
-    }
-
-    public function test_scheduled_activity_cannot_be_deleted(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'No Delete Scheduled Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'scheduled',
-            'kind' => 'medication_request',
-            'product_reference' => '008d4cbd-beb0-4e56-8b3a-5e472c54d93b',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('deleteActivity', $activity->id);
-
-        $this->assertFhirActivityStored(['id' => $activity->id]);
     }
 
     public function test_edit_activity_sets_selected_program_for_program_change(): void

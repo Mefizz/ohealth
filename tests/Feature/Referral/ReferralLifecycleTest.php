@@ -741,23 +741,18 @@ class ReferralLifecycleTest extends TestCase
         $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
         $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => $activityUuid, 'status' => 'scheduled']);
         $mockActivityApi->shouldReceive('create')->once()->andReturn($activityCreateResponse);
+        $qualification = Mockery::mock(EHealthResponse::class);
+        $qualification->shouldReceive('validate')->andReturn(new \App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany());
+        $mockActivityApi->shouldReceive('prequalify')->once()->andReturn($qualification);
         $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $mockGuard = Mockery::mock(\App\Services\MedicalEvents\DeviceProgramParticipationGuard::class);
-        $mockGuard->shouldReceive('resolveParticipatingProgramIds')->andReturn([$programId]);
-        $mockGuard->shouldReceive('assess')->andReturn(new \App\Dto\MedicalEvents\DeviceActivityReadinessAssessment([], []));
-        $this->instance(\App\Services\MedicalEvents\DeviceProgramParticipationGuard::class, $mockGuard);
 
         $mockSignatureService = Mockery::mock(SignatureProvider::class);
         $mockSignatureService->shouldReceive('signData')->andReturn('mock-base64-signature');
         $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
         $this->instance(SignatureProvider::class, $mockSignatureService);
 
-        Livewire::test(CarePlanActivityShow::class, [
-            'carePlan' => $carePlan,
-            'activity' => $draftDeviceActivity,
-        ])
-            ->call('openSignatureModal', 'sign_activity', $draftDeviceActivity->id)
+        Livewire::test(\App\Livewire\CarePlan\Activity\CarePlanActivitySubmission::class, ['carePlanId' => $carePlan->id])
+            ->call('open', $draftDeviceActivity->id)
             ->set('form.knedp', 'acsk_test')
             ->call('sign', base64_encode('key-container'), '12345678')
             ->assertSet('showSignatureModal', false);

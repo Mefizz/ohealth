@@ -814,7 +814,7 @@ class CarePlanShowActionsTest extends TestCase
         $component->set('activityForm.description', 'Updated before signing')
             ->call('saveActivityAndSign')->assertHasNoErrors()
             ->assertSet('activityForm.id', $activityId)
-            ->set('showSignatureModal', false)
+            ->assertDispatched('sign-care-plan-activity', activityId: $activityId)
             ->set('activityForm.description', 'Updated after closing KEP')
             ->call('saveActivity')->assertHasNoErrors()
             ->assertSet('activityForm.id', $activityId);

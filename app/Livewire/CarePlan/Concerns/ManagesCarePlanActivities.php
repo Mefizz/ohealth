@@ -24,15 +24,9 @@ use InvalidArgumentException;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Throwable;
-use UnitEnum;
 
 trait ManagesCarePlanActivities
 {
-    public bool $confirmingActivityDeletion = false;
-
-    #[Locked]
-    public ?int $activityToDelete = null;
-
     #[Locked]
     public string $deviceSelectionWarning = '';
 
@@ -259,60 +253,6 @@ trait ManagesCarePlanActivities
         $this->loadMedicalDeviceSearchResults();
     }
 
-    public function confirmDeleteActivity(int $activityId): void
-    {
-        $this->authorizeCarePlanActivityWrite();
-        if ($this->guardTerminalCarePlanMutation()) {
-            return;
-        }
-
-        $this->activityToDelete = $activityId;
-        $this->confirmingActivityDeletion = true;
-    }
-
-    public function cancelDeleteActivity(): void
-    {
-        $this->confirmingActivityDeletion = false;
-        $this->activityToDelete = null;
-    }
-
-    public function deleteActivity(int $activityId, CarePlanActivityRepository $repository): void
-    {
-        $this->authorizeCarePlanActivityWrite();
-        $activity = $repository->findById($activityId);
-        if (!$activity || $activity->carePlanId !== $this->carePlan->id) {
-            Session::flash('error', __('care-plan.activity_not_found'));
-            $this->cancelDeleteActivity();
-
-            return;
-        }
-
-        $statusVal = $activity->status instanceof UnitEnum
-            ? $activity->status->value
-            : $activity->status;
-        $activityStatus = strtolower(is_array($statusVal)
-            ? ($statusVal['coding'][0]['code'] ?? ($statusVal['text'] ?? ''))
-            : (string) $statusVal);
-
-        if ($activityStatus !== CarePlanStatus::DRAFT->value) {
-            Session::flash('error', __('care-plan.activity_delete_only_draft'));
-            $this->cancelDeleteActivity();
-
-            return;
-        }
-
-        if (!$repository->deleteById($activityId)) {
-            Session::flash('error', __('care-plan.activity_delete_has_referrals'));
-            $this->cancelDeleteActivity();
-
-            return;
-        }
-
-        $this->cancelDeleteActivity();
-        Session::flash('success', __('care-plan.activity_deleted'));
-        $this->refreshCarePlan();
-    }
-
     public function saveActivity(CarePlanActivityRepository $repository): void
     {
         $this->persistActivityDraft($repository, andSign: false);
@@ -337,7 +277,7 @@ trait ManagesCarePlanActivities
             $activity = $this->ownedActivity((int) $this->activityForm['id']);
             $usesAlternativeSchedule = $activity->scheduledTiming !== null || $activity->scheduledString !== null;
             if ($activity->status !== CarePlanStatus::DRAFT->value) {
-                Session::flash('error', __('care-plan.activity_delete_only_draft'));
+                Session::flash('error', __('care-plan.activity_draft_unavailable'));
 
                 return;
             }
@@ -622,7 +562,7 @@ trait ManagesCarePlanActivities
         $this->dispatch('close-drawers');
 
         if ($andSign) {
-            $this->openSignatureModal('sign_activity', $activityId);
+            $this->dispatch('sign-care-plan-activity', activityId: $activityId);
         }
     }
 
@@ -1472,21 +1412,5 @@ trait ManagesCarePlanActivities
         }
 
         return null;
-    }
-
-    protected function getDeviceSignReadinessWarning(CarePlanActivity $activity): ?string
-    {
-        if (!str_contains(strtolower((string) $activity->kind), 'device')) {
-            return null;
-        }
-
-        $assessment = app(DeviceProgramParticipationGuard::class)
-            ->assess($this->carePlan, $activity, legalEntity());
-
-        if ($assessment->warnings !== []) {
-            $this->deviceParticipationWarning = implode(' ', $assessment->warnings);
-        }
-
-        return $assessment->blockingMessage();
     }
 }

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Activity\Show;
 
-use App\Classes\eHealth\EHealth;
 use App\Livewire\CarePlan\CarePlanComponent;
 use App\Livewire\CarePlan\Concerns\CarePlanManager;
 use App\Models\CarePlan;
@@ -122,12 +121,6 @@ class CarePlanActivityShow extends CarePlanComponent
 
             return $grounds[str_replace('_', '', strtolower($type))][$uuid]['name'] ?? $reference;
         })->all();
-    }
-
-    protected function getDeviceSignReadinessWarning(CarePlanActivity $activity): ?string
-    {
-        // Validation delegated to eHealth API during signing to avoid overengineering guard checks.
-        return null;
     }
 
     protected function resolveActivityProductLabel(CarePlanActivity $activity): string

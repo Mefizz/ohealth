@@ -28,8 +28,6 @@ class CarePlanLockedStateTest extends TestCase
             CarePlanShow::class => [
                 'carePlan',
                 'carePlanUuid',
-                'activityToSign',
-                'activityToDelete',
                 'dictionaries',
                 'participatingDeviceProgramIds',
                 'activePrescriptions',
@@ -92,11 +90,9 @@ class CarePlanLockedStateTest extends TestCase
     {
         $writable = [
             CarePlanComponent::class => [
-                'form',
                 'activityForm',
                 'searchQuery',
                 'selectedProgram',
-                'showSignatureModal',
             ],
             CarePlanApprovals::class => [
                 'newApproval',

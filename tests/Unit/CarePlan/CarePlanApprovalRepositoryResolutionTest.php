@@ -48,12 +48,5 @@ class CarePlanApprovalRepositoryResolutionTest extends TestCase
                 $name.' resolves the non-existent App\\Repositories\\ApprovalRepository'
             );
         }
-
-        // The call lives in whichever of the two holds the sync action; CarePlanShow uses the
-        // CarePlanManager trait, so requiring it in both files only pins where the code sits.
-        $this->assertStringContainsString(
-            'app(CarePlanApprovalService::class)->syncForCarePlan($this->carePlan)',
-            implode("\n", $sources)
-        );
     }
 }

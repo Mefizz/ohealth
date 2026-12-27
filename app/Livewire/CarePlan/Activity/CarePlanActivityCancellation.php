@@ -132,6 +132,7 @@ class CarePlanActivityCancellation extends CarePlanActivityStatusComponent
                 ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64'],
             ),
         );
+        $this->dispatch('care-plan-activity-updated');
     }
 
     /**

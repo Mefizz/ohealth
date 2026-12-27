@@ -703,7 +703,7 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="openSignatureModal('sign_activity', {{ $activity->id }})"
+                                                    wire:click="$dispatch('sign-care-plan-activity', { activityId: {{ $activity->id }} })"
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('check', 'w-5 h-5 text-gray-500')
@@ -712,7 +712,7 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="confirmDeleteActivity({{ $activity->id }})"
+                                                    wire:click="$dispatch('delete-care-plan-activity', { activityId: {{ $activity->id }} })"
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('trash', 'w-5 h-5 text-gray-500')
@@ -813,6 +813,14 @@
         @endcan
 
         @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-activity-submission
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-submission-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-deletion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-deletion-' . $carePlan->id"
+            />
             <livewire:care-plan.activity.care-plan-activity-cancellation
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-activity-cancellation-' . $carePlan->id"
@@ -822,8 +830,6 @@
                 :key="'care-plan-activity-completion-' . $carePlan->id"
             />
         @endcan
-
-        @include('components.signature-modal', ['method' => 'sign'])
 
         @if ($isPolling)
             <div wire:poll.3s.keep-alive="checkApprovalJobStatus" class="hidden"></div>
@@ -865,33 +871,5 @@
         @include('livewire.care-plan.parts.modals.medical-devices-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-search-drawer')
         @include('livewire.care-plan.parts.modals.medical-device-form-drawer')
-
-        <x-confirmation-modal wire:model.live="confirmingActivityDeletion">
-            <x-slot name="title">{{ __('care-plan.confirm_delete_activity_title') }}</x-slot>
-
-            <x-slot name="content">{{ __('care-plan.confirm_delete_activity') }}</x-slot>
-
-            <x-slot name="footer">
-                <button
-                    type="button"
-                    class="button-minor"
-                    wire:click="cancelDeleteActivity"
-                    wire:loading.attr="disabled"
-                >
-                    {{ __('forms.cancel') }}
-                </button>
-
-                @if ($activityToDelete)
-                    <button
-                        type="button"
-                        class="button-danger ms-3"
-                        wire:click="deleteActivity({{ $activityToDelete }})"
-                        wire:loading.attr="disabled"
-                    >
-                        {{ __('forms.delete') }}
-                    </button>
-                @endif
-            </x-slot>
-        </x-confirmation-modal>
     </div>
 </x-layouts.patient>

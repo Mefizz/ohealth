@@ -397,8 +397,7 @@ class CarePlanActivityValidationsTest extends TestCase
             ->assertSee('Тестова система контролю глюкози')
             ->assertSee('UUID: '.$deviceUuid);
 
-        $resource = app(\App\Repositories\CarePlanActivityRepository::class)->getResource($activity->id);
-        $payload = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
+        $payload = objectMapper()->map($activity->fresh(), \App\Dto\CarePlanActivity\Ehealth::class)->toArray();
         $decoded = json_decode(json_encode($payload, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame(1, $decoded['detail']['quantity']['value']);
         $this->assertSame($deviceUuid, $decoded['detail']['product_reference']['identifier']['value']);

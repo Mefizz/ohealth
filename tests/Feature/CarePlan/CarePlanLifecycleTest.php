@@ -389,63 +389,6 @@ class CarePlanLifecycleTest extends TestCase
         ]);
     }
 
-    public function test_create_medication_activity_with_program_and_linked_grounds(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Medication Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $condition = \App\Models\MedicalEvents\Sql\Condition::first();
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        $medicationId = '02b5e4de-22ec-429d-81f2-8faf44bd8c92';
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'medication_request')
-            ->set('selectedProgram', 'program-id')
-            ->set('activityForm.program', 'program-id')
-            ->call('selectProduct', [
-                'id' => $medicationId,
-                'name' => 'Aspirin',
-                'ingredients' => [
-                    ['dosage' => ['denumerator_unit' => 'PIECE']],
-                ],
-            ], 'medication_request')
-            ->set('activityForm.product_reference', $medicationId)
-            ->set('activityForm.quantity_system', 'MEDICATION_UNIT')
-            ->set('activityForm.quantity_code', 'PIECE')
-            ->call('addLinkedGround', 'Condition', $condition->uuid)
-            ->set('activityForm.quantity', 30)
-            ->set('activityForm.daily_amount', 1.5)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => $medicationId,
-            'program' => 'program-id',
-            'quantity' => 30,
-        ]);
-    }
-
     public function test_create_device_activity_with_positive_quantity_validation(): void
     {
         $this->actingAs($this->user);
@@ -702,27 +645,6 @@ class CarePlanLifecycleTest extends TestCase
             'title' => 'Signed Updated Plan',
             'terms_of_service' => 'OUTPATIENT',
         ]);
-    }
-
-    public function test_init_medication_activity_form_sets_default_program_for_search(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Program Default Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'medication_request')
-            ->assertSet('selectedProgram', '1318eabc-1a1a-42f6-8450-61e11c19eede')
-            ->assertSet('activityForm.program', '1318eabc-1a1a-42f6-8450-61e11c19eede');
     }
 
     public function test_init_device_activity_form_leaves_program_empty(): void

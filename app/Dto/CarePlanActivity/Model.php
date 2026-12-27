@@ -113,6 +113,7 @@ class Model
     public ?QuantityModel $quantity = null;
 
     #[Map(source: '[detail][daily_amount]', if: new SourceClass(CarePlanActivityDetails::class), transform: [QuantityModel::class, 'map'])]
+    #[Map(source: 'uuid', if: new SourceClass(CarePlanActivityDraftForm::class), transform: [self::class, 'dailyAmountOfDraft'])]
     public ?QuantityModel $dailyAmount = null;
 
     #[Map(source: '[detail][remaining_quantity]', if: new SourceClass(CarePlanActivityDetails::class), transform: [QuantityModel::class, 'map'])]
@@ -356,6 +357,18 @@ class Model
             'system' => $form->quantitySystem,
             'code' => $form->quantityCode,
         ]);
+    }
+
+    /**
+     * Daily amount of the draft in the units of its quantity, null when the draft has none.
+     *
+     * @param  string  $uuid
+     * @param  CarePlanActivityDraftForm  $form
+     * @return QuantityModel|null
+     */
+    public static function dailyAmountOfDraft(string $uuid, CarePlanActivityDraftForm $form): ?QuantityModel
+    {
+        return self::quantityOfDraft($form->plannedDailyAmount(), $form);
     }
 
     /**

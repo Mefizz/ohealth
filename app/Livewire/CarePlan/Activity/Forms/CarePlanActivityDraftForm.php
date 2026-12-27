@@ -109,6 +109,16 @@ abstract class CarePlanActivityDraftForm extends Form
     abstract public function activityKind(): CarePlanActivityKind;
 
     /**
+     * Quantity of the product planned for a day, null when the kind of the activity has none.
+     *
+     * @return int|float|string|null
+     */
+    public function plannedDailyAmount(): int|float|string|null
+    {
+        return null;
+    }
+
+    /**
      * Bind the activity to the care plan it is added to.
      *
      * @param  CarePlan  $carePlan

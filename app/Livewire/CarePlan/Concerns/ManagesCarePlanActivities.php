@@ -72,13 +72,11 @@ trait ManagesCarePlanActivities
             'kind' => $kind,
             'program' => $this->selectedProgram,
             'quantity' => '1',
-            'quantity_system' => str_contains(strtolower($kind), 'medication')
-                ? 'MEDICATION_UNIT'
-                : (str_contains(strtolower($kind), 'device') ? 'device_unit' : 'SERVICE_UNIT'),
-            'quantity_code' => str_contains(strtolower($kind), 'device') ? '' : 'PIECE',
-            'daily_amount' => str_contains(strtolower($kind), 'medication') ? '1' : '',
-            'daily_amount_system' => str_contains(strtolower($kind), 'medication') ? 'MEDICATION_UNIT' : '',
-            'daily_amount_code' => str_contains(strtolower($kind), 'medication') ? 'PIECE' : '',
+            'quantity_system' => 'device_unit',
+            'quantity_code' => '',
+            'daily_amount' => '',
+            'daily_amount_system' => '',
+            'daily_amount_code' => '',
             'reason_code' => '',
             'reason_reference' => '',
             'goal' => '',
@@ -124,22 +122,7 @@ trait ManagesCarePlanActivities
         if (!empty($activity->productReference)) {
             try {
                 $kindLower = strtolower($this->activityForm['kind']);
-                if (str_contains($kindLower, 'medication')) {
-                    $programId = $this->activityForm['program'] ?? $activity->program;
-                    $filters = ['innm_dosage_id' => $activity->productReference];
-                    if (!empty($programId)) {
-                        $filters['medical_program_id'] = $programId;
-                    }
-                    $response = EHealth::drug()->getMany($filters);
-                    $data = $response->getData();
-                    if (empty($data)) {
-                        $response = EHealth::drug()->getMany(['innm_id' => $activity->productReference]);
-                        $data = $response->getData();
-                    }
-                    if (!empty($data)) {
-                        $this->selectedProduct = $data[0];
-                    }
-                } elseif (str_contains($kindLower, 'device')) {
+                if (str_contains($kindLower, 'device')) {
                     $programId = $this->activityForm['program'] ?? $activity->program;
                     $filters = !empty($programId) ? ['medical_program_id' => $programId] : [];
                     $reference = (string) $activity->productReference;
@@ -182,18 +165,9 @@ trait ManagesCarePlanActivities
 
         $kindLower = strtolower($this->activityForm['kind']);
         $this->selectedProgram = $activity->program ?? '';
-        if ($this->selectedProgram === '') {
-            $this->selectedProgram = match (true) {
-                str_contains($kindLower, 'medication') => $this->resolveMedicationProgramId() ?? '',
-                // Keep empty for devices — program is optional.
-                default => '',
-            };
-        }
         $this->activityForm['program'] = $this->selectedProgram;
 
-        if (str_contains($kindLower, 'medication')) {
-            $this->showMedicationFormDrawer = true;
-        } elseif (str_contains($kindLower, 'device')) {
+        if (str_contains($kindLower, 'device')) {
             $this->showMedicalDeviceFormDrawer = true;
         }
     }
@@ -273,9 +247,7 @@ trait ManagesCarePlanActivities
             }
         }
         $kindLower = strtolower((string) ($this->activityForm['kind'] ?? ''));
-        if (str_contains($kindLower, 'medication')) {
-            $this->activityForm['program'] = $this->resolveMedicationProgramId();
-        } elseif (str_contains($kindLower, 'device')) {
+        if (str_contains($kindLower, 'device')) {
             // Keep explicit empty — do not auto-pick a default device program.
             $this->activityForm['program'] = filled($this->selectedProgram) ? $this->selectedProgram : null;
         } elseif (!empty($this->selectedProgram)) {
@@ -319,11 +291,6 @@ trait ManagesCarePlanActivities
             } else {
                 $rules['activityForm.product_codeable_concept'] = 'nullable|string|required_without:activityForm.product_reference';
             }
-        }
-
-        if (str_contains($kindLower, 'medication')) {
-            $rules['activityForm.daily_amount'] = 'required|numeric|min:0.01';
-            $rules['activityForm.quantity_code'] = 'required|string';
         }
 
         $activityValidation = app(CarePlanActivityValidationService::class);
@@ -376,60 +343,6 @@ trait ManagesCarePlanActivities
             $this->addError('activityForm.scheduled_period_start', $periodError);
 
             return;
-        }
-
-        if (str_contains($kindLower, 'medication')) {
-            $product = $this->selectedProduct;
-
-            if (empty($product) && !empty($this->activityForm['product_reference'])) {
-                try {
-                    $response = EHealth::drug()->getMany(['innm_dosage_id' => $this->activityForm['product_reference']]);
-                    $data = $response->getData();
-                    if (empty($data)) {
-                        $response = EHealth::drug()->getMany(['innm_id' => $this->activityForm['product_reference']]);
-                        $data = $response->getData();
-                    }
-                    if (!empty($data)) {
-                        $product = $data[0];
-                    }
-                } catch (Throwable $e) {
-                    // ignore
-                }
-            }
-
-            if (!empty($product)) {
-                $expectedUnit = $this->resolveMedicationDenumeratorUnit($product);
-                $quantityCode = strtoupper((string) ($validated['activityForm']['quantity_code'] ?? ''));
-                if ($quantityCode !== strtoupper($expectedUnit)) {
-                    $message = __('care-plan.medication_unit_mismatch', ['unit' => $expectedUnit]);
-                    Session::flash('error', $message);
-                    $this->addError('activityForm.quantity_code', $message);
-
-                    return;
-                }
-
-                $packageStep = (float) ($product['packages'][0]['package_min_qty'] ?? 0);
-                if ($packageStep <= 0) {
-                    $packageStep = (float) ($product['packages'][0]['package_qty'] ?? 0);
-                }
-                $quantity = (float) ($validated['activityForm']['quantity'] ?? 0);
-                if ($packageStep > 0) {
-                    $quotient = $quantity / $packageStep;
-                    if (abs($quotient - round($quotient)) > 1e-6) {
-                        $message = __('care-plan.medication_qty_packaging', ['count' => $packageStep]);
-                        Session::flash('error', $message);
-                        $this->addError('activityForm.quantity', $message);
-
-                        return;
-                    }
-                }
-            } elseif (!empty($this->activityForm['product_reference'])) {
-                $message = __('Не вдалося перевірити одиниці виміру препарату. Будь ласка, знайдіть і оберіть препарат зі списку ще раз.');
-                Session::flash('error', $message);
-                $this->addError('activityForm.quantity_code', $message);
-
-                return;
-            }
         }
 
         if (str_contains($kindLower, 'device') && !empty($this->selectedProduct)) {
@@ -485,23 +398,13 @@ trait ManagesCarePlanActivities
         $reasonReferences = collect($this->linkedGrounds)->map(fn ($g) => $g['type'] . '/' . $g['uuid'])->toArray();
 
         $program = !empty($validated['activityForm']['program']) ? $validated['activityForm']['program'] : null;
-        if (str_contains(strtolower($validated['activityForm']['kind']), 'medication') && empty($program)) {
-            $program = $this->resolveMedicationProgramId();
-        }
         // Device program stays null when intentionally omitted (Encounter based_on path).
-
-        $medicationUnit = str_contains($kindLower, 'medication')
-            ? ($validated['activityForm']['quantity_code'] ?? null)
-            : null;
 
         $activityData = [
             'kind' => $validated['activityForm']['kind'],
             'quantity' => !empty($validated['activityForm']['quantity']) ? $validated['activityForm']['quantity'] : null,
             'quantity_system' => !empty($validated['activityForm']['quantity_system']) ? $validated['activityForm']['quantity_system'] : null,
             'quantity_code' => !empty($validated['activityForm']['quantity_code']) ? $validated['activityForm']['quantity_code'] : null,
-            'daily_amount' => !empty($validated['activityForm']['daily_amount']) ? $validated['activityForm']['daily_amount'] : null,
-            'daily_amount_system' => $medicationUnit ? 'MEDICATION_UNIT' : null,
-            'daily_amount_code' => $medicationUnit,
             'description' => !empty($validated['activityForm']['description']) ? $validated['activityForm']['description'] : null,
             'product_reference' => !empty($validated['activityForm']['product_reference']) ? $validated['activityForm']['product_reference'] : null,
             'product_reference_type' => $this->activityForm['product_reference_type'] ?? null,
@@ -547,32 +450,6 @@ trait ManagesCarePlanActivities
 
         if ($andSign) {
             $this->dispatch('sign-care-plan-activity', activityId: $activityId);
-        }
-    }
-
-    public function searchMedications(): void
-    {
-        if (empty($this->searchQuery)) {
-            $this->searchResults = [];
-
-            return;
-        }
-
-        try {
-            $filters = [
-                'innm_name' => $this->searchQuery,
-                'page' => $this->searchPage,
-                'page_size' => 15,
-            ];
-
-            $filters['medical_program_id'] = $this->resolveMedicationProgramId();
-
-            $response = EHealth::drug()->getMany($filters);
-
-            $this->searchResults = $response->getData();
-        } catch (Exception $e) {
-            Log::error("Failed to search medications: " . $e->getMessage());
-            $this->searchResults = [];
         }
     }
 
@@ -1016,23 +893,7 @@ trait ManagesCarePlanActivities
             $this->activityForm['product_reference'] = $product['id'] ?? $product['uuid'] ?? $product['code'] ?? '';
         }
 
-        if ($kind === 'medication_request') {
-            $unit = $this->resolveMedicationDenumeratorUnit($product);
-            $this->activityForm['quantity_system'] = 'MEDICATION_UNIT';
-            $this->activityForm['quantity_code'] = $unit;
-            $this->activityForm['daily_amount_system'] = 'MEDICATION_UNIT';
-            $this->activityForm['daily_amount_code'] = $unit;
-            $this->activityForm['program'] = $this->resolveMedicationProgramId();
-
-            $packageQuantity = (float) ($product['packages'][0]['package_min_qty'] ?? 0);
-            if ($packageQuantity <= 0) {
-                $packageQuantity = (float) ($product['packages'][0]['package_qty'] ?? 0);
-            }
-            $this->activityForm['quantity'] = (string) ($packageQuantity > 0 ? $packageQuantity : 1);
-
-            $this->showMedicationSearchDrawer = false;
-            $this->showMedicationFormDrawer = true;
-        } elseif ($kind === 'device_request') {
+        if ($kind === 'device_request') {
             $this->activityForm['quantity_system'] = 'device_unit';
             $packaging = $product['packaging'] ?? null;
             $packagingUnit = is_array($packaging) && !empty($packaging['packaging_unit'])
@@ -1156,21 +1017,6 @@ trait ManagesCarePlanActivities
         }
     }
 
-    protected function resolveMedicationDenumeratorUnit(array $product): string
-    {
-        $ingredients = $product['ingredients'] ?? [];
-        if (is_array($ingredients)) {
-            foreach ($ingredients as $ingredient) {
-                $unit = $ingredient['dosage']['denumerator_unit'] ?? null;
-                if (!empty($unit)) {
-                    return (string) $unit;
-                }
-            }
-        }
-
-        return (string) ($product['innm_dosage_form'] ?? 'PIECE');
-    }
-
     protected function syncDeviceProductReferenceFromSelection(): void
     {
         if (empty($this->selectedProduct)) {
@@ -1223,11 +1069,6 @@ trait ManagesCarePlanActivities
         }
     }
 
-    protected function resolveMedicationProgramId(): ?string
-    {
-        return MedicationProgramPicker::resolve($this->selectedProgram);
-    }
-
     protected function resolveDeviceProgramId(): ?string
     {
         // Empty means an intentional device request without medical program.
@@ -1261,14 +1102,6 @@ trait ManagesCarePlanActivities
         $this->linkedGrounds = [];
         $this->deviceSelectionWarning = '';
         $this->selectedProgram = '';
-
-        $kindLower = strtolower($kind);
-        $this->selectedProgram = match (true) {
-            str_contains($kindLower, 'medication') => $this->resolveMedicationProgramId() ?? '',
-            // Device program starts empty so the user can choose one or leave none.
-            str_contains($kindLower, 'device') => '',
-            default => '',
-        };
     }
 
     protected function resolveDeviceClassificationCode(array $device): ?string
@@ -1335,7 +1168,6 @@ trait ManagesCarePlanActivities
 
         foreach ([
             $this->dictionaries['medical_programs'][$programId] ?? null,
-            $this->dictionaries['medical_programs_medication'][$programId] ?? null,
             $this->dictionaries['medical_programs_device'][$programId] ?? null,
         ] as $candidate) {
             // UI dictionaries often store id => name (string); only accept full program payloads.

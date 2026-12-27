@@ -97,6 +97,14 @@
                     >
                         {{ __('forms.edit') }}
                     </button>
+                @elseif ($activity->resolvedKind() === CarePlanActivityKind::MEDICATION_REQUEST->value)
+                    <button
+                        type="button"
+                        class="button-minor"
+                        wire:click="$dispatch('edit-care-plan-medication-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.edit') }}
+                    </button>
                 @else
                     <a
                         href="{{ route('care-plans.show', [legalEntity(), $carePlan->id, 'edit_activity' => $activity->id]) }}"
@@ -183,6 +191,10 @@
             <livewire:care-plan.activity.care-plan-service-activity
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-service-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-medication-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-medication-activity-' . $carePlan->id"
             />
             <livewire:care-plan.activity.care-plan-activity-submission
                 :care-plan-id="$carePlan->id"

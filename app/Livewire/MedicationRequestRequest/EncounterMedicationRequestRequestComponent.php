@@ -20,7 +20,6 @@ use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Repositories\MedicalEvents\MedicalEventsRequestStatuses;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Services\Dictionary\MedicationProgramPicker;
-use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Session;
@@ -306,14 +305,7 @@ abstract class EncounterMedicationRequestRequestComponent extends ClinicalReques
      */
     protected function eligibleEncounters(): Builder
     {
-        $today = CarbonImmutable::today(config('app.timezone'));
-
-        return parent::eligibleEncounters()->whereHas(
-            'period',
-            static fn(Builder $period): Builder => $period
-                ->where('end', '>=', $today->utc()->toDateTimeString())
-                ->where('end', '<', $today->addDay()->utc()->toDateTimeString()),
-        );
+        return $this->encountersFinishedToday();
     }
 
     /**

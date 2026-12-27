@@ -19,6 +19,7 @@ use App\Models\Division;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Repositories\Repository;
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -458,15 +459,42 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     }
 
     /**
-     * Finished encounters of the patient performed by the user in the current legal entity.
+     * Encounters the request can be issued in.
      *
      * @return Builder<Encounter>
      */
     protected function eligibleEncounters(): Builder
     {
+        return $this->finishedEncounters();
+    }
+
+    /**
+     * Finished encounters of the patient performed by the user in the current legal entity.
+     *
+     * @return Builder<Encounter>
+     */
+    protected function finishedEncounters(): Builder
+    {
         return Encounter::forLegalEntity($this->patient())
             ->performedByUser(Auth::user(), legalEntity())
             ->whereStatus(EncounterStatus::FINISHED);
+    }
+
+    /**
+     * Finished encounters of the patient performed by the user in the current legal entity today.
+     *
+     * @return Builder<Encounter>
+     */
+    protected function encountersFinishedToday(): Builder
+    {
+        $today = CarbonImmutable::today(config('app.timezone'));
+
+        return $this->finishedEncounters()->whereHas(
+            'period',
+            static fn(Builder $period): Builder => $period
+                ->where('end', '>=', $today->utc()->toDateTimeString())
+                ->where('end', '<', $today->addDay()->utc()->toDateTimeString()),
+        );
     }
 
     /**

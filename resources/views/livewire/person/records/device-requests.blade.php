@@ -162,7 +162,7 @@
                                 @if ($record['isDraft'] ?? false)
                                     <a
                                         class="dropdown-item"
-                                        href="{{ route('persons.device-requests.create', [legalEntity(), 'person' => $personId, 'draft' => $requestId]) }}"
+                                        href="{{ route('persons.device-requests.edit', [legalEntity(), 'person' => $personId, 'deviceRequest' => $requestId]) }}"
                                     >
                                         @icon('edit', 'w-5 h-5 text-gray-500')
                                         {{ __('device-requests.labels.open_draft') }}

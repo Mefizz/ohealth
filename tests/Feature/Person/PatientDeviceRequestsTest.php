@@ -8,7 +8,6 @@ use App\Classes\eHealth\Api\DeviceDefinition;
 use App\Classes\eHealth\Api\Patient\DeviceRequest;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
-use App\Livewire\DeviceRequest\DeviceRequestForm;
 use App\Livewire\DeviceRequest\DeviceRequestIndex;
 use App\Livewire\Person\Records\PatientDeviceRequests;
 use App\Livewire\Person\Records\PatientDeviceRequestView;
@@ -23,7 +22,6 @@ use App\Models\User;
 use App\Repositories\LegalEntityRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\EHealthJobResolver;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -120,43 +118,6 @@ class PatientDeviceRequestsTest extends TestCase
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->assertSee('Ортез')->assertSee('Лікарня №4')->assertSee('28.10.2026')
             ->assertSeeHtml(route('persons.device-requests.view', [$this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId]));
-    }
-
-    public function test_creation_opens_the_confirmed_request_without_searching_all_patient_requests(): void
-    {
-        $saved = ['data' => ['program_id' => ''], 'carePlanUuid' => null, 'activityUuid' => null];
-        DeviceRequestRequest::create(['uuid' => $this->requestId, 'employeeId' => $this->employee->id,
-            'personId' => $this->person->id, 'deviceId' => (string) Str::uuid(), 'status' => 'draft', 'requestPayload' => $saved]);
-        $remote = $this->record();
-        $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('createSigned')->once()->andReturn($this->response(['status' => 'processed']));
-        $api->shouldReceive('getById')->once()->with($this->person->uuid, $this->requestId)->andReturn($this->response($remote));
-        $api->shouldNotReceive('getBySearchParams');
-        $this->instance(DeviceRequest::class, $api);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('authorizeAction')->once()->andReturn($this->employee);
-        $service->shouldReceive('prepare')->once()->andReturn(['payload' => [], 'authType' => 'OTP']);
-        $service->shouldReceive('details')->once()->andReturn($remote);
-        $service->shouldReceive('sync')->once();
-        $service->shouldReceive('dictionary')->andReturn(['orthosis' => 'Ортез']);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        app(SignatureProvider::class)->shouldReceive('signData')->once()->andReturn('test-signature');
-        $resolver = Mockery::mock(EHealthJobResolver::class);
-        $resolver->shouldReceive('resolve')->once()->andReturn([]);
-        $this->instance(EHealthJobResolver::class, $resolver);
-
-        Livewire::test(DeviceRequestCreationHarness::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'draftId' => $this->requestId,
-        ])->set('form.knedp', 'test')
-            ->call('sign', base64_encode('key-container'), 'test')->assertHasNoErrors()
-            ->assertRedirect(route('persons.device-requests.view', [
-                'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
-            ]));
-
-        Livewire::test(PatientDeviceRequestView::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
-        ])->assertSee($service->createdMessage($remote['requisition'], false, 'OTP'))
-            ->assertSee('Ортез')->assertDontSeeHtml('border-red-200');
     }
 
     public function testRequesterFilterChangesClearingResetAndPaginationPreservePatientApiContext(): void
@@ -372,20 +333,5 @@ class PatientDeviceRequestsTest extends TestCase
             ->call('loadDispenses')->assertSet('showDispenses', false)
             ->call('startAction', 'revoke')->assertSet('showStatusActionModal', false)->assertSet('action', '')
             ->assertSee(__('device-requests.policy.perform'));
-    }
-}
-
-class DeviceRequestCreationHarness extends DeviceRequestForm
-{
-    public function mount(LegalEntity $legalEntity, Person $person, string $draftId = ''): void
-    {
-        $this->legalEntityId = $legalEntity->id;
-        $this->personId = $person->id;
-        $this->draftId = $this->requestUuid = $draftId;
-    }
-
-    public function render()
-    {
-        return '<div></div>';
     }
 }

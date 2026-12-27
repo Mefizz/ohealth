@@ -239,19 +239,25 @@
                                                 </a>
                                             @endif
                                             @if (!empty($referral['canSign']))
-                                                <button
-                                                    type="button"
-                                                    class="dropdown-item"
-                                                    @click="close($refs.button)"
-                                                    @if ($referral['kind'] === 'service_request')
+                                                @if ($referral['kind'] === 'service_request')
+                                                    <button
+                                                        type="button"
+                                                        class="dropdown-item"
+                                                        @click="close($refs.button)"
                                                         wire:click="$dispatch('sign-service-request-request', { uuid: '{{ $referral['uuid'] }}' })"
-                                                    @else
-                                                        wire:click="openDeviceRequestSigning('{{ $referral['uuid'] }}')"
-                                                    @endif
-                                                >
-                                                    @icon('Edit3', 'w-5 h-5 text-gray-500')
-                                                    {{ __('forms.sign') }}
-                                                </button>
+                                                    >
+                                                        @icon('Edit3', 'w-5 h-5 text-gray-500')
+                                                        {{ __('forms.sign') }}
+                                                    </button>
+                                                @else
+                                                    <a
+                                                        class="dropdown-item"
+                                                        href="{{ route('persons.device-requests.edit', [legalEntity(), 'person' => $personId, 'deviceRequest' => $referral['uuid']]) }}"
+                                                    >
+                                                        @icon('Edit3', 'w-5 h-5 text-gray-500')
+                                                        {{ __('forms.sign') }}
+                                                    </a>
+                                                @endif
 
                                                 @if (!empty($referral['encounterId']) && $personId)
                                                     <a

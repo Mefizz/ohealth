@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace App\Models\MedicalEvents\Sql;
 
+use App\Contracts\SubmittedToEHealth;
+use App\Enums\JobStatus;
+use App\Enums\Person\AuthenticationMethod;
+use App\Enums\Person\DeviceRequestStatus;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
+use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
@@ -16,9 +21,10 @@ use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Support\Str;
 
-class DeviceRequestRequest extends Model
+class DeviceRequestRequest extends Model implements SubmittedToEHealth
 {
     use HasCamelCasing;
 
@@ -97,6 +103,109 @@ class DeviceRequestRequest extends Model
     public function priority(): BelongsTo
     {
         return $this->belongsTo(CodeableConcept::class, 'priority_id');
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function ehealthLinks(): MorphMany
+    {
+        return $this->morphMany(EhealthLink::class, 'linkable');
+    }
+
+    /**
+     * Whether the device request is a draft that can be changed, signed or deleted.
+     *
+     * @return bool
+     */
+    public function isEditableRequest(): bool
+    {
+        return DeviceRequestStatus::resolve($this->status) === DeviceRequestStatus::DRAFT
+            && $this->requestPayload !== null
+            && !$this->isSubmissionPending();
+    }
+
+    /**
+     * Whether eHealth has not returned the result of the last submission yet.
+     *
+     * @return bool
+     */
+    public function isSubmissionPending(): bool
+    {
+        return $this->ehealthLinks()->whereStatus(JobStatus::PENDING->value)->exists();
+    }
+
+    /**
+     * Activity of the care plan of the legal entity the device request is based on.
+     *
+     * @param  int  $legalEntityId
+     * @return CarePlanActivity|null
+     */
+    public function carePlanActivity(int $legalEntityId): ?CarePlanActivity
+    {
+        return CarePlanActivity::whereUuid($this->basedOn?->value)
+            ->whereHas('carePlan', fn (Builder $carePlan): Builder => $carePlan
+                ->wherePersonId($this->personId)
+                ->whereLegalEntityId($legalEntityId))
+            ->with('carePlan.person')
+            ->first();
+    }
+
+    /**
+     * Message about the device request eHealth has created: how the patient gets its number and redemption code.
+     *
+     * @return string
+     */
+    public function creationMessage(): string
+    {
+        $isInformedBySms = in_array(
+            data_get($this->requestPayload, 'data.auth_type'),
+            [AuthenticationMethod::OTP->value, AuthenticationMethod::THIRD_PERSON->value],
+            true,
+        );
+        $key = ($this->programId === null ? 'created_' : 'created_program_') . ($isInformedBySms ? 'otp' : 'offline');
+
+        return __('device-requests.messages.created_prefix', ['requisition' => (string) $this->requestNumber])
+            . __('device-requests.messages.' . $key);
+    }
+
+    /**
+     * Filter device requests of the patient.
+     *
+     * @param  Builder  $query
+     * @param  int  $personId
+     * @return Builder
+     */
+    #[Scope]
+    protected function forPerson(Builder $query, int $personId): Builder
+    {
+        return $query->wherePersonId($personId);
+    }
+
+    /**
+     * Filter device requests issued in the encounter.
+     *
+     * @param  Builder  $query
+     * @param  string  $encounterUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedInEncounter(Builder $query, string $encounterUuid): Builder
+    {
+        return $query->whereHas('context', static fn (Builder $identifier): Builder => $identifier->whereValue($encounterUuid));
+    }
+
+    /**
+     * Filter device requests issued by employees of the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereHas('employee', static fn (Builder $employee): Builder => $employee->whereLegalEntityId($legalEntity->id));
     }
 
     /**

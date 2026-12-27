@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
+use App\Services\Dictionary\Dictionaries\DeviceConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DeviceDefinitionDictionary;
+use App\Services\Dictionary\Dictionaries\DeviceParameterConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DiagnoseGroupDictionary;
+use App\Services\Dictionary\Dictionaries\DictionaryConfigurationDictionary;
 use App\Services\Dictionary\Dictionaries\DrugDictionary;
 use App\Services\Dictionary\Dictionaries\ForbiddenGroupDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
@@ -36,6 +39,9 @@ class DictionaryServiceProvider extends ServiceProvider implements DeferrablePro
             $manager->register($app->make(DiagnoseGroupDictionary::class));
             $manager->register($app->make(ForbiddenGroupDictionary::class));
             $manager->register($app->make(DeviceDefinitionDictionary::class));
+            $manager->register($app->make(DeviceConfigurationDictionary::class));
+            $manager->register($app->make(DeviceParameterConfigurationDictionary::class));
+            $manager->register($app->make(DictionaryConfigurationDictionary::class));
             $manager->register($app->make(RuleEngineRuleDictionary::class));
 
             return $manager;

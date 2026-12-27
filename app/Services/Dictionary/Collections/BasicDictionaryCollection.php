@@ -180,36 +180,37 @@ class BasicDictionaryCollection extends Collection
      */
     public function flattenedChildValues(bool $onlyLeaf = false): Collection
     {
-        return $this->flatMap(function (mixed $item) use ($onlyLeaf) {
-            if (!is_array($item)) {
-                return collect();
+        $descriptions = [];
+
+        $this->collectDescriptions(array_filter($this->items, is_array(...)), $onlyLeaf, $descriptions);
+
+        return collect($descriptions);
+    }
+
+    /**
+     * Add the descriptions of the values and their children by the codes. Children are keyed by their codes,
+     * and PHP turns numeric ones into integers.
+     *
+     * @param  array  $values
+     * @param  bool  $onlyLeaf
+     * @param  array<int|string, string>  $descriptions
+     * @param  bool  $isKeyedByCode
+     * @return void
+     */
+    protected function collectDescriptions(array $values, bool $onlyLeaf, array &$descriptions, bool $isKeyedByCode = false): void
+    {
+        foreach ($values as $key => $value) {
+            $code = $value['code'] ?? ($isKeyedByCode && !array_is_list($values) ? $key : null);
+            $children = $value['child_values'] ?? [];
+
+            if ($code !== null && isset($value['description']) && (!$onlyLeaf || $children === [])) {
+                $descriptions[$code] = $value['description'];
             }
 
-            $collectDescriptions = static function (array $data) use (&$collectDescriptions, $onlyLeaf): Collection {
-                return collect($data)->flatMap(function (array $value, int|string $key) use ($collectDescriptions, $onlyLeaf) {
-                    $result = collect();
-
-                    $code = is_string($key) ? $key : ($value['code'] ?? null);
-                    $hasChildren = !empty($value['child_values']);
-
-                    if (
-                        $code
-                        && isset($value['description'])
-                        && (!$onlyLeaf || !$hasChildren)
-                    ) {
-                        $result->put($code, $value['description']);
-                    }
-
-                    if ($hasChildren) {
-                        $result = $result->merge($collectDescriptions($value['child_values']));
-                    }
-
-                    return $result;
-                });
-            };
-
-            return $collectDescriptions([$item]);
-        });
+            if ($children !== []) {
+                $this->collectDescriptions($children, $onlyLeaf, $descriptions, true);
+            }
+        }
     }
 
     /**

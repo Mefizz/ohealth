@@ -1,4 +1,5 @@
 @use(App\Enums\JobStatus)
+@use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
 @use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 @use(App\Models\CarePlan)
 @use(Carbon\CarbonImmutable)
@@ -738,18 +739,15 @@
                                                         </a>
                                                     @endcan
                                                 @elseif ($resolvedKind === 'device_request')
-                                                    <button
-                                                        type="button"
-                                                        @click="
-                                                            close();
-                                                            activeTab = 'activities';
-                                                        "
-                                                        wire:click="openDeviceRequestForm({{ $activity->id }})"
-                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                    >
-                                                        @icon('check', 'w-5 h-5 text-gray-500')
-                                                        {{ __('care-plan.issue_device_eprescription') }}
-                                                    </button>
+                                                    @can('create', DeviceRequestRequest::class)
+                                                        <a
+                                                            href="{{ route('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                                                            class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                        >
+                                                            @icon('check', 'w-5 h-5 text-gray-500')
+                                                            {{ __('care-plan.issue_device_eprescription') }}
+                                                        </a>
+                                                    @endcan
                                                 @elseif ($resolvedKind === 'service_request')
                                                     <button
                                                         type="button"

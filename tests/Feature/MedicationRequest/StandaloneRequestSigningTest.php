@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\MedicationRequest;
 
 use App\Contracts\SignatureProvider;
-use App\Livewire\DeviceRequest\DeviceRequestForm;
+use App\Livewire\DeviceRequestRequest\DeviceRequestRequestEdit;
+use App\Livewire\DeviceRequestRequest\PatientDeviceRequestRequestCreate;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
@@ -114,58 +115,6 @@ class StandaloneRequestSigningTest extends TestCase
         $this->app->instance(SignatureProvider::class, $this->signature);
     }
 
-    public function test_device_request_signs_the_persisted_draft_after_fresh_validation(): void
-    {
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $employee = $this->user->employees()->firstOrFail();
-        $payload = [];
-        $lifecycle = Mockery::mock(DeviceRequestLifecycleService::class);
-        $lifecycle->shouldReceive('authorizeAction')->andReturn($employee);
-        $lifecycle->shouldReceive('collectPages')->andReturn([]);
-        $lifecycle->shouldReceive('authMethods')->andReturn([]);
-        $lifecycle->shouldReceive('permittedTypes')->andReturn([]);
-        $lifecycle->shouldReceive('prepare')->twice()
-            ->withArgs(static fn ($patient, $entity, array $data): bool => $patient->id === $person->id
-                && (int) $data['quantity'] === 2)
-            ->andReturnUsing(static function ($patient, $entity, array $data) use ($employee, &$payload): array {
-                $payload = ['id' => $data['uuid'], 'quantity' => ['value' => 2], 'status' => 'active'];
-
-                return ['data' => $data, 'employee' => $employee, 'payload' => $payload, 'authType' => 'OFFLINE'];
-            });
-        $lifecycle->shouldReceive('details')->once()->andReturnUsing(static function () use (&$payload): array {
-            return ['id' => $payload['id'], 'status' => 'active', 'requisition' => 'ABCD-1234-5678-9012'];
-        });
-        $lifecycle->shouldReceive('sync')->once()->andReturn(new \App\Models\MedicalEvents\Sql\DeviceRequestRequest());
-        $lifecycle->shouldReceive('createdMessage')->once()->andReturn('Створено');
-        $this->app->instance(DeviceRequestLifecycleService::class, $lifecycle);
-
-        $response = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn(['status' => 'active']);
-        $api = Mockery::mock(\App\Classes\eHealth\Api\Patient\DeviceRequest::class);
-        $api->shouldReceive('createSigned')->once()
-            ->with($person->uuid, ['signed_data' => 'REAL-KEP-SIGNATURE', 'signed_data_encoding' => 'base64'])
-            ->andReturn($response);
-        $this->app->instance(\App\Classes\eHealth\Api\Patient\DeviceRequest::class, $api);
-        $this->signature->shouldReceive('signData')->once()
-            ->withArgs(static fn (array $content): bool => $content['quantity']['value'] === 2)
-            ->andReturn('REAL-KEP-SIGNATURE');
-
-        $component = Livewire::test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->set('request.device_id', 'device-code')
-            ->set('request.quantity', 2)
-            ->call('createDraft')
-            ->assertHasNoErrors()
-        ;
-        $this->assertNotNull($component->get('draftId'), strip_tags($component->html()));
-        $component
-            // A modified browser field cannot replace the persisted draft during KEP submission.
-            ->set('request.quantity', 999)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSet('showSignatureModal', false)
-            ->assertHasNoErrors();
-    }
-
     private function createDeviceEncounter(\App\Models\Person\Person $person, Employee $employee): \App\Models\MedicalEvents\Sql\Encounter
     {
         $encounter = \App\Models\MedicalEvents\Sql\Encounter::create([
@@ -181,117 +130,6 @@ class StandaloneRequestSigningTest extends TestCase
         ]);
 
         return $encounter;
-    }
-
-    #[DataProvider('encounterLocalTimes')]
-    public function testDeviceFormUsesLocalEncounterIdAndCachedDevicePrograms(string $localTime): void
-    {
-        $this->travelTo(CarbonImmutable::parse($localTime, config('app.timezone')));
-        $employee = $this->user->employees()->firstOrFail();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $encounter = $this->createDeviceEncounter($person, $employee);
-        $deviceProgram = ['id' => (string) Str::uuid(), 'name' => 'Вироби', 'type' => 'DEVICE', 'is_active' => true];
-        Cache::put(MedicalProgramDictionary::KEY, [$deviceProgram, ['id' => (string) Str::uuid(), 'name' => 'Неактивна', 'type' => 'DEVICE', 'is_active' => false],
-            ['id' => (string) Str::uuid(), 'name' => 'Ліки', 'type' => 'MEDICATION', 'is_active' => true]], now()->addDay());
-        $api = Mockery::mock(\App\Classes\eHealth\Api\MedicalProgram::class);
-        $api->shouldNotReceive('getMany');
-        $this->instance(\App\Classes\eHealth\Api\MedicalProgram::class, $api);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldReceive('encounter')->once()->withArgs(fn ($patient, $actor, string $uuid): bool =>
-            $patient->id === $person->id && $actor->id === $employee->id && $uuid === $encounter->uuid)->andReturn($encounter);
-        $service->shouldReceive('authMethods')->andReturn([]);
-        $service->shouldReceive('permittedTypes')->andReturn([]);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        Livewire::withQueryParams(['encounter' => $encounter->id])->test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->assertHasNoErrors()
-            ->assertSet('request.encounter_uuid', $encounter->uuid)
-            ->assertSet('programs', [$deviceProgram]);
-    }
-
-    public static function encounterLocalTimes(): array
-    {
-        return [
-            'daytime' => ['2026-10-27 12:30:00'],
-            'late evening' => ['2026-10-27 23:30:00'],
-            'after midnight' => ['2026-10-28 00:30:00'],
-            'summer offset' => ['2026-08-13 23:30:00'],
-        ];
-    }
-
-    public function test_device_form_translates_and_displays_errors_at_fields_and_resets_changed_reason(): void
-    {
-        $this->mockBasicDictionaries(['device_unit' => ['piece' => 'Штука']]);
-        $employee = $this->user->employees()->firstOrFail();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $this->createDeviceEncounter($person, $employee);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldReceive('authMethods')->andReturn([['id' => (string) Str::uuid(), 'type' => 'THIRD_PERSON']]);
-        $service->shouldReceive('permittedTypes')->andReturn([]);
-        $service->shouldReceive('prescribingOptions')->andReturn(['packages' => [], 'parameters' => []]);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-
-        Livewire::test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->assertSee('Через законного представника')->assertDontSee('THIRD_PERSON')
-            ->assertSee('datepicker-input', false)->assertDontSee('type="date"', false)
-            ->call('addReason')->set('request.reason_reference.0.uuid', (string) Str::uuid())
-            ->set('request.reason_reference.0.type', 'observation')->assertSet('request.reason_reference.0.uuid', '')
-            ->call('createDraft')->assertHasErrors(['request.device_id', 'request.reason_reference.0.uuid'])
-            ->assertSee('медичний виріб')->assertSee('медичний запис причини призначення')
-            ->assertDontSee("Поле 'device_id'")->assertDontSee("Поле 'reason_reference.0.uuid'")
-            ->call('removeReason', 0)->assertSet('request.reason_reference', [])
-            ->call('selectType', '')->assertSet('request.device_id', '')
-            ->set('request.device_code_type', 'DEVICE_DEFINITION')->call('selectModel', '')
-            ->assertSet('request.device_id', '')->call('selectQuantity', '')->assertSet('request.quantity', null);
-    }
-
-    public function test_device_form_rejects_encounter_from_another_patient(): void
-    {
-        $employee = $this->user->employees()->firstOrFail();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $otherPerson = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'FEMALE']);
-        $this->createDeviceEncounter($person, $employee);
-        $otherEncounter = $this->createDeviceEncounter($otherPerson, $employee);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldNotReceive('encounter');
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        Livewire::withQueryParams(['encounter' => $otherEncounter->id])->test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->assertSet('request.encounter_uuid', '')
-            ->assertHasErrors(['request.encounter_uuid']);
-    }
-
-    public function test_device_form_requires_local_id_instead_of_uuid_in_query(): void
-    {
-        $employee = $this->user->employees()->firstOrFail();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $encounter = $this->createDeviceEncounter($person, $employee);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldNotReceive('encounter');
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        Livewire::withQueryParams(['encounter' => $encounter->uuid])->test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->assertSet('request.encounter_uuid', '')
-            ->assertHasErrors(['request.encounter_uuid']);
-    }
-
-    public function test_encounter_device_request_link_uses_local_id(): void
-    {
-        $employee = $this->user->employees()->firstOrFail();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $encounter = $this->createDeviceEncounter($person, $employee);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldReceive('encounter')->once()->withArgs(fn ($patient, $actor, string $uuid): bool =>
-            $patient->id === $person->id && $uuid === $encounter->uuid)->andReturn($encounter);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        $component = new DeviceEncounterLinkHarness();
-        $component->personId = $person->id;
-        $component->encounterId = $encounter->id;
-        $component->encounterUuid = $encounter->uuid;
-        $component->openDeviceRequest();
-        $this->assertSame(route('persons.device-requests.create', ['legalEntity' => $this->legalEntity, 'person' => $person, 'encounter' => $encounter->id]), $component->redirectedUrl);
     }
 
     public function test_assistant_with_write_scope_cannot_prescribe_devices(): void
@@ -311,7 +149,7 @@ class StandaloneRequestSigningTest extends TestCase
         $encounter = $this->createDeviceEncounter($person, $employee);
 
         Livewire::test(DeviceEncounterActionsHarness::class, ['personId' => $person->id, 'encounterId' => $encounter->id])
-            ->assertSeeHtml('wire:click="openDeviceRequest"')
+            ->assertSeeHtml('href="'.route('persons.encounters.device-requests.create', [$this->legalEntity, $person, $encounter]).'"')
             ->assertSeeHtml('href="/review/composition/create"')
             ->assertSee(__('device-requests.add_request'));
     }
@@ -323,7 +161,7 @@ class StandaloneRequestSigningTest extends TestCase
         $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
 
         Livewire::test(DeviceEncounterActionsHarness::class, ['personId' => $person->id, 'compositionUrl' => null])
-            ->assertDontSeeHtml('wire:click="openDeviceRequest"')
+            ->assertDontSee('/device-requests/create')
             ->assertSeeHtml('href="'.route('persons.device-requests', ['legalEntity' => $this->legalEntity, 'person' => $person->id]).'"')
             ->assertSeeHtml('disabled')
             ->assertSee(__('encounters.medical_report_creation_unavailable'));
@@ -333,7 +171,7 @@ class StandaloneRequestSigningTest extends TestCase
     {
         Livewire::test(DeviceEncounterActionsHarness::class, ['personId' => null, 'compositionUrl' => null])
             ->assertStatus(200)
-            ->assertDontSeeHtml('wire:click="openDeviceRequest"')
+            ->assertDontSee('/device-requests/create')
             ->assertSeeHtml('title="'.e(__('encounters.device_requests_unavailable')).'"')
             ->assertSee(__('encounters.open_device_requests'));
     }
@@ -370,6 +208,7 @@ class StandaloneRequestSigningTest extends TestCase
             ['persons.device-requests', 'device_request:read'],
             ['persons.device-requests.view', 'device_request:read'],
             ['persons.device-requests.create', 'device_request:write'],
+            ['persons.device-requests.edit', 'device_request:write'],
         ];
     }
 
@@ -395,16 +234,18 @@ class StandaloneRequestSigningTest extends TestCase
         $component = Mockery::mock(\App\Livewire\DeviceRequest\DeviceRequestIndex::class)->makePartial();
         $component->shouldNotReceive('mount');
         $this->instance(\App\Livewire\DeviceRequest\DeviceRequestIndex::class, $component);
-        $form = Mockery::mock(DeviceRequestForm::class)->makePartial();
-        $form->shouldNotReceive('mount');
-        $this->instance(DeviceRequestForm::class, $form);
+        foreach ([PatientDeviceRequestRequestCreate::class, DeviceRequestRequestEdit::class] as $page) {
+            $form = Mockery::mock($page)->makePartial();
+            $form->shouldNotReceive('mount');
+            $this->instance($page, $form);
+        }
         $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
         $parameters = ['legalEntity' => $this->legalEntity];
         if ($routeName !== 'device-requests.index') {
             $parameters['person'] = $person;
         }
 
-        if ($routeName === 'persons.device-requests.view') {
+        if (in_array($routeName, ['persons.device-requests.view', 'persons.device-requests.edit'], true)) {
             $parameters['deviceRequest'] = (string) Str::uuid();
         }
 
@@ -417,27 +258,6 @@ class StandaloneRequestSigningTest extends TestCase
         $this->assertTrue($this->user->can('create', \App\Models\MedicalEvents\Sql\DeviceRequestRequest::class));
         $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
         app(DeviceRequestLifecycleService::class)->authorizeAction($otherEntity, 'device_request:write');
-    }
-
-    public function testDeviceFormActionsStopWhenPrescriberPermissionIsRevoked(): void
-    {
-        $this->withoutVite();
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('authMethods')->once()->andReturn([]);
-        $service->shouldReceive('permittedTypes')->once()->andReturn([]);
-        $service->shouldNotReceive('collectPages');
-        $service->shouldNotReceive('prescribingOptions');
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        $component = Livewire::test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person]);
-        $this->user->employees()->firstOrFail()->update(['is_active' => false]);
-
-        foreach (['searchModels', 'refreshOptions', 'confirmPhone'] as $action) {
-            $component->call($action)->assertStatus(200)
-                ->assertSee(__('device-requests.policy.create'))
-                ->assertSet('request.phone_confirmed', false)
-                ->assertSet('models', [])->assertSet('options', []);
-        }
     }
 
     public function test_assistant_with_extra_write_scope_can_still_open_device_registry(): void
@@ -539,42 +359,6 @@ class StandaloneRequestSigningTest extends TestCase
         setPermissionsTeamId($this->legalEntity->id + 1000);
         $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
         $service->authorizeAction($this->legalEntity, 'device_request:write');
-    }
-
-    public function test_resumed_device_draft_restores_html_dates_and_requires_phone_confirmation_again(): void
-    {
-        $person = \App\Models\Person\Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $employee = $this->user->employees()->firstOrFail();
-        $draftId = (string) Str::uuid();
-        \App\Models\MedicalEvents\Sql\DeviceRequestRequest::create([
-            'uuid' => $draftId, 'person_id' => $person->id, 'employee_id' => $employee->id, 'device_id' => '', 'status' => 'draft', 'quantity' => null,
-            'request_payload' => ['data' => ['device_id' => '', 'device_code_type' => 'CLASSIFICATION_TYPE', 'device_code_system' => '', 'program_id' => '', 'quantity' => null, 'quantity_code' => 'piece',
-                'started_at' => now()->toIso8601String(), 'ended_at' => now()->addDays(5)->toIso8601String(), 'encounter_uuid' => '',
-                'inform_with' => '', 'phone_confirmed' => true, 'confirmed_phone' => '+380***1234', 'parameter_values' => [], 'reason_reference' => []],
-                'carePlanUuid' => null, 'activityUuid' => null],
-        ]);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($employee);
-        $service->shouldReceive('collectPages')->andReturn([]);
-        $service->shouldReceive('authMethods')->andReturn([]);
-        $service->shouldReceive('permittedTypes')->andReturn([]);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        Livewire::withQueryParams(['draft' => $draftId])->test(DeviceRequestForm::class, ['legalEntity' => $this->legalEntity, 'person' => $person])
-            ->assertSet('draftId', $draftId)
-            ->assertSet('request.started_at', today()->format('d.m.Y'))
-            ->assertSet('request.ended_at', today()->addDays(5)->format('d.m.Y'))
-            ->assertSet('request.phone_confirmed', false)
-            ->assertSet('request.confirmed_phone', '');
-    }
-}
-
-class DeviceEncounterLinkHarness extends \App\Livewire\EncounterPackage\EncounterPackageEdit
-{
-    public string $redirectedUrl = '';
-
-    public function redirect($url, $navigate = false): void
-    {
-        $this->redirectedUrl = (string) $url;
     }
 }
 

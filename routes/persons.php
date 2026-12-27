@@ -21,7 +21,9 @@ use App\Livewire\DeviceAssociation\DeviceAssociationIndex;
 use App\Livewire\DeviceAssociation\DeviceAssociationView;
 use App\Livewire\DeviceDispense\DeviceDispenses;
 use App\Livewire\DeviceDispense\DeviceDispenseView;
-use App\Livewire\DeviceRequest\DeviceRequestForm;
+use App\Livewire\DeviceRequestRequest\DeviceRequestRequestEdit;
+use App\Livewire\DeviceRequestRequest\EncounterDeviceRequestRequestCreate;
+use App\Livewire\DeviceRequestRequest\PatientDeviceRequestRequestCreate;
 use App\Livewire\DiagnosticReport\DiagnosticReportCreate;
 use App\Livewire\DiagnosticReport\DiagnosticReportEdit;
 use App\Livewire\DiagnosticReport\DiagnosticReportIndex;
@@ -182,8 +184,11 @@ Route::prefix('persons')->whereNumber('person')
                     ->name('referrals.edit');
                 Route::get('/device-requests', PatientDeviceRequests::class)
                     ->can('viewAny', DeviceRequestRequest::class)->name('device-requests');
-                Route::get('/device-requests/create', DeviceRequestForm::class)
+                Route::get('/device-requests/create', PatientDeviceRequestRequestCreate::class)
                     ->can('create', DeviceRequestRequest::class)->name('device-requests.create');
+                Route::get('/device-requests/{deviceRequest}/edit', DeviceRequestRequestEdit::class)
+                    ->whereUuid('deviceRequest')
+                    ->can('create', DeviceRequestRequest::class)->name('device-requests.edit');
                 Route::get('/device-requests/{deviceRequest}', PatientDeviceRequestView::class)
                     ->whereUuid('deviceRequest')
                     ->can('viewAny', DeviceRequestRequest::class)->name('device-requests.view');
@@ -296,6 +301,10 @@ Route::prefix('persons')->whereNumber('person')
                 ->can('createMedicationRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber(['encounter', 'medicationRequest'])
                 ->name('eprescriptions.edit');
+            Route::get('/encounters/{encounter}/device-requests/create', EncounterDeviceRequestRequestCreate::class)
+                ->can('createDeviceRequest', ['encounter', 'person', 'legalEntity'])
+                ->whereNumber('encounter')
+                ->name('device-requests.create');
             Route::get('/encounters/{encounter}/referrals/create', EncounterServiceRequestRequestCreate::class)
                 ->can('createServiceRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber('encounter')

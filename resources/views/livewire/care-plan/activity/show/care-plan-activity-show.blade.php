@@ -1,4 +1,5 @@
 @use('App\Enums\JobStatus')
+@use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
 @use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 
 <section
@@ -98,9 +99,12 @@
                     @endcan
                 @endif
                 @if ($resolvedKind === 'device_request')
-                    <button type="button" class="button-primary" wire:click="openDeviceRequestForm({{ $activity->id }})">
-                        {{ __('care-plan.issue_device_eprescription') }}
-                    </button>
+                    @can('create', DeviceRequestRequest::class)
+                        <a
+                            href="{{ route('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                            class="button-primary"
+                        >{{ __('care-plan.issue_device_eprescription') }}</a>
+                    @endcan
                 @elseif ($resolvedKind === 'service_request')
                     <button
                         type="button"

@@ -546,7 +546,7 @@ class ReferralExecutorPhase4Test extends TestCase
             ->call('checkPendingUse')
             ->assertSet('pendingId', $record->uuid);
 
-        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, ['status' => 'processed', 'result' => ['status' => 'active']]);
+        RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'processed', 'result' => ['status' => 'active']]);
 
         $component->call('checkPendingUse')
             ->assertSet('pendingId', null)
@@ -559,7 +559,7 @@ class ReferralExecutorPhase4Test extends TestCase
         [$record, $link] = $this->referralWithPendingUse();
         $component = $this->selectionComponent()->call('select', $record->uuid);
 
-        RemoteEHealthLinksProcessing::finishServiceRequestSubmission($link, [
+        RemoteEHealthLinksProcessing::finishRequestSubmission($link, [
             'status' => 'failed', 'error' => ['message' => 'Synthetic rejected use'],
         ]);
 

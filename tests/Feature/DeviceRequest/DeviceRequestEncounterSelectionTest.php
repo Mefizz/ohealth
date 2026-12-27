@@ -5,28 +5,22 @@ declare(strict_types=1);
 namespace Tests\Feature\DeviceRequest;
 
 use App\Enums\Status;
-use App\Livewire\EncounterPackage\EncounterPackageEdit;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
-use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
+use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Policies\DeviceRequestRequestPolicy;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
-use Mockery;
 use Tests\TestCase;
 
 class DeviceRequestEncounterSelectionTest extends TestCase
@@ -70,7 +64,6 @@ class DeviceRequestEncounterSelectionTest extends TestCase
         $this->assertSame([$encounter->id], $choices->pluck('id')->all());
         $selected = app(DeviceRequestRequestPolicy::class)->employee($this->user, 'device_request:write', $performer->uuid);
         $this->assertSame($performer->id, $selected->id);
-        $this->assertSame($encounter->id, app(DeviceRequestLifecycleService::class)->encounter($this->person, $selected, $encounter->uuid)->id);
     }
 
     public function test_policy_refuses_foreign_party_or_stopped_employee_even_with_a_pivot(): void
@@ -100,46 +93,6 @@ class DeviceRequestEncounterSelectionTest extends TestCase
         $this->assertEqualsCanonicalizing($ownDrafts, $drafts->pluck('id')->all());
     }
 
-    public function test_encounter_page_uses_its_performer_and_redirects_to_the_form(): void
-    {
-        $performer = $this->employee();
-        $encounter = $this->encounter($performer);
-        Gate::before(static fn () => true);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('authorizeAction')->once()->with($this->legalEntity, 'device_request:write', $performer->uuid)->andReturn($performer);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        $component = $this->encounterComponent($encounter);
-
-        $component->openDeviceRequest();
-
-        $this->assertSame('persons.device-requests.create', $component->redirectedRoute);
-        $this->assertSame($encounter->id, $component->redirectedParameters['encounter']);
-    }
-
-    public function test_denied_encounter_action_flashes_an_error_before_calling_the_service(): void
-    {
-        Gate::before(static fn () => false);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class);
-        $service->shouldNotReceive('authorizeAction');
-        $service->shouldNotReceive('encounter');
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        $component = new DeviceRequestEncounterHarness();
-        $component->personId = $this->person->id;
-
-        $component->openDeviceRequest();
-
-        $this->assertNull($component->redirectedRoute);
-        $this->assertSame(__('device-requests.policy.perform'), Session::get('error'));
-    }
-
-    public function test_yesterdays_encounter_is_rejected_at_submission(): void
-    {
-        $employee = $this->employee();
-        $encounter = $this->encounter($employee, now()->subDay()->utc()->toIso8601String());
-        $this->expectException(ValidationException::class);
-        app(DeviceRequestLifecycleService::class)->encounter($this->person, $employee, $encounter->uuid);
-    }
-
     private function party(): Party
     {
         return Party::create(['uuid' => (string) Str::uuid(), 'first_name' => 'Test', 'last_name' => 'Doctor']);
@@ -167,27 +120,5 @@ class DeviceRequestEncounterSelectionTest extends TestCase
         $encounter->period()->create(['start' => $end, 'end' => $end]);
 
         return $encounter;
-    }
-
-    private function encounterComponent(Encounter $encounter): DeviceRequestEncounterHarness
-    {
-        $component = new DeviceRequestEncounterHarness();
-        $component->personId = $this->person->id;
-        $component->encounterId = $encounter->id;
-        $component->encounterUuid = $encounter->uuid;
-
-        return $component;
-    }
-}
-
-class DeviceRequestEncounterHarness extends EncounterPackageEdit
-{
-    public ?string $redirectedRoute = null;
-    public array $redirectedParameters = [];
-
-    public function redirectRoute($name, $parameters = [], $absolute = true, $navigate = false)
-    {
-        $this->redirectedRoute = $name;
-        $this->redirectedParameters = $parameters;
     }
 }

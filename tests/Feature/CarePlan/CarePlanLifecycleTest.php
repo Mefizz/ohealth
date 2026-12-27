@@ -1352,81 +1352,10 @@ class CarePlanLifecycleTest extends TestCase
             'scheduled_period_end' => now()->addDays(30),
         ]);
 
-        $this->mock(\App\Classes\eHealth\Api\CarePlanActivity::class, function ($mock) use ($activity, $carePlan): void {
-            $mock->shouldReceive('getDetails')->once()->with($this->person->uuid, $carePlan->uuid, $activity->uuid)
-                ->andReturn(new \App\Classes\eHealth\EHealthResponse(new \GuzzleHttp\Psr7\Response(200, [], json_encode(['data' => ['id' => $activity->uuid]]))));
-        });
-
         Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openDeviceRequestForm', $activity->id)
-            ->assertRedirect(route('persons.device-requests.create', [
-                'legalEntity' => legalEntity(), 'person' => $this->person,
-                'carePlan' => $carePlan->id, 'activity' => $activity->id,
-            ]));
-    }
-
-    public function test_device_request_form_resolves_local_context_ids_to_esoz_uuids(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $service->shouldReceive('carePlanContext')->once()
-            ->with($this->person, $plan->uuid, $activity->uuid)
-            ->andReturn(['detail' => ['quantity' => ['code' => 'piece']]]);
-
-        Livewire::withQueryParams(['carePlan' => $plan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $this->person])
-            ->assertOk()->assertHasNoErrors()
-            ->assertSet('carePlanUuid', $plan->uuid)
-            ->assertSet('activityUuid', $activity->uuid);
-    }
-
-    public function test_device_request_form_rejects_activity_from_another_plan(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $otherPlan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id, 'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legalEntityId,
-        ]);
-        $service->shouldNotReceive('carePlanContext');
-        $this->withoutExceptionHandling();
-        $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
-
-        Livewire::withQueryParams(['carePlan' => $otherPlan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $this->person]);
-    }
-
-    public function test_device_request_form_rejects_context_from_another_patient(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $otherPerson = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $service->shouldNotReceive('carePlanContext');
-        $this->withoutExceptionHandling();
-        $this->expectException(\Symfony\Component\HttpKernel\Exception\NotFoundHttpException::class);
-
-        Livewire::withQueryParams(['carePlan' => $plan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $otherPerson]);
-    }
-
-    private function deviceRequestFormContext(): array
-    {
-        $this->actingAs($this->user);
-        \Illuminate\Support\Facades\Cache::put(\App\Services\Dictionary\Dictionaries\MedicalProgramDictionary::KEY, [], now()->addDay());
-        \Illuminate\Support\Facades\Cache::put(\App\Services\Dictionary\Dictionaries\MedicalProgramDictionary::KEY.':fresh', true, now()->addDay());
-        $this->mockBasicDictionaries(['device_unit' => ['piece' => 'Штука']]);
-        $plan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id, 'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legalEntityId, 'status' => 'active',
-        ]);
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'device_request', 'status' => 'scheduled',
-        ]);
-        $service = Mockery::mock(\App\Services\MedicalEvents\DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($this->employee);
-        $service->shouldReceive('authMethods')->andReturn([]);
-        $service->shouldReceive('permittedTypes')->andReturn([]);
-        $this->instance(\App\Services\MedicalEvents\DeviceRequestLifecycleService::class, $service);
-
-        return [$plan, $activity, $service];
+            ->assertSee(route('persons.device-requests.create', [
+                'legalEntity' => legalEntity(), 'person' => $this->person, 'activity' => $activity->id,
+            ]), false);
     }
 
     /**

@@ -8,7 +8,6 @@ use App\Classes\eHealth\Api\CarePlanActivity as ActivityApi;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
-use App\Services\MedicalEvents\Mappers\DeviceRequestMapper;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Validation\ValidationException;
 use Tests\Concerns\BuildsCarePlanResponses;
@@ -35,19 +34,6 @@ class CarePlanActivityRepositoryTest extends TestCase
         $resource['detail']['productCodeableConcept'] = ['coding' => [['system' => 'synthetic/classification', 'code' => 'TEST']]];
         $this->expectException(ValidationException::class);
         \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($resource);
-    }
-
-    public function test_build_device_prequalify_payload_includes_occurrence_period(): void
-    {
-        $deviceUuid = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-        $payload = (new DeviceRequestMapper())->toPrequalifyPayload([
-            'device_id' => $deviceUuid, 'quantity' => 100,
-            'started_at' => '2026-06-27', 'ended_at' => '2026-07-06',
-        ], ['person_uuid' => 'patient', 'encounter_uuid' => 'encounter', 'employee_uuid' => 'employee', 'legal_entity_uuid' => 'entity'], 'plan', 'activity');
-        $this->assertArrayHasKey('start', $payload['device_request']['occurrence_period']);
-        $this->assertArrayHasKey('end', $payload['device_request']['occurrence_period']);
-        $this->assertArrayNotHasKey('code', $payload['device_request']);
-        $this->assertSame($deviceUuid, $payload['device_request']['code_reference']['identifier']['value']);
     }
 
     public function test_precise_activity_schedule_is_not_rebuilt_during_signing(): void

@@ -92,9 +92,6 @@ abstract class CarePlanComponent extends Component
     public array $activePrescriptions = [];
 
     #[Locked]
-    public ?string $referralRequestIdToSign = null;
-
-    #[Locked]
     public array $activeReferrals = [];
 
     // Search and selection parameters
@@ -457,7 +454,6 @@ abstract class CarePlanComponent extends Component
         $statusReasonOptional = in_array($this->actionType, [
             'sign_activity',
             'sign_plan',
-            'sign_devicerequest',
         ], true);
 
         return [
@@ -497,7 +493,7 @@ abstract class CarePlanComponent extends Component
         }
     }
 
-    public function openSignatureModal(string $actionType, ?int $activityId = null, ?string $requestUuid = null): void
+    public function openSignatureModal(string $actionType, ?int $activityId = null): void
     {
         $this->authorizeCarePlanWrite();
         if (in_array($actionType, ['sign_activity', 'cancel_activity', 'complete_activity'], true)) {
@@ -570,11 +566,6 @@ abstract class CarePlanComponent extends Component
 
         $this->actionType = $actionType;
         $this->activityToSign = $activityId;
-        if ($requestUuid !== null && $requestUuid !== '') {
-            if ($actionType === 'sign_devicerequest') {
-                $this->referralRequestIdToSign = $requestUuid;
-            }
-        }
         $this->statusReason = ''; // Reset reason
         $this->outcomeCode = ''; // Reset outcome
         $this->outcomeReferences = []; // Reset references

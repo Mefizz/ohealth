@@ -120,7 +120,7 @@
                         @foreach ($drafts as $draft)
                             <a
                                 class="button-minor gap-2"
-                                href="{{ route('persons.device-requests.create', ['legalEntity' => $legalEntity, 'person' => $person, 'draft' => $draft['uuid']]) }}"
+                                href="{{ route('persons.device-requests.edit', ['legalEntity' => $legalEntity, 'person' => $person, 'deviceRequest' => $draft['uuid']]) }}"
                             >
                                 @icon('edit', 'w-4 h-4')
                                 {{ $draft['device'] }} · {{ $draft['updatedAt'] }} - {{ __('device-requests.labels.open_draft') }}

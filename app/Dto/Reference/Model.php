@@ -107,6 +107,21 @@ class Model
     }
 
     /**
+     * Reference to the medication with the given UUID.
+     *
+     * @param  string  $uuid
+     * @param  string|null  $name
+     * @return self
+     */
+    public static function medication(string $uuid, ?string $name = null): self
+    {
+        $reference = self::reference($uuid, ResourceType::MEDICATION);
+        $reference->displayValue = $name;
+
+        return $reference;
+    }
+
+    /**
      * Reference to the service or the group of services with the given UUID.
      *
      * @param  string  $uuid

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Models\LegalEntity;
 use App\Models\User;
 use Illuminate\Auth\Access\Response;
 
@@ -37,5 +38,19 @@ class MedicationRequestRequestPolicy
         }
 
         return Response::allow();
+    }
+
+    /**
+     * Determine whether the user can issue prescriptions in the legal entity.
+     *
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Response
+     */
+    public function create(User $user, LegalEntity $legalEntity): Response
+    {
+        return $legalEntity->is(legalEntity()) && $user->partyId !== null && $user->can('medication_request_request:write')
+            ? Response::allow()
+            : Response::denyWithStatus(404);
     }
 }

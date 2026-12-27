@@ -7,7 +7,7 @@ namespace Tests\Feature\Encounter;
 use App\Enums\Person\EncounterStatus;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
-use App\Livewire\EncounterPackage\EncounterEPrescriptionCreate;
+use App\Livewire\MedicationRequestRequest\EncounterMedicationRequestRequestCreate;
 use App\Livewire\ServiceRequestRequest\EncounterServiceRequestRequestCreate;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
@@ -127,7 +127,7 @@ class EncounterDocumentPagesTest extends TestCase
     {
         return [
             'referral' => ['persons.encounters.referrals.create', EncounterServiceRequestRequestCreate::class],
-            'eprescription' => ['persons.encounters.eprescriptions.create', EncounterEPrescriptionCreate::class],
+            'eprescription' => ['persons.encounters.eprescriptions.create', EncounterMedicationRequestRequestCreate::class],
         ];
     }
 

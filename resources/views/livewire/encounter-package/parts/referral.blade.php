@@ -1,3 +1,5 @@
+@use(App\Models\MedicalEvents\Sql\ServiceRequestRequest)
+
 <div id="referral-section">
     @if ($hasStoredReferral)
         <livewire:service-request.encounter-service-request
@@ -51,11 +53,15 @@
 
             @if ($personId !== null)
                 <div x-show="referralType === 'electronic'" x-cloak>
-                    <livewire:service-request.service-request-selection
-                        wire:model="form.encounter.referralNumber"
-                        :person-id="$personId"
-                        :key="'service-request-selection-' . $personId"
-                    />
+                    @can('select', ServiceRequestRequest::class)
+                        <livewire:service-request.service-request-selection
+                            wire:model="form.encounter.referralNumber"
+                            :person-id="$personId"
+                            :key="'service-request-selection-' . $personId"
+                        />
+                    @else
+                        <p class="text-error">{{ __('service-requests.policy.use') }}</p>
+                    @endcan
 
                     @error('form.encounter.referralNumber')
                         <p class="text-error">{{ $message }}</p>

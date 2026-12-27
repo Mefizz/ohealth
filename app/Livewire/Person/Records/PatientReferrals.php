@@ -176,11 +176,6 @@ class PatientReferrals extends BasePatientComponent
 
     public function sync(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
         if ($this->personId === null) {
             return;
         }
@@ -269,12 +264,6 @@ class PatientReferrals extends BasePatientComponent
 
     public function checkSyncStatus(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            $this->syncBatchId = null;
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
         if ($this->syncBatchId === null) {
             return;
         }

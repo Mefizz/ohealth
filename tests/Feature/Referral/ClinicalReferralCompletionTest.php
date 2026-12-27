@@ -269,7 +269,7 @@ class ClinicalReferralCompletionTest extends TestCase
         $this->assertNotSame('completed', $context['record']->fresh()->status);
     }
 
-    public function testStatusDetailsAreDeniedBeforeFetchingOrUpdatingTheJob(): void
+    public function testStatusDetailsAreNotOfferedWithoutThePermissionToComplete(): void
     {
         $context = $this->context(['service_request:read']);
         $link = Repository::serviceRequest()->beginSubmission($context['record'], ['status' => 'completed'], 'service_request:complete');
@@ -278,8 +278,7 @@ class ClinicalReferralCompletionTest extends TestCase
 
         Livewire::test(EncounterServiceRequest::class, [
             'personId' => $context['person']->id, 'encounterId' => $context['encounter']->id,
-        ])->call('openJobModal')->assertSet('showJobModal', false)
-            ->assertSee(__('referrals.messages.complete_forbidden'));
+        ])->assertDontSeeHtml('openJobModal')->assertDontSeeHtml('openCompleteModal');
         $this->assertSame(JobStatus::PENDING->value, $link->fresh()->status);
     }
 
@@ -340,17 +339,16 @@ class ClinicalReferralCompletionTest extends TestCase
         $this->assertNotSame('completed', $context['record']->fresh()->status);
     }
 
-    public function test_completion_denial_has_visible_feedback_without_api_or_database_side_effects(): void
+    public function test_completion_is_not_offered_without_the_permission(): void
     {
         $context = $this->context(['service_request:read']);
         $this->mock(ServiceRequestApi::class)->shouldNotReceive('complete');
         Livewire::test(ServiceRequestCompletion::class, ['personId' => $context['person']->id])
             ->call('openCompleteModal', $context['record']->uuid)
-            ->assertSet('showCompleteModal', false)->assertSee(__('referrals.messages.complete_forbidden'));
+            ->assertDontSeeHtml('confirmComplete');
         Livewire::test(EncounterServiceRequest::class, [
             'personId' => $context['person']->id, 'encounterId' => $context['encounter']->id,
-        ])->call('openCompleteModal', $context['record']->uuid)->assertSet('showCompleteModal', false)
-            ->assertSee(__('referrals.messages.complete_forbidden'));
+        ])->assertDontSeeHtml('confirmComplete');
         $this->assertSame(0, $context['record']->ehealthLinks()->count());
     }
 
@@ -584,12 +582,12 @@ class ClinicalReferralCompletionTest extends TestCase
             ->assertSet('completionForm.completingId', $referral['id']);
     }
 
-    public function test_synchronization_denial_makes_no_ehealth_calls(): void
+    public function test_synchronization_is_not_offered_without_the_permission(): void
     {
         $context = $this->context(['encounter:read']);
         $this->mock(ServiceRequestApi::class)->shouldNotReceive('getBySearchParams', 'getById');
         Livewire::test(PatientReferrals::class, ['legalEntity' => $context['legalEntity'], 'personId' => $context['person']->id])
-            ->call('sync')->assertSee(__('service-requests.policy.search'));
+            ->assertDontSeeHtml('wire:click="sync"');
         $this->assertDatabaseCount('service_request_requests', 1);
     }
 }

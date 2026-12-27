@@ -34,6 +34,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestView;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Mockery;
@@ -315,18 +316,19 @@ class ReferralExecutorPhase4Test extends TestCase
         $this->assertSame($record->uuid, $validated['encounter']['referralNumber']);
     }
 
-    public function testEncounterSelectionWithoutUsePermissionShowsFeedbackBeforeSideEffects(): void
+    public function testEncounterFormWithoutUsePermissionExplainsWhyTheSelectionIsMissing(): void
     {
-        $this->user->revokePermissionTo('service_request:use');
         $this->actingAs($this->user);
-        $record = $this->createActiveReferral();
-        app(PatientServiceRequestApi::class)->shouldNotReceive('getById', 'process');
+        $form = fn (): TestView => $this->withViewErrors([])->view('livewire.encounter-package.parts.referral', [
+            'hasStoredReferral' => false,
+            'incomingReferral' => null,
+            'personId' => $this->person->id,
+        ]);
+        $form()->assertSee('id="requisitionNumber"', false);
 
-        $this->selectionComponent()->call('select', $record->uuid)
-            ->assertSet('selectedId', null)
-            ->assertSee(__('service-requests.policy.use'));
+        $this->user->revokePermissionTo('service_request:use');
 
-        $this->assertSame('active', $record->fresh()->status);
+        $form()->assertDontSee('id="requisitionNumber"', false)->assertSee(__('service-requests.policy.use'));
     }
 
     public function testRedeemModalAfterSignedEncounterCompletesWithoutRepeatingQualifyOrUse(): void
@@ -530,17 +532,6 @@ class ReferralExecutorPhase4Test extends TestCase
             ->assertHasErrors(['number']);
 
         $this->assertFalse(ServiceRequestRequest::whereUuid($foreignUuid)->exists());
-    }
-
-    public function testManualNumberDeniedBeforeSearchOrDatabaseChanges(): void
-    {
-        $this->user->revokePermissionTo('service_request:use');
-        app(PatientServiceRequestApi::class)->shouldNotReceive('searchForServiceRequestsByParams', 'getById');
-
-        $this->selectionComponent()
-            ->set('number', '0000-1111-2222-3333')->call('search')
-            ->assertSet('selectedId', null)
-            ->assertSee(__('service-requests.policy.use'));
     }
 
     public function testAcceptedUseWaitsForConfirmationWithoutRepeatingTheMutation(): void

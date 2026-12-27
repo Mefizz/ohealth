@@ -16,7 +16,6 @@ use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Modelable;
@@ -80,12 +79,6 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function loadOptions(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
-
         $this->options = ServiceRequestRequest::forPerson($this->personId)
             ->offeredForEncounter()
             ->withRegistryDetails()
@@ -113,13 +106,6 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function search(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)
-            || Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $this->reset('selectedId', 'pendingId');
         $this->number = $this->formatRequisition((string) $this->number);
 
@@ -161,12 +147,6 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function select(string $uuid): void
     {
-        if (Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $this->reset('selectedId', 'pendingId');
         $this->resetValidation('number');
 
@@ -214,12 +194,6 @@ class ServiceRequestSelection extends ServiceRequestComponent
      */
     public function checkUse(): void
     {
-        if (Auth::user()->cannot('use', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.use'));
-
-            return;
-        }
-
         $record = $this->pendingRecord();
 
         if ($record === null) {

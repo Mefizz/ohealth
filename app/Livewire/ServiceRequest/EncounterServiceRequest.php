@@ -16,7 +16,6 @@ use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
@@ -26,7 +25,7 @@ use Throwable;
 /**
  * Service request the encounter was provided by: its details, completion and the eHealth job of the completion.
  */
-class EncounterServiceRequest extends ServiceRequestComponent
+class EncounterServiceRequest extends ServiceRequestCompletionComponent
 {
     #[Locked]
     public int $personId;
@@ -113,7 +112,7 @@ class EncounterServiceRequest extends ServiceRequestComponent
             return;
         }
 
-        if ($serviceRequest['canComplete'] && Auth::user()->can('complete', ServiceRequestRequest::class)) {
+        if ($serviceRequest['canComplete']) {
             $this->openCompleteModal($serviceRequest['uuid']);
         }
     }
@@ -125,12 +124,6 @@ class EncounterServiceRequest extends ServiceRequestComponent
      */
     public function openJobModal(): void
     {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-
         $record = $this->record($this->encounter());
         $submission = $record?->latestSubmission(self::COMPLETE_SCOPE);
 

@@ -12,7 +12,7 @@ use Livewire\Attributes\Locked;
  * Completion of the stored service requests of a patient. The page with the list opens it by an event and reloads the
  * list once a service request is changed.
  */
-class ServiceRequestCompletion extends ServiceRequestComponent
+class ServiceRequestCompletion extends ServiceRequestCompletionComponent
 {
     #[Locked]
     public int $personId;

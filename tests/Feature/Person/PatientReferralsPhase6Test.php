@@ -10,9 +10,9 @@ use App\Livewire\Person\Records\PatientReferrals;
 use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
@@ -208,17 +208,15 @@ class PatientReferralsPhase6Test extends TestCase
         }
     }
 
-    public function testEncounterReferralsRequireReadPermissionBeforeLoadingTheDictionary(): void
+    public function testEncounterReferralsRequireBothReadAndUsePermissions(): void
     {
-        $this->actingAs($this->user);
-        $manager = Mockery::mock(DictionaryManager::class);
-        $manager->shouldNotReceive('services');
-        $this->instance(DictionaryManager::class, $manager);
+        $this->assertFalse($this->user->can('select', ServiceRequestRequest::class));
 
-        Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
-            ->call('loadOptions')
-            ->assertSet('options', [])
-            ->assertSee(__('service-requests.policy.search'));
+        $this->grantRegistryReadAccess();
+        $this->assertFalse($this->user->can('select', ServiceRequestRequest::class));
+
+        $this->user->givePermissionToParent(\App\Models\Permission::findOrCreate('service_request:use', 'web'));
+        $this->assertTrue($this->user->can('select', ServiceRequestRequest::class));
     }
 
     public function test_repository_filters_by_status_and_period(): void

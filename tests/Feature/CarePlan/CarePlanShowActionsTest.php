@@ -14,6 +14,7 @@ use App\Enums\Person\ApprovalStatus;
 use App\Enums\Person\DeviceRequestStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
+use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanShow;
@@ -41,6 +42,7 @@ use App\Models\User;
 use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\CarePlanRepository;
 use App\Repositories\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\MedicalEvents\CarePlanApprovalService;
 use App\Services\MedicalEvents\PatientApprovalService;
@@ -749,86 +751,6 @@ class CarePlanShowActionsTest extends TestCase
             });
     }
 
-    public function test_service_selection_saves_minutes_and_keeps_group_reference_type(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $laboratoryId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, $laboratoryId);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->set('showServiceSearchDrawer', true)
-            ->assertSeeLivewire(ServiceCatalog::class)
-            ->dispatch('care-plan-service-selected', service: ['id' => $laboratoryId, 'name' => 'Untrusted label'])
-            ->assertSet('selectedProduct.name', 'Аналіз; вітамін B12')
-            ->set('activityForm.quantity', '45')->set('activityForm.quantity_code', 'MINUTE')
-            ->call('saveActivity')->assertHasNoErrors();
-
-        $activity = app(CarePlanActivityRepository::class)->findOwned(
-            $plan->id,
-            CarePlanActivity::whereCarePlanId($plan->id)->value('id')
-        );
-        $resource = app(CarePlanActivityRepository::class)->getResource($activity);
-        $this->assertEquals(45, $resource['detail']['quantity']['value']);
-        $this->assertSame('SERVICE_UNIT', $resource['detail']['quantity']['system']);
-        $this->assertSame('MINUTE', $resource['detail']['quantity']['code']);
-
-        $component->call('editActivity', $activity->id)
-            ->assertSet('selectedProduct.name', 'Аналіз; вітамін B12')
-            ->assertSet('activityForm.quantity_code', 'MINUTE')
-            ->assertSet('activityForm.quantity_system', 'SERVICE_UNIT');
-
-        $component->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])
-            ->assertSet('activityForm.product_reference_type', 'service_group')
-            ->assertSet('activityForm.quantity_code', 'PIECE')
-            ->set('activityForm.quantity_code', 'INVALID')->call('saveActivity')
-            ->assertHasErrors('activityForm.quantity_code')
-            ->set('activityForm.quantity_code', 'PIECE')->call('saveActivity')->assertHasNoErrors();
-        $groupActivity = CarePlanActivity::whereCarePlanId($plan->id)->orderByDesc('id')->firstOrFail();
-        $groupResource = app(CarePlanActivityRepository::class)->getResource($groupActivity);
-        $this->assertSame('service_group', data_get($groupResource, 'detail.productReference.identifier.type.coding.0.code'));
-    }
-
-    public function test_service_activity_save_and_prepare_signature_keep_the_created_identity(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $serviceId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, $serviceId);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $serviceId])
-            ->call('saveActivity')->assertHasNoErrors();
-        $activityId = $component->get('activityForm.id');
-        $this->assertNotNull($activityId);
-        $activity = CarePlanActivity::findOrFail($activityId);
-        $uuid = $activity->uuid;
-
-        $component->set('activityForm.description', 'Updated before signing')
-            ->call('saveActivityAndSign')->assertHasNoErrors()
-            ->assertSet('activityForm.id', $activityId)
-            ->assertDispatched('sign-care-plan-activity', activityId: $activityId)
-            ->set('activityForm.description', 'Updated after closing KEP')
-            ->call('saveActivity')->assertHasNoErrors()
-            ->assertSet('activityForm.id', $activityId);
-        $this->assertSame(1, CarePlanActivity::whereCarePlanId($plan->id)->count());
-        $this->assertSame($uuid, $activity->fresh()->uuid);
-        $this->assertSame('Updated after closing KEP', app(CarePlanActivityRepository::class)->getResource($activityId)['detail']['description']);
-
-        $component->call('initActivityForm', 'service_request')->assertSet('activityForm.id', null)
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $serviceId])
-            ->call('saveActivity')->assertHasNoErrors();
-        $this->assertNotSame($activityId, $component->get('activityForm.id'));
-        $this->assertSame(2, CarePlanActivity::whereCarePlanId($plan->id)->count());
-    }
-
     private function cacheServicePickerCatalog(string $groupId, string $laboratoryId, bool $requestAllowed = true): void
     {
         $this->mockBasicDictionaries(['SERVICE_CATEGORY' => [
@@ -847,6 +769,8 @@ class CarePlanShowActionsTest extends TestCase
             ],
         ]], now()->addDay());
         Cache::put('dictionaries.service:fresh', true, now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY, [], now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true, now()->addDay());
     }
 
     #[DataProvider('referralPages')]
@@ -887,21 +811,6 @@ class CarePlanShowActionsTest extends TestCase
             ->assertDontSeeLivewire(CarePlanServiceRequestRequest::class);
     }
 
-    public function test_group_not_allowed_for_requests_cannot_be_prescribed(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, (string) Str::uuid(), requestAllowed: false);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])
-            ->assertSet('activityForm.product_reference', '')
-            ->assertSee(__('care-plan.service_selection_unavailable'));
-    }
-
     public function test_group_no_longer_allowed_for_requests_cannot_be_referred(): void
     {
         $this->actingAs($this->user);
@@ -910,9 +819,10 @@ class CarePlanShowActionsTest extends TestCase
         $this->cacheServicePickerCatalog($groupId, $laboratoryId);
         $plan = $this->makeSignedNewPlan();
         $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])->call('saveActivity')
+        Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $plan->id])
+            ->dispatch('create-care-plan-service-activity')
+            ->dispatch('care-plan-service-selected', service: ['id' => $groupId])
+            ->call('save')
             ->assertHasNoErrors();
         $activity = CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail();
         $activity->update(['status' => 'scheduled']);

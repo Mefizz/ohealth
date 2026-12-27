@@ -22,7 +22,6 @@ class CarePlanActivityFormDefaultsTest extends TestCase
     public function activity_drawers_bind_expected_result_to_goal(): void
     {
         foreach ([
-            'services-drawer.blade.php',
             'medication-form-drawer.blade.php',
             'medical-device-form-drawer.blade.php',
         ] as $file) {

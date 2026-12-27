@@ -6,12 +6,10 @@ namespace App\Livewire\CarePlan\Concerns;
 
 use App\Classes\eHealth\EHealth;
 use App\Enums\CarePlanStatus;
-use App\Models\CarePlanActivity;
 use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\CarePlanRepository;
 use App\Repositories\Repository;
 use App\Services\Dictionary\Collections\BasicDictionaryCollection;
-use App\Services\Dictionary\ServiceSearch;
 use App\Services\Dictionary\MedicationProgramPicker;
 use App\Services\MedicalEvents\CarePlanActivityValidationService;
 use App\Services\MedicalEvents\DeviceProgramParticipationGuard;
@@ -22,7 +20,6 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Locked;
-use Livewire\Attributes\On;
 use Throwable;
 
 trait ManagesCarePlanActivities
@@ -127,10 +124,7 @@ trait ManagesCarePlanActivities
         if (!empty($activity->productReference)) {
             try {
                 $kindLower = strtolower($this->activityForm['kind']);
-                if (str_contains($kindLower, 'service')) {
-                    $this->selectedProduct = dictionary()->services()->flattened()
-                        ->firstWhere('id', $activity->productReference);
-                } elseif (str_contains($kindLower, 'medication')) {
+                if (str_contains($kindLower, 'medication')) {
                     $programId = $this->activityForm['program'] ?? $activity->program;
                     $filters = ['innm_dosage_id' => $activity->productReference];
                     if (!empty($programId)) {
@@ -197,14 +191,10 @@ trait ManagesCarePlanActivities
         }
         $this->activityForm['program'] = $this->selectedProgram;
 
-        if (str_contains($kindLower, 'service')) {
-            $this->showServiceDrawer = true;
-        } elseif (str_contains($kindLower, 'medication')) {
+        if (str_contains($kindLower, 'medication')) {
             $this->showMedicationFormDrawer = true;
         } elseif (str_contains($kindLower, 'device')) {
             $this->showMedicalDeviceFormDrawer = true;
-        } else {
-            $this->showServiceDrawer = true;
         }
     }
 
@@ -334,12 +324,6 @@ trait ManagesCarePlanActivities
         if (str_contains($kindLower, 'medication')) {
             $rules['activityForm.daily_amount'] = 'required|numeric|min:0.01';
             $rules['activityForm.quantity_code'] = 'required|string';
-        }
-
-        if (str_contains($kindLower, 'service')) {
-            $this->activityForm['quantity_system'] = 'SERVICE_UNIT';
-            $rules['activityForm.quantity'] = !empty($programId) ? 'required|numeric|gt:0' : 'nullable|numeric|gt:0';
-            $rules['activityForm.quantity_code'] = 'required_with:activityForm.quantity|in:PIECE,MINUTE';
         }
 
         $activityValidation = app(CarePlanActivityValidationService::class);
@@ -563,26 +547,6 @@ trait ManagesCarePlanActivities
 
         if ($andSign) {
             $this->dispatch('sign-care-plan-activity', activityId: $activityId);
-        }
-    }
-
-    public function searchServices(): void
-    {
-        if (empty($this->searchQuery)) {
-            $this->searchResults = [];
-
-            return;
-        }
-
-        try {
-            $this->searchResults = ServiceSearch::search(
-                trim($this->searchQuery),
-                static fn (array $params): array => EHealth::service()->getMany($params)->getData(),
-                $this->searchPage
-            );
-        } catch (Exception $e) {
-            Log::error("Failed to search services: " . $e->getMessage());
-            $this->searchResults = [];
         }
     }
 
@@ -1042,21 +1006,6 @@ trait ManagesCarePlanActivities
         $this->selectProduct($this->compactDeviceForState($product), 'device_request');
     }
 
-    #[On('care-plan-service-selected')]
-    public function selectCarePlanServiceFromCatalog(array $service): void
-    {
-        $this->authorizeCarePlanActivityWrite();
-        $product = dictionary()->services()->flattened()
-            ->firstWhere('id', $service['id'] ?? null);
-        if ($product === null || !$product['request_allowed']) {
-            Session::flash('error', __('care-plan.service_selection_unavailable'));
-
-            return;
-        }
-        $this->resetValidation('activityForm.product_reference');
-        $this->selectProduct($product, 'service_request');
-    }
-
     public function selectProduct(array $product, string $kind): void
     {
         $this->selectedProduct = $kind === 'device_request'
@@ -1067,14 +1016,7 @@ trait ManagesCarePlanActivities
             $this->activityForm['product_reference'] = $product['id'] ?? $product['uuid'] ?? $product['code'] ?? '';
         }
 
-        if ($kind === 'service_request') {
-            $this->activityForm['product_codeable_concept'] = '';
-            $this->activityForm['product_reference_type'] = ($product['type'] ?? '') === 'service_group' || ($product['is_group'] ?? false) ? 'service_group' : 'service';
-            $this->activityForm['quantity_system'] = 'SERVICE_UNIT';
-            $this->activityForm['quantity_code'] = $this->activityForm['quantity_code'] ?: 'PIECE';
-            $this->showServiceSearchDrawer = false;
-            $this->showServiceDrawer = true;
-        } elseif ($kind === 'medication_request') {
+        if ($kind === 'medication_request') {
             $unit = $this->resolveMedicationDenumeratorUnit($product);
             $this->activityForm['quantity_system'] = 'MEDICATION_UNIT';
             $this->activityForm['quantity_code'] = $unit;

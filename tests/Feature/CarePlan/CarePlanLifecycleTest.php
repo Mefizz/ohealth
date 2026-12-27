@@ -6,13 +6,17 @@ namespace Tests\Feature\CarePlan;
 
 use App\Classes\eHealth\Api\Approval;
 use App\Contracts\SignatureProvider;
+use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
 use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
 use App\Repositories\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
+use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Livewire\Livewire;
 use Mockery;
 use Tests\Concerns\BuildsCarePlanResponses;
@@ -326,14 +330,18 @@ class CarePlanLifecycleTest extends TestCase
         $this->grantCarePlanWriteApproval($carePlan, $this->employee);
 
         // 4. Test CarePlanShow - Adding Activity
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'service_request')
-            ->set('activityForm.kind', 'service_request')
-            ->set('activityForm.product_reference', '4fbe6a29-5ffb-4bde-be83-7c968ee12e25')
-            ->set('activityForm.quantity', 1)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
+        Cache::put(ServiceDictionary::KEY, [[
+            'id' => '4fbe6a29-5ffb-4bde-be83-7c968ee12e25', 'code' => 'A01001', 'name' => 'Консультація',
+            'is_active' => true, 'request_allowed' => true, 'services' => [],
+        ]], now()->addDay());
+        Cache::put(ServiceDictionary::KEY . ':fresh', true, now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY, [], now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true, now()->addDay());
+
+        Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $carePlan->id])
+            ->dispatch('create-care-plan-service-activity')
+            ->dispatch('care-plan-service-selected', service: ['id' => '4fbe6a29-5ffb-4bde-be83-7c968ee12e25'])
+            ->call('save')
             ->assertHasNoErrors();
 
         $this->assertFhirActivityStored([
@@ -378,51 +386,6 @@ class CarePlanLifecycleTest extends TestCase
         $this->assertFhirCarePlanStored([
             'id' => $carePlan->id,
             'status' => 'active',
-        ]);
-    }
-
-    public function test_create_service_activity_with_linked_grounds(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Service Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $condition = \App\Models\MedicalEvents\Sql\Condition::first();
-
-        // Bind mock APIs to satisfy dependencies
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectProduct', ['code' => 'A01001', 'name' => 'General medical consultation'], 'service_request')
-            ->set('activityForm.product_reference', 'A01001')
-            ->call('addLinkedGround', 'Condition', $condition->uuid)
-            ->assertSet('linkedGrounds.0.uuid', $condition->uuid)
-            ->set('activityForm.quantity', 2)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => 'A01001',
-            'quantity' => 2,
         ]);
     }
 

@@ -6,6 +6,7 @@
 @use(Illuminate\Support\Facades\Lang)
 @use('App\Livewire\CarePlan\CarePlanShow')
 @use('App\Enums\CarePlanStatus')
+@use(App\Enums\CarePlanActivityKind)
 
 @assets
     <script src="{{ asset('js/print-sandboxed.js') }}"></script>
@@ -47,8 +48,6 @@
         x-data="{
             activeTab: 'info',
             openDropdown: false,
-            showServiceDrawer: @entangle('showServiceDrawer'),
-            showServiceSearchDrawer: @entangle('showServiceSearchDrawer'),
             showMedicationDrawer: @entangle('showMedicationDrawer'),
             showMedicationSearchDrawer: @entangle('showMedicationSearchDrawer'),
             showMedicationFormDrawer: @entangle('showMedicationFormDrawer'),
@@ -57,8 +56,6 @@
             showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer')
          }"
         @close-drawers.window="
-            showServiceDrawer = false;
-            showServiceSearchDrawer = false;
             showMedicationDrawer = false;
             showMedicationSearchDrawer = false;
             showMedicationFormDrawer = false;
@@ -145,11 +142,8 @@
                                 <div class="py-1" role="none">
                                     <button
                                         type="button"
-                                        @click="
-                                            openDropdown = false;
-                                            showServiceDrawer = true;
-                                        "
-                                        wire:click="initActivityForm('service_request')"
+                                        @click="openDropdown = false"
+                                        wire:click="$dispatch('create-care-plan-service-activity')"
                                         class="block w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-600"
                                     >
                                         {{ __('care-plan.service_prescription') }}
@@ -694,7 +688,11 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="editActivity({{ $activity->id }})"
+                                                    @if ($activity->resolvedKind() === CarePlanActivityKind::SERVICE_REQUEST->value)
+                                                        wire:click="$dispatch('edit-care-plan-service-activity', { activityId: {{ $activity->id }} })"
+                                                    @else
+                                                        wire:click="editActivity({{ $activity->id }})"
+                                                    @endif
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('edit', 'w-5 h-5 text-gray-500')
@@ -813,6 +811,10 @@
         @endcan
 
         @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-service-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-activity-' . $carePlan->id"
+            />
             <livewire:care-plan.activity.care-plan-activity-submission
                 :care-plan-id="$carePlan->id"
                 :key="'care-plan-activity-submission-' . $carePlan->id"
@@ -863,8 +865,6 @@
         </x-confirmation-modal>
 
         {{-- Drawers --}}
-        @include('livewire.care-plan.parts.modals.services-drawer')
-        @include('livewire.care-plan.parts.modals.service-search-drawer')
         @include('livewire.care-plan.parts.modals.medications-drawer')
         @include('livewire.care-plan.parts.modals.medication-search-drawer')
         @include('livewire.care-plan.parts.modals.medication-form-drawer')

@@ -7,13 +7,10 @@ namespace App\Livewire\CarePlan\Concerns;
 use App\Traits\SynchronizesCarePlans;
 
 use App\Livewire\CarePlan\Forms\CarePlanActivityForm;
-use App\Livewire\CarePlan\Forms\CarePlanForm;
 use App\Classes\eHealth\EHealth;
 use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Enums\CarePlanStatus;
-use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\Signature\SignatureException;
-use App\Exceptions\EHealth\EHealthJobTimeoutException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Repositories\CarePlanActivityRepository;
@@ -25,7 +22,6 @@ use App\Services\MedicalEvents\MedicalRequestOwnership;
 use App\Models\CarePlan;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Services\MedicalEvents\CarePlanLifecycleGateService;
-use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 use Exception;
 use RuntimeException;
 use Illuminate\Support\Facades\Auth;
@@ -112,9 +108,6 @@ trait CarePlanManager
     ): void {
         $this->form->useSigningSecrets($keyContainer, $password);
         $this->authorizeCarePlanWrite();
-        if (in_array($this->actionType, ['cancel', 'complete'], true) && $this->guardPlanLifecycleAccess($this->actionType)) {
-            return;
-        }
         $signingData = [];
         try {
             $validated = $this->validate($this->rulesForSigning());
@@ -135,256 +128,10 @@ trait CarePlanManager
             return;
         }
 
-        if ($this->actionType === 'complete') {
-            $this->completePlan($repository);
-
-            return;
-        }
-
         if (in_array($this->actionType, ['complete_activity', 'cancel_activity'])) {
             $this->signStatusActivity($activityRepository, $signingData);
 
             return;
-        }
-
-        if ($this->actionType === 'sign_plan') {
-            if ($this->carePlan->status !== CarePlanStatus::DRAFT->value) {
-                $this->showSignatureModal = false;
-
-                return;
-            }
-            $this->signPlan($repository, $signingData);
-
-            return;
-        }
-
-        if (empty($this->carePlan->uuid) || $this->carePlan->status === CarePlanStatus::DRAFT->value) {
-            Session::flash('error', __('care-plan.care_plan_not_synced'));
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        if ($this->actionType !== 'cancel') {
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        if ($this->actionType === 'cancel') {
-            $planCancelBlock = app(CarePlanLifecycleGateService::class)
-                ->planCancelBlockReason($this->carePlan);
-
-            if ($planCancelBlock !== null) {
-                Session::flash('error', $planCancelBlock);
-                $this->showSignatureModal = false;
-
-                return;
-            }
-        }
-
-        $systemMap = [
-            'cancel' => 'eHealth/care_plan_cancel_reasons',
-            'complete' => 'eHealth/care_plan_complete_reasons',
-        ];
-
-        $statusReasonCodeableConcept = [
-            'coding' => [
-                [
-                    'system' => $systemMap[$this->actionType] ?? 'eHealth/care_plan_cancel_reasons',
-                    'code' => $this->statusReason,
-                ]
-            ]
-        ];
-
-        try {
-            $payloadForSign = $this->buildCarePlanStatusChangePayload($statusReasonCodeableConcept);
-
-            Log::info('CarePlanShow: signing care-plan status change', [
-                'actionType' => $this->actionType,
-                'carePlanId' => $this->carePlan->id,
-            ]);
-
-            $signedContent = signatureService()->signData(
-                $payloadForSign,
-                $signingData['knedp'],
-                $signingData['keyContainer'],
-                $signingData['password'],
-                Auth::user()->party->taxId
-            );
-
-            $finalResponse = $this->submitClinicalOperation($this->carePlan, ['status' => CarePlanStatus::CANCELLED->value, 'statusReason' => $statusReasonCodeableConcept], fn () => app(CarePlanApi::class)->cancel(
-                $this->carePlan->person->uuid,
-                $this->carePlan->uuid,
-                [
-                    'signed_data' => $signedContent,
-                    'signed_data_encoding' => 'base64',
-                ]
-            ));
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $this->refreshCarePlan();
-
-            session()->flash('success', __('care-plan.care_plan_cancelled'));
-            $this->showSignatureModal = false;
-            $this->redirectAfterCarePlanClosed();
-
-        } catch (EHealthJobTimeoutException $exception) {
-            $exception->report();
-            Session::flash('error', $exception->getMessage());
-            $this->showSignatureModal = false;
-        } catch (EHealthConnectionException $exception) {
-            Log::error('CarePlanShow: connection error: ' . $exception->getMessage());
-            Session::flash('error', __('care-plan.connection_error'));
-            $this->showSignatureModal = false;
-        } catch (EHealthValidationException|EHealthResponseException $exception) {
-            if (method_exists($exception, 'report')) {
-                $exception->report();
-            }
-            Log::error('CarePlanShow: eHealth error: ' . $exception->getMessage(), [
-                'details' => method_exists($exception, 'getDetails') ? $exception->getDetails() : null
-            ]);
-            $msg = $exception instanceof EHealthValidationException
-                ? $exception->getFormattedMessage()
-                : __('care-plan.ehealth_error_prefix') . $exception->getMessage();
-
-            if ($this->actionType === 'cancel' && $this->isCarePlanAlreadyCancelledError($exception)) {
-                $repository->updateById($this->carePlan->id, [
-                    'status' => CarePlanStatus::CANCELLED->value,
-                ]);
-                $this->refreshCarePlan();
-            }
-
-            Session::flash('error', $msg);
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing care plan status change');
-            $this->showSignatureModal = false;
-        } catch (Throwable $exception) {
-            Log::error('CarePlanShow: unexpected error: ' . $exception->getMessage(), [
-                'exception' => $exception,
-                'actionType' => $this->actionType,
-            ]);
-            Session::flash(
-                'error',
-                __('care-plan.unexpected_error') . ' ' . $exception->getMessage()
-            );
-            $this->showSignatureModal = false;
-        }
-    }
-
-    protected function signPlan(CarePlanRepository $repository, array $signingData): void
-    {
-        try {
-            $repository->assertDraftSigningReady($this->carePlan);
-            $resource = $repository->getResource($this->carePlan->id);
-            $payload = CarePlanForm::buildCreateContent($resource);
-            $signedContent = signatureService()->signData($payload, $signingData['knedp'], $signingData['keyContainer'], $signingData['password'], Auth::user()->party->taxId);
-            $result = $this->submitClinicalOperation($this->carePlan, ['status' => CarePlanStatus::PENDING->value], fn () => EHealth::carePlan()->create($this->carePlan->person->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']));
-            if ($result === null) {
-                $this->activateAfterSubmission = true;
-                $this->planSubmission = $repository->submissionState($this->carePlan);
-
-                return;
-            }
-            $this->refreshCarePlan();
-            Session::flash('success', __('care-plan.signed_and_sent'));
-            $this->showSignatureModal = false;
-            $this->activateAfterSubmission = true;
-            $this->continuePlanActivation();
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing care plan');
-            $this->planSubmission = $repository->submissionState($this->carePlan);
-            $this->showSignatureModal = false;
-        } catch (Throwable $exception) {
-            report($exception);
-            Session::flash('error', match (true) {
-                $exception instanceof ValidationException => $exception->validator->errors()->first(),
-                $exception instanceof EHealthValidationException => $exception->getFormattedMessage(),
-                default => __('care-plan.unexpected_error'),
-            });
-            $this->planSubmission = $repository->submissionState($this->carePlan);
-            $this->showSignatureModal = false;
-        }
-    }
-
-    public function completePlan(CarePlanRepository $repository): void
-    {
-        $this->authorizeCarePlanWrite();
-        if ($this->guardPlanLifecycleAccess('complete')) {
-            return;
-        }
-        $this->validate([
-            'statusReason' => 'required|string'
-        ]);
-
-        if (empty($this->carePlan->uuid)) {
-            Session::flash('error', __('care-plan.care_plan_not_synced'));
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $blockReason = app(CarePlanLifecycleGateService::class)
-            ->planCompleteBlockReason($this->carePlan);
-
-        if ($blockReason !== null) {
-            Session::flash('error', $blockReason);
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $statusReasonCodeableConcept = [
-            'coding' => [
-                [
-                    'system' => 'eHealth/care_plan_complete_reasons',
-                    'code' => $this->statusReason,
-                ]
-            ]
-        ];
-
-        try {
-            $finalResponse = $this->submitClinicalOperation($this->carePlan, ['status' => CarePlanStatus::COMPLETED->value, 'statusReason' => $statusReasonCodeableConcept], fn () => app(CarePlanApi::class)->complete(
-                $this->carePlan->person->uuid,
-                $this->carePlan->uuid,
-                [
-                    'status_reason' => $statusReasonCodeableConcept,
-                ]
-            ));
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $this->refreshCarePlan();
-
-            session()->flash('success', __('care-plan.care_plan_completed'));
-            $this->showSignatureModal = false;
-            $this->redirectAfterCarePlanClosed();
-
-        } catch (EHealthJobTimeoutException $exception) {
-            $exception->report();
-            Session::flash('error', $exception->getMessage());
-            $this->showSignatureModal = false;
-        } catch (EHealthConnectionException $exception) {
-            Log::error('CarePlanShow: connection error: ' . $exception->getMessage());
-            Session::flash('error', __('care-plan.connection_error'));
-        } catch (EHealthValidationException|EHealthResponseException $exception) {
-            if (method_exists($exception, 'report')) {
-                $exception->report();
-            }
-            Log::error('CarePlanShow: eHealth error: ' . $exception->getMessage(), [
-                'details' => method_exists($exception, 'getDetails') ? $exception->getDetails() : null
-            ]);
-            $msg = $exception instanceof EHealthValidationException
-                ? $exception->getFormattedMessage()
-                : __('care-plan.ehealth_error_prefix') . $exception->getMessage();
-            Session::flash('error', $msg);
-        } catch (Throwable $exception) {
-            Log::error('CarePlanShow: unexpected error: ' . $exception->getMessage());
-            Session::flash('error', __('care-plan.unexpected_error'));
         }
     }
 
@@ -537,36 +284,6 @@ trait CarePlanManager
         } catch (Exception $e) {
             Log::error('CarePlanShow: failed to load auth methods: ' . $e->getMessage());
             Session::flash('error', __('Не вдалося завантажити методи аутентифікації'));
-        }
-    }
-
-    protected function isCarePlanAlreadyCancelledError(Throwable $exception): bool
-    {
-        if ($exception instanceof EHealthValidationException) {
-            return $exception->isCarePlanAlreadyCancelled();
-        }
-
-        $message = strtolower($exception->getMessage());
-
-        return str_contains($message, 'cannot be cancelled')
-            && str_contains($message, 'cancelled');
-    }
-
-    protected function redirectAfterCarePlanClosed(): void
-    {
-        $this->carePlan = Repository::carePlan()->findById($this->carePlan->id);
-
-        $personId = $this->carePlan->personId;
-        $encounterId = $this->carePlan->encounterId;
-
-        if ($personId && $encounterId) {
-            $this->redirectRoute('persons.encounters.package.show', [legalEntity(), $personId, $encounterId], navigate: true);
-
-            return;
-        }
-
-        if ($personId) {
-            $this->redirectRoute('persons.care-plans', [legalEntity(), $personId], navigate: true);
         }
     }
 
@@ -812,11 +529,6 @@ trait CarePlanManager
             $batch !== null && !$batch->hasFailures() && !$batch->cancelled() ? 'success' : 'error',
             __($batch !== null && !$batch->hasFailures() && !$batch->cancelled() ? 'care-plan.data_synced' : 'care-plan.sync_error')
         );
-    }
-
-    protected function buildCarePlanStatusChangePayload(array $statusReasonCodeableConcept): array
-    {
-        return CarePlanForm::buildCancelContent($this->fetchCarePlanCancelSnapshot($this->carePlan->person->uuid, $this->carePlan->uuid), $statusReasonCodeableConcept);
     }
 
     public function syncPlanStatus(): bool

@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Contracts\SubmittedToEHealth;
 use App\Enums\CarePlanStatus;
+use App\Enums\JobStatus;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
@@ -175,6 +176,61 @@ class CarePlan extends Model implements SubmittedToEHealth
                 ->whereAccessLevel('write')
                 ->grantedToEmployees($user, $legalEntity)
                 ->select('approvable_id'));
+    }
+
+    /**
+     * Filter the care plans the user can cancel: the ones the user authored whose activities are all finished.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function cancellableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->closableBy($user, $legalEntity)
+            ->whereHas('authorReference', static fn (Builder $author): Builder => $author->whereIn(
+                'value',
+                Employee::forUserInLegalEntity($user, $legalEntity)->pluck('uuid')
+            ));
+    }
+
+    /**
+     * Filter the care plans the user can complete: the ones whose activities are all finished, at least one of them
+     * completed.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function completableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->closableBy($user, $legalEntity)
+            ->whereRelation('activities', 'status', CarePlanActivity::STATUS_COMPLETED);
+    }
+
+    /**
+     * Filter the signed care plans the user can write to that have neither unfinished activities nor a submission
+     * eHealth is still processing.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function closableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->writableFor($user, $legalEntity)
+            ->whereIn('status', [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value])
+            ->whereNotNull('details_synced_at')
+            ->whereDoesntHave('activities', static fn (Builder $activity): Builder => $activity
+                ->whereNotIn('status', CarePlanActivity::FINAL_STATUSES))
+            ->whereDoesntHave('ehealthLinks', static fn (Builder $link): Builder => $link
+                ->whereStatus(JobStatus::PENDING->value));
     }
 
     public function requiresFhirImport(): bool

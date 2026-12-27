@@ -10,24 +10,6 @@ use Illuminate\Support\Facades\Validator;
 trait ReadsClinicalSnapshots
 {
     /**
-     * Care plan as eHealth keeps it, which is signed again to cancel it. The validated response is returned unchanged,
-     * since eHealth compares the signed content with the stored care plan.
-     *
-     * @param  string  $patientUuid
-     * @param  string  $planUuid
-     * @return array
-     */
-    protected function fetchCarePlanCancelSnapshot(string $patientUuid, string $planUuid): array
-    {
-        $response = EHealth::carePlan()->getDetails($patientUuid, $planUuid);
-        $response->validate();
-        $snapshot = $response->getData();
-        Validator::make($snapshot, ['id' => ['required', 'in:'.$planUuid]])->validate();
-
-        return $snapshot;
-    }
-
-    /**
      * Activity as eHealth keeps it, which is signed again to cancel it. The validated response is returned unchanged,
      * since eHealth compares the signed content with the stored activity.
      *

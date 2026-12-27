@@ -125,4 +125,32 @@ class CarePlanPolicy
             ? Response::deny(__('care-plan.draft_backfill_required'))
             : Response::allow();
     }
+
+    /**
+     * Determine whether the user can cancel the care plan.
+     *
+     * @param  User  $user
+     * @param  CarePlan  $carePlan
+     * @return Response
+     */
+    public function cancel(User $user, CarePlan $carePlan): Response
+    {
+        return CarePlan::whereKey($carePlan->id)->cancellableBy($user, legalEntity())->exists()
+            ? Response::allow()
+            : Response::denyWithStatus(404);
+    }
+
+    /**
+     * Determine whether the user can complete the care plan.
+     *
+     * @param  User  $user
+     * @param  CarePlan  $carePlan
+     * @return Response
+     */
+    public function complete(User $user, CarePlan $carePlan): Response
+    {
+        return CarePlan::whereKey($carePlan->id)->completableBy($user, legalEntity())->exists()
+            ? Response::allow()
+            : Response::denyWithStatus(404);
+    }
 }

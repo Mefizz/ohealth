@@ -4,13 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\MedicalEvents;
 
-use App\Enums\CarePlanStatus;
-use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use Illuminate\Support\Collection;
 
 /**
  * TV 3.10.4 pre-checks before cancel/complete of care plan activities and plan cancel.
@@ -33,20 +30,6 @@ class CarePlanLifecycleGateService
         'recalled',
         'revoked',
         'stopped',
-    ];
-
-    /**
-     * Final activity statuses for Complete Care Plan [API-007-005-0006].
-     * Job-level `processed` is not final — refresh from eHealth first.
-     *
-     * @var list<string>
-     */
-    public const PLAN_COMPLETE_FINAL_ACTIVITY_STATUSES = [
-        'completed',
-        'cancelled',
-        'canceled',
-        'entered-in-error',
-        'entered_in_error',
     ];
 
     /**
@@ -97,98 +80,6 @@ class CarePlanLifecycleGateService
             : 'care-plan.cannot_cancel_activity_open_docs';
 
         return __($key, ['reasons' => implode('; ', $reasons)]);
-    }
-
-    /**
-     * Cancel Care Plan [API-007-005-0005] requires every activity to be final.
-     *
-     * @return Collection<int, CarePlanActivity>
-     */
-    public function findActivitiesBlockingPlanCancel(CarePlan $carePlan): Collection
-    {
-        app(\App\Repositories\CarePlanActivityRepository::class)->loadActivities($carePlan);
-
-        return $carePlan->activities
-            ->filter(function (CarePlanActivity $activity): bool {
-                $status = strtolower((string) $activity->status);
-
-                return !$this->isFinalActivityStatus($status);
-            })
-            ->values();
-    }
-
-    public function planCancelBlockReason(CarePlan $carePlan): ?string
-    {
-        $status = CarePlanStatus::fromStored($carePlan->status);
-        if ($status->isTerminal()) {
-            return __('care-plan.cannot_mutate_terminal_care_plan', [
-                'status' => $status->label(),
-            ]);
-        }
-
-        $blocking = $this->findActivitiesBlockingPlanCancel($carePlan);
-        if ($blocking->isEmpty()) {
-            return null;
-        }
-
-        $statuses = $blocking
-            ->map(fn (CarePlanActivity $activity): string => strtolower((string) $activity->status))
-            ->unique()
-            ->map(fn (string $status): string => __('care-plan.status.'.$this->normalizeStatusKey($status)))
-            ->values()
-            ->all();
-
-        return __('care-plan.cannot_cancel_plan_blocking_activities', [
-            'statuses' => implode(', ', $statuses),
-        ]);
-    }
-
-    /**
-     * Complete Care Plan [API-007-005-0006]: every activity must be final,
-     * and at least one must be completed.
-     */
-    public function planCompleteBlockReason(CarePlan $carePlan): ?string
-    {
-        $status = CarePlanStatus::fromStored($carePlan->status);
-        if ($status->isTerminal()) {
-            return __('care-plan.cannot_mutate_terminal_care_plan', [
-                'status' => $status->label(),
-            ]);
-        }
-
-        app(\App\Repositories\CarePlanActivityRepository::class)->loadActivities($carePlan);
-
-        $open = $carePlan->activities
-            ->filter(fn (CarePlanActivity $activity): bool => !$this->isFinalActivityStatus((string) $activity->status))
-            ->values();
-
-        if ($open->isNotEmpty()) {
-            $statuses = $open
-                ->map(fn (CarePlanActivity $activity): string => strtolower((string) $activity->status))
-                ->unique()
-                ->map(fn (string $activityStatus): string => __('care-plan.status.'.$this->normalizeStatusKey($activityStatus)))
-                ->values()
-                ->all();
-
-            return __('care-plan.cannot_complete_plan_open_activities', [
-                'statuses' => implode(', ', $statuses),
-            ]);
-        }
-
-        $hasCompleted = $carePlan->activities->contains(
-            fn (CarePlanActivity $activity): bool => strtolower((string) $activity->status) === 'completed'
-        );
-
-        if (!$hasCompleted) {
-            return __('care-plan.cannot_complete_plan_no_completed_activity');
-        }
-
-        return null;
-    }
-
-    public function isFinalActivityStatus(string $status): bool
-    {
-        return in_array(strtolower(trim($status)), self::PLAN_COMPLETE_FINAL_ACTIVITY_STATUSES, true);
     }
 
     /**

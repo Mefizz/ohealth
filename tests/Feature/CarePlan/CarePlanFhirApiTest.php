@@ -33,21 +33,6 @@ class CarePlanFhirApiTest extends TestCase
         Http::preventStrayRequests();
     }
 
-    public function test_create_content_uses_the_endpoint_shape_and_excludes_server_fields(): void
-    {
-        $plan = $this->fixture('plan');
-        $plan['status'] = 'draft';
-        $plan['requisition'] = 'server-number';
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanForm::buildCreateContent($plan);
-
-        $this->assertSame('new', $actual['status']);
-        $this->assertSame('order', $actual['intent']);
-        $this->assertSame($plan['period']['start'], $actual['period']['start']);
-        $this->assertCount(2, $actual['supporting_info']);
-        $this->assertArrayNotHasKey('requisition', $actual);
-        $this->assertArrayNotHasKey('care_manager', $actual);
-    }
-
     public function test_activity_create_keeps_false_and_fractional_numbers_but_not_remote_remainder(): void
     {
         $activity = $this->fixture('activity');
@@ -99,13 +84,6 @@ class CarePlanFhirApiTest extends TestCase
         unset($actual['detail']['status_reason']);
         $this->assertSame($snapshot, $actual);
         $this->assertArrayNotHasKey('status_reason', $snapshot['detail']);
-
-        $plan = Arr::toSnakeCase($this->fixture('plan'));
-        $plan['activities'] = [$snapshot];
-        $actualPlan = \App\Livewire\CarePlan\Forms\CarePlanForm::buildCancelContent($plan, $reason);
-        unset($plan['activities']);
-        $plan['status_reason'] = $reason;
-        $this->assertSame($plan, $actualPlan);
     }
 
     public function test_complete_is_an_unsigned_action_body_without_snapshot_fields(): void

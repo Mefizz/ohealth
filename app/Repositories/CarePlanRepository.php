@@ -622,16 +622,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return true;
     }
 
-    public function updateById(int $id, array $data): bool
-    {
-        $carePlan = CarePlan::find($id);
-        if (!$carePlan) {
-            return false;
-        }
-
-        return $this->update($carePlan, $data);
-    }
-
     public function resolveEHealthPeriodBounds(CarePlan $carePlan): array
     {
         $period = $this->getResource($carePlan->id)['period'] ?? [];
@@ -780,39 +770,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
 
         return array_values(array_unique($categories));
-    }
-
-    public function assertCategoryForEncounter(string $category, string $encounterUuid, int $personId): void
-    {
-        $allowedCategories = $this->categoryCodesForEncounter($encounterUuid, $personId);
-        if ($allowedCategories === []) {
-            throw ValidationException::withMessages(['form.category' => __('care-plan.category_diagnosis_unavailable')]);
-        }
-        if (!in_array($category, $allowedCategories, true)) {
-            throw ValidationException::withMessages(['form.category' => __('errors.ehealth.messages.care_plan_category_diagnosis_mismatch')]);
-        }
-    }
-
-    public function assertDraftSubmissionAllowed(CarePlan $plan): void
-    {
-        $current = CarePlan::whereKey($plan->id)->firstOrFail();
-        if ($this->hasPendingSubmission($current)) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-        }
-        if ($current->status !== CarePlanStatus::DRAFT->value) {
-            throw ValidationException::withMessages(['submission' => __('care-plan.cannot_edit_non_draft')]);
-        }
-    }
-
-    public function assertDraftSigningReady(CarePlan $plan): void
-    {
-        $this->assertDraftSubmissionAllowed($plan);
-        $resource = $this->getResource($plan->id);
-        $this->assertCategoryForEncounter(
-            (string) data_get($resource, 'category.coding.0.code', ''),
-            (string) data_get($resource, 'encounter.identifier.value', ''),
-            (int) $plan->personId
-        );
     }
 
     public function encounterData(string $uuid, int $personId, ?string $conditionUuid = null): array

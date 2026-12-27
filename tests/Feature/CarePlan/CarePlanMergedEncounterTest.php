@@ -62,7 +62,6 @@ class CarePlanMergedEncounterTest extends TestCase
         $this->assertSame('E10.9', $repository->encounterData($encounter->uuid, $person->id)['addresses'][0]['coding'][0]['code']);
         $categories = $repository->categoryCodesForEncounter($encounter->uuid, $person->id);
         $this->assertNotEmpty($categories);
-        $repository->assertCategoryForEncounter($categories[0], $encounter->uuid, $person->id);
         $this->assertSame($preperson->id, $encounter->fresh()->getAttribute('preperson_id'));
         $this->assertNull($encounter->fresh()->getAttribute('person_id'));
         $this->assertSame($preperson->id, $condition->fresh()->prepersonId);

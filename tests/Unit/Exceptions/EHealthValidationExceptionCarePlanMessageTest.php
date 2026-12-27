@@ -96,7 +96,6 @@ class EHealthValidationExceptionCarePlanMessageTest extends TestCase
             ],
         ]);
 
-        $this->assertTrue($exception->isCarePlanAlreadyCancelled());
         $this->assertStringContainsString(
             __('errors.ehealth.messages.care_plan_cannot_cancel_in_status', [
                 'status' => __('care-plan.status.cancelled'),

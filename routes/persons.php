@@ -28,7 +28,6 @@ use App\Livewire\DiagnosticReport\DiagnosticReportIndex;
 use App\Livewire\DiagnosticReport\DiagnosticReportView;
 use App\Livewire\Encounter\EncounterIndex;
 use App\Livewire\Encounter\EncounterView;
-use App\Livewire\EncounterPackage\EncounterEPrescriptionCreate;
 use App\Livewire\EncounterPackage\EncounterPackageCreate;
 use App\Livewire\EncounterPackage\EncounterPackageEdit;
 use App\Livewire\EncounterPackage\EncounterPackageView;
@@ -38,6 +37,9 @@ use App\Livewire\Episode\EpisodeIndex;
 use App\Livewire\Episode\EpisodeView;
 use App\Livewire\Immunization\ImmunizationIndex;
 use App\Livewire\Immunization\ImmunizationView;
+use App\Livewire\MedicationRequestRequest\EncounterMedicationRequestRequestCreate;
+use App\Livewire\MedicationRequestRequest\EncounterMedicationRequestRequestEdit;
+use App\Livewire\MedicationRequestRequest\PatientMedicationRequestRequestCreate;
 use App\Livewire\Observation\ObservationIndex;
 use App\Livewire\Observation\ObservationView;
 use App\Livewire\Person\PatientVerifications;
@@ -83,6 +85,7 @@ use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Immunization;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\MedicalEvents\Sql\Procedure;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
@@ -160,6 +163,9 @@ Route::prefix('persons')->whereNumber('person')
                 Route::get('/care-plans', PatientCarePlans::class)->name('care-plans');
                 Route::get('/medication-requests', PatientMedicationRequests::class)
                     ->name('medication-requests');
+                Route::get('/medication-requests/create', PatientMedicationRequestRequestCreate::class)
+                    ->can('create', [MedicationRequestRequest::class, 'legalEntity'])
+                    ->name('medication-requests.create');
                 Route::get('/medication-requests/{requestId}', PatientMedicationRequestView::class)
                     ->name('medication-requests.view');
                 Route::get('/prescription-requests', PatientPrescriptionRequests::class)
@@ -282,10 +288,14 @@ Route::prefix('persons')->whereNumber('person')
                 ->can('create', [CarePlan::class, 'encounter', 'person'])
                 ->whereNumber('encounter')
                 ->name('care-plans.create');
-            Route::get('/encounters/{encounter}/eprescriptions/create', EncounterEPrescriptionCreate::class)
+            Route::get('/encounters/{encounter}/eprescriptions/create', EncounterMedicationRequestRequestCreate::class)
                 ->can('createMedicationRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber('encounter')
                 ->name('eprescriptions.create');
+            Route::get('/encounters/{encounter}/eprescriptions/{medicationRequest}/edit', EncounterMedicationRequestRequestEdit::class)
+                ->can('createMedicationRequest', ['encounter', 'person', 'legalEntity'])
+                ->whereNumber(['encounter', 'medicationRequest'])
+                ->name('eprescriptions.edit');
             Route::get('/encounters/{encounter}/referrals/create', EncounterServiceRequestRequestCreate::class)
                 ->can('createServiceRequest', ['encounter', 'person', 'legalEntity'])
                 ->whereNumber('encounter')

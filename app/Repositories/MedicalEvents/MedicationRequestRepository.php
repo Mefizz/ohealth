@@ -4,19 +4,26 @@ declare(strict_types=1);
 
 namespace App\Repositories\MedicalEvents;
 
+use App\Dto\DosageInstruction\Model as DosageInstructionData;
+use App\Dto\MedicationRequestRequest\Model as MedicationRequestData;
+use App\Dto\Reference\Model as ReferenceData;
 use App\Enums\Person\MedicationRequestStatus;
+use App\Enums\ResourceType;
 use App\Models\CarePlanActivity;
+use App\Models\Division;
+use App\Models\Employee\Employee;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
-use App\Models\Employee\Employee;
-use App\Models\Division;
-use App\Models\MedicalEvents\Sql\Coding;
 use App\Services\MedicalEvents\Mappers\MedicationRequestMapper;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
@@ -73,6 +80,166 @@ class MedicationRequestRepository extends BaseRepository
             MedicationRequestRequest::TYPE_REQUEST,
             $data['ehealth_payload'] ?? null
         )->id;
+    }
+
+    /**
+     * Store a draft, a request or a prescription with its concepts, references, quantities, period and dosage.
+     * The related records of a stored one are updated in place.
+     *
+     * @param  MedicationRequestData  $data
+     * @param  MedicationRequestRequest  $record
+     * @return MedicationRequestRequest
+     * @throws Throwable
+     */
+    public function save(MedicationRequestData $data, MedicationRequestRequest $record): MedicationRequestRequest
+    {
+        return $this->storageTransaction(function () use ($data, $record): MedicationRequestRequest {
+            objectMapper()->map($data, $record);
+
+            $record->intent()->associate(Coding::firstOrCreate(['system' => self::REQUEST_INTENT_SYSTEM, 'code' => $data->intentCode]));
+            $record->category()->associate($this->syncCodeableConcept($record, $data->categoryConcept, 'category'));
+            $record->priority()->associate($data->priorityCode === null ? null : CodeableConcept::firstOrCreate(['text' => $data->priorityCode]));
+            $record->quantityQuantity()->associate(Repository::quantity()->replaceComplete($record->quantityQuantity, ['value' => $data->medicationQty]));
+            $record->containerQuantity()->associate(Repository::quantity()->replaceComplete($record->containerQuantity, $data->containerQuantity?->toArray()));
+            $record->touch('details_synced_at');
+
+            Repository::period()->sync($record, ['start' => $data->startedAt, 'end' => $data->endedAt], preservePrecision: true);
+            $this->saveReferences($record, $data->references());
+            $this->saveDosageInstructions($record, $data->dosageInstructions);
+
+            return $record;
+        });
+    }
+
+    /**
+     * Store the prescription eHealth created from the signed request and link the request to it.
+     *
+     * @param  MedicationRequestData  $data
+     * @param  MedicationRequestRequest  $request
+     * @return MedicationRequestRequest
+     * @throws Throwable
+     */
+    public function savePrescription(MedicationRequestData $data, MedicationRequestRequest $request): MedicationRequestRequest
+    {
+        return $this->storageTransaction(function () use ($data, $request): MedicationRequestRequest {
+            $request->fill([
+                'status' => MedicationRequestStatus::SIGNED->value,
+                'ehealth_payload' => [...($request->ehealthPayload ?? []), 'active_id' => $data->uuid],
+                'signed_prescription_pending' => false,
+            ])->save();
+
+            return $this->save($data, $this->model->newQuery()->firstOrNew(['uuid' => $data->uuid], [
+                'person_id' => $request->personId,
+                'employee_id' => $request->employeeId,
+                'division_id' => $request->divisionId,
+                'source' => MedicationRequestRequest::SOURCE_EHEALTH,
+                'resource_type' => MedicationRequestRequest::TYPE_PRESCRIPTION,
+            ]));
+        });
+    }
+
+    /**
+     * Turn the request rejected in eHealth back into a local draft, which is sent as a new request.
+     *
+     * @param  MedicationRequestRequest  $request
+     * @return MedicationRequestRequest
+     */
+    public function reopen(MedicationRequestRequest $request): MedicationRequestRequest
+    {
+        $request->fill([
+            'uuid' => Str::uuid()->toString(),
+            'status' => MedicationRequestStatus::DRAFT->value,
+            'request_number' => null,
+        ])->save();
+
+        return $request;
+    }
+
+    /**
+     * Delete the draft along with its related records.
+     *
+     * @param  MedicationRequestRequest  $request
+     * @return void
+     * @throws Throwable
+     */
+    public function delete(MedicationRequestRequest $request): void
+    {
+        $this->storageTransaction(function () use ($request): void {
+            $references = $request->references()->with('type')->get();
+
+            $request->dosageInstructions()->delete();
+            $request->period()->delete();
+            $request->references()->detach();
+            $request->delete();
+            $this->deleteReferences($references);
+        });
+    }
+
+    /**
+     * Store the references of the record by their fields, deleting the ones it no longer has.
+     *
+     * @param  MedicationRequestRequest  $record
+     * @param  array<string, list<ReferenceData>>  $references
+     * @return void
+     */
+    protected function saveReferences(MedicationRequestRequest $record, array $references): void
+    {
+        $stored = $record->references()->with('type.coding')->get();
+        $kept = [];
+        $record->based_on_id = null;
+        $record->context_id = null;
+
+        foreach ($references as $field => $fieldReferences) {
+            $identifiers = $stored->filter(static fn(Identifier $identifier): bool => $identifier->pivot->field === $field)->values();
+
+            foreach ($this->storeReferences($identifiers, $fieldReferences) as $position => $id) {
+                $kept[$id] = ['field' => $field, 'position' => $position];
+
+                if ($field === 'context') {
+                    $record->context_id = $id;
+                } elseif ($field === 'basedOn' && $fieldReferences[$position]->identifier->type->coding[0]->code === ResourceType::ACTIVITY->value) {
+                    $record->based_on_id = $id;
+                }
+            }
+        }
+
+        $record->save();
+        $record->references()->sync($kept);
+        $this->deleteReferences($stored->reject(static fn(Identifier $identifier): bool => isset($kept[$identifier->id])));
+        $record->unsetRelations();
+    }
+
+    /**
+     * Delete identifiers no record refers to along with their types.
+     *
+     * @param  Collection<int, Identifier>  $references
+     * @return void
+     */
+    protected function deleteReferences(Collection $references): void
+    {
+        foreach ($references as $reference) {
+            foreach ($reference->type as $concept) {
+                Repository::codeableConcept()->delete($concept);
+            }
+
+            $reference->delete();
+        }
+    }
+
+    /**
+     * Store the dosage instructions of the record in their order, deleting the ones it no longer has.
+     *
+     * @param  MedicationRequestRequest  $record
+     * @param  list<DosageInstructionData>  $instructions
+     * @return void
+     */
+    protected function saveDosageInstructions(MedicationRequestRequest $record, array $instructions): void
+    {
+        foreach ($instructions as $position => $instruction) {
+            $record->dosageInstructions()->updateOrCreate(['position' => $position], $instruction->attributes);
+        }
+
+        $record->dosageInstructions()->where('position', '>=', count($instructions))->delete();
     }
 
     public function assertFhirStorageReady(bool $beforeSubmission = false): void

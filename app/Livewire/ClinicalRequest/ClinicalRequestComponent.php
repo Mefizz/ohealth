@@ -111,7 +111,7 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
     /**
      * Authentication methods the patient can be informed with.
      *
-     * @var list<array{uuid: string, label: string}>
+     * @var list<array{uuid: string, label: string, type: string, phone: string}>
      */
     #[Locked]
     public array $authMethods = [];
@@ -410,6 +410,8 @@ abstract class ClinicalRequestComponent extends EncounterDocumentCreate
                 $this->authMethods[] = [
                     'uuid' => $authMethod['uuid'],
                     'label' => implode(' · ', array_filter([$authMethod['type'], $authMethod['phone_number'] ?? null])),
+                    'type' => $authMethod['type'],
+                    'phone' => (string) ($authMethod['phone_number'] ?? ''),
                 ];
             }
         }

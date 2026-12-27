@@ -6,7 +6,6 @@ namespace Tests\Feature\MedicationRequest;
 
 use App\Classes\eHealth\Api\Person as PersonApi;
 use App\Classes\eHealth\EHealthResponse;
-use App\Livewire\EncounterPackage\EncounterEPrescriptionCreate;
 use App\Livewire\Person\Records\PatientMedicationRequests;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
@@ -15,10 +14,8 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Policies\EncounterPolicy;
-use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\DrugDictionary;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -65,59 +62,6 @@ class ClinicalPrescriptionUiTest extends TestCase
         ]);
 
         return $context + compact('encounter');
-    }
-
-    private function categories(): void
-    {
-        $dictionaries = Cache::get(BasicDictionary::KEY);
-        $dictionaries[] = ['name' => 'MEDICATION_REQUEST_CATEGORY', 'values' => [
-            ['code' => 'community', 'description' => 'Амбулаторно', 'is_active' => true],
-            ['code' => 'discharge', 'description' => 'При виписці', 'is_active' => true],
-            ['code' => 'retired', 'description' => 'Неактивна категорія', 'is_active' => false],
-        ]];
-        Cache::forever(BasicDictionary::KEY, $dictionaries);
-    }
-
-    private function form(array $context): array
-    {
-        return ['legalEntity' => $context['legalEntity'], 'person' => $context['person'], 'encounter' => $context['encounter'], 'preperson' => null];
-    }
-
-    public function test_active_dictionary_options_are_visible_and_the_selected_category_reaches_creation(): void
-    {
-        $context = $this->context();
-        $this->categories();
-        $lifecycle = Mockery::mock(MedicationRequestLifecycleService::class)->makePartial();
-        $lifecycle->shouldReceive('resolveEncounterEmployeeContext')->andReturn([]);
-        $lifecycle->shouldReceive('createEncounterDraft')->once()->with(Mockery::type(Encounter::class), Mockery::on(
-            static fn (array $form): bool => $form['category'] === 'discharge'
-        ), [])->andReturn((string) Str::uuid());
-        $this->instance(MedicationRequestLifecycleService::class, $lifecycle);
-        Livewire::test(EncounterEPrescriptionCreate::class, $this->form($context))
-            ->assertSee('Амбулаторно')->assertSee('При виписці')->assertDontSee('Неактивна категорія')
-            ->set('encounterEPrescriptionForm.category', 'discharge')
-            ->set('encounterEPrescriptionForm.medication_id', (string) Str::uuid())
-            ->set('encounterEPrescriptionForm.signature_text', 'Один раз на день')
-            ->set('encounterEPrescriptionForm.inform_with', 'synthetic-auth')
-            ->call('validateEncounterEPrescription')->assertHasNoErrors()->assertSet('showSignatureModal', true);
-    }
-
-    public function test_inactive_or_unknown_category_is_rejected_before_creation(): void
-    {
-        $context = $this->context();
-        $this->categories();
-        $this->mock(MedicationRequestLifecycleService::class)->shouldNotReceive('createEncounterDraft');
-        Livewire::test(EncounterEPrescriptionCreate::class, $this->form($context))
-            ->set('encounterEPrescriptionForm.category', 'retired')->call('validateEncounterEPrescription')
-            ->assertHasErrors('encounterEPrescriptionForm.category')->assertSet('showSignatureModal', false);
-        $this->assertDatabaseCount('medication_request_requests', 0);
-    }
-
-    public function test_missing_category_dictionary_has_visible_feedback_instead_of_a_server_error(): void
-    {
-        $context = $this->context();
-        Livewire::test(EncounterEPrescriptionCreate::class, $this->form($context))->assertOk()
-            ->assertSee(__('medication-requests.category_dictionary_unavailable'));
     }
 
     #[DataProvider('resourceKinds')]

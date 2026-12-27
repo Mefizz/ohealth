@@ -21,6 +21,7 @@ enum ResourceType: string
     case CONDITION = 'condition';
     case OBSERVATION = 'observation';
     case CLINICAL_IMPRESSION = 'clinical_impression';
+    case MEDICATION = 'medication';
     case SERVICE = 'service';
     case SERVICE_GROUP = 'service_group';
     case CARE_PLAN = 'care_plan';

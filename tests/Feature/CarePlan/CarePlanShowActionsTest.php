@@ -4,65 +4,64 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
-use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
-use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
+use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
+use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
 use App\Classes\eHealth\Api\Person as PersonApi;
-use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
-use GuzzleHttp\Psr7\Response;
-use Mockery;
-
+use App\Classes\eHealth\EHealthResponse;
+use App\Enums\CarePlanStatus;
 use App\Enums\Person\ApprovalStatus;
+use App\Enums\Status;
+use App\Enums\User\Role;
+use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
+use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanShow;
+use App\Livewire\Dictionary\ServiceCatalog;
+use App\Livewire\Person\Records\PatientApproval;
 use App\Livewire\ServiceRequestRequest\CarePlanServiceRequestRequest;
 use App\Livewire\ServiceRequestRequest\ServiceRequestRequestSubmission;
-use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Models\CarePlan;
+use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
-use App\Models\MedicalEvents\Sql\Identifier;
-use App\Models\Person\Person;
-use App\Models\User;
-use App\Services\MedicalEvents\PatientApprovalService;
-use App\Services\MedicalEvents\CarePlanApprovalService;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
-use Livewire\Livewire;
-use Tests\Concerns\BuildsServiceRequestResponses;
-use Tests\TestCase;
-use Tests\Concerns\MocksBasicDictionaries;
-use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\CreatesFhirCarePlans;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
-use App\Models\Relations\Party;
-use App\Enums\User\Role;
-use App\Enums\Status;
-use Illuminate\Support\Facades\Bus;
-use Illuminate\Bus\PendingBatch;
-use App\Models\MedicalEvents\Sql\DiagnosticReport;
-use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
-use Illuminate\Database\Eloquent\Model;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
-use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Episode;
+use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Permission;
+use App\Models\Person\Person;
+use App\Models\Relations\Party;
+use App\Models\Role as RoleModel;
+use App\Models\User;
+use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\CarePlanRepository;
 use App\Repositories\Repository;
-use App\Models\Role as RoleModel;
-use App\Models\Permission;
-use App\Livewire\Person\Records\PatientApproval;
-use Illuminate\Support\Facades\Http;
-use App\Models\MedicalEvents\Sql\Episode;
-use App\Repositories\CarePlanActivityRepository;
-use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
-use App\Livewire\Dictionary\ServiceCatalog;
 use App\Services\Dictionary\DictionaryManager;
-use App\Models\CarePlanActivity;
-use App\Enums\CarePlanStatus;
+use App\Services\MedicalEvents\CarePlanApprovalService;
+use App\Services\MedicalEvents\MedicationRequestLifecycleService;
+use App\Services\MedicalEvents\PatientApprovalService;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Bus\PendingBatch;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Livewire\Livewire;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
+use Tests\Concerns\MocksBasicDictionaries;
+use Tests\TestCase;
 
 class CarePlanShowActionsTest extends TestCase
 {
@@ -332,16 +331,45 @@ class CarePlanShowActionsTest extends TestCase
             'uuid' => $uuid, 'employee_id' => $this->employee->id,
             'person_id' => $otherPerson->id, 'status' => 'new', 'device_id' => (string) Str::uuid(),
         ]);
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('syncReferralFromRemote');
-        $this->instance(ReferralRequestLifecycleService::class, $lifecycle);
+        $this->mock(DeviceRequestApi::class)->shouldNotReceive('getById');
 
         Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('syncReferralFromEHealth', $uuid, 'device_request')
+            ->call('syncDeviceRequest', $uuid)
             ->assertSee(__('care-plan.document_context_unavailable'))
             ->assertNotDispatched('flashMessage');
         $this->assertSame('new', $device->fresh()->status);
         $this->assertSame($otherPerson->id, $device->fresh()->personId);
+    }
+
+    public function test_device_request_is_updated_from_ehealth_and_the_changes_are_shown(): void
+    {
+        $this->actingAs($this->user);
+        $plan = $this->makeSignedNewPlan();
+        $this->grantCarePlanWriteApproval($plan, $this->employee);
+        $activity = $this->createFhirCarePlanActivity([
+            'uuid' => (string) Str::uuid(), 'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
+            'status' => 'scheduled', 'kind' => 'device_request', 'product_reference' => (string) Str::uuid(),
+        ]);
+        $device = DeviceRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'employee_id' => $this->employee->id, 'person_id' => $this->person->id,
+            'status' => 'new', 'device_id' => (string) Str::uuid(), 'quantity' => 1,
+            'based_on_id' => Identifier::create(['value' => $activity->uuid])->id,
+        ]);
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('getData')->andReturn([
+            'id' => $device->uuid, 'status' => 'active', 'requisition' => '0000-AAAA-BBBB-CCCC', 'quantity' => ['value' => 1],
+        ]);
+        $this->mock(DeviceRequestApi::class)->shouldReceive('getById')->once()
+            ->with($this->person->uuid, $device->uuid)->andReturn($response);
+
+        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
+            ->call('syncDeviceRequest', $device->uuid)
+            ->assertSee('номер: — → 0000-AAAA-BBBB-CCCC')
+            ->assertDontSee('кількість: 1');
+
+        $this->assertSame('active', $device->fresh()->status);
+        $this->assertSame('0000-AAAA-BBBB-CCCC', $device->fresh()->requestNumber);
+        $this->assertSame(CarePlanActivity::STATUS_IN_PROGRESS, $activity->fresh()->status);
     }
 
     public function test_empty_new_plan_with_approval_offers_cancel_but_not_complete(): void

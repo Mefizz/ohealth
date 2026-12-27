@@ -63,19 +63,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         });
     }
 
-    public function authorForDraft(?int $employeeId, ?string $employeeUuid): ?Employee
-    {
-        if ($employeeId === null && blank($employeeUuid)) {
-            return null;
-        }
-
-        return Employee::with('legalEntity')->when(
-            $employeeId !== null,
-            fn ($query) => $query->whereKey($employeeId),
-            fn ($query) => $query->whereUuid($employeeUuid)
-        )->first();
-    }
-
     public function assertFhirStorageReady(bool $beforeSubmission = false): void
     {
         $this->assertStorageSchema([
@@ -338,16 +325,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         return (new ServiceRequestMapper())->toFhir($data, $options);
     }
 
-    public function person(int $id): ?Person
-    {
-        return Person::find($id);
-    }
-
-    public function activityForDraft(int $id, int $carePlanId, int $personId): CarePlanActivity
-    {
-        return CarePlanActivity::whereKey($id)->whereCarePlanId($carePlanId)->whereHas('carePlan', fn ($query) => $query->wherePersonId($personId))->with('carePlan')->firstOrFail();
-    }
-
     /**
      * Store the change of the service request eHealth has processed. The details eHealth returned are stored as they are,
      * without them the service request gets the values the change was requested with. The local status refines only an
@@ -408,37 +385,6 @@ class ServiceRequestRequestRepository extends BaseRepository
         }
 
         $serviceRequest->save();
-    }
-
-    public function activityContext(string $uuid, int $personId): array
-    {
-        $activity = CarePlanActivity::whereUuid($uuid)->with(['carePlan', 'productReferenceIdentifier.type.coding'])->first();
-        if ($activity === null) {
-            return [];
-        }
-        if ($activity->carePlan->personId !== $personId) {
-            throw new InvalidArgumentException('The activity belongs to another patient.');
-        }
-        $type = $activity->productReferenceIdentifier?->type?->first()?->coding?->first()?->code;
-        $system = $activity->quantitySystem;
-        $code = $activity->quantityCode;
-        $serviceId = $activity->productReference;
-        $programId = $activity->program;
-        if ($activity->detailsSyncedAt !== null) {
-            $resource = Repository::carePlanActivity()->getResource($activity->id);
-            $system = data_get($resource, 'detail.quantity.system');
-            $code = data_get($resource, 'detail.quantity.code');
-            $type = data_get($resource, 'detail.productReference.identifier.type.coding.0.code');
-            $serviceId = data_get($resource, 'detail.productReference.identifier.value');
-            $programId = data_get($resource, 'detail.program.identifier.value');
-        }
-
-        return array_filter(['care_plan_uuid' => $activity->carePlan->uuid, 'service_id' => $serviceId, 'program_id' => $programId, 'service_type' => $type, 'quantity_system' => $system, 'quantity_code' => $code], static fn ($value) => $value !== null);
-    }
-
-    public function formData(ServiceRequestRequest $request): array
-    {
-        return (new ServiceRequestMapper())->fromFhir($this->getResource($request));
     }
 
     private function fhirRelations(): array
@@ -730,11 +676,6 @@ class ServiceRequestRequestRepository extends BaseRepository
     {
         $record->status = $status;
         $record->save();
-    }
-
-    public function refreshRecord(ServiceRequestRequest $record): void
-    {
-        $record->refresh();
     }
 
     public function hasPendingSubmission(ServiceRequestRequest $record): bool

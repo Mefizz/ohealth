@@ -89,7 +89,7 @@
                                 @if ($referralKind === 'service_request')
                                     wire:click="$dispatch('sync-service-request-request', { uuid: '{{ $referral['uuid'] }}' })"
                                 @else
-                                    wire:click="syncReferralFromEHealth('{{ $referral['uuid'] }}', '{{ $referralKind }}')"
+                                    wire:click="syncDeviceRequest('{{ $referral['uuid'] }}')"
                                 @endif
                             >
                                 @icon('refresh', 'w-4 h-4')

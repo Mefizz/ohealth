@@ -8,6 +8,7 @@ use App\Classes\eHealth\Api\Patient\ServiceRequest;
 use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestGetMany;
+use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -29,7 +30,7 @@ class ServiceRequestFhirApiTest extends TestCase
 
     public function test_create_content_excludes_server_metadata_and_preserves_quantity(): void
     {
-        $content = \App\Livewire\Referral\Forms\ServiceRequestForm::buildCreateContent($this->resource());
+        $content = (new ServiceRequestMapper())->createContent($this->resource());
         $this->assertSame(1.23456789, $content['quantity']['value']);
         $this->assertArrayNotHasKey('remaining_quantity', $content);
         $this->assertArrayNotHasKey('remote_extension', $content);

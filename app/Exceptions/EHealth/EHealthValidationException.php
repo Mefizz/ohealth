@@ -352,14 +352,6 @@ class EHealthValidationException extends EHealthException
         return "{$header}\n{$errorList}";
     }
 
-    public function isCarePlanAlreadyCancelled(): bool
-    {
-        $message = strtolower((string) (Arr::get($this->details, 'error.message') ?? Arr::get($this->details, 'message') ?? ''));
-
-        return str_contains($message, 'cannot be cancelled')
-            && str_contains($message, 'cancelled');
-    }
-
     /**
      * Primary diagnosis ICD codes are incompatible with the selected care plan category.
      */

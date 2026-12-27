@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Forms;
 
-use App\Core\Arr;
 use App\Core\BaseForm;
 use App\Enums\CarePlanTermsOfService;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 
@@ -231,47 +229,5 @@ class CarePlanForm extends BaseForm
             'periodEnd.after_or_equal' => __('care-plan.period_end_before_start'),
             'medicalRecords.prohibited' => __('care-plan.medical_records_unavailable'),
         ];
-    }
-
-    public static function buildCreateContent(array $resource): array
-    {
-        Validator::make($resource, [
-            'id' => ['required', 'uuid'], 'title' => ['required', 'string'],
-            'category.coding' => ['required', 'array', 'min:1'],
-            'period.start' => ['required', 'date'],
-            'encounter.identifier.value' => ['required', 'uuid'],
-            'author.identifier.value' => ['required', 'uuid'],
-            'addresses' => ['required', 'array', 'min:1'],
-            'termsOfService.coding' => ['required', 'array', 'min:1'],
-        ])->validate();
-        $content = array_intersect_key($resource, array_flip(['id', 'category', 'title', 'description', 'period', 'supportingInfo', 'note', 'encounter', 'addresses', 'author', 'contributor', 'termsOfService', 'informWith']));
-        $content['intent'] = 'order';
-        $content['status'] = 'new';
-
-        return self::resourcePayload($content);
-    }
-
-    public static function buildCancelContent(array $snapshot, array $statusReason): array
-    {
-        Validator::make($snapshot, ['id' => ['required', 'uuid']])->validate();
-        unset($snapshot['activities']);
-        $snapshot['status_reason'] = $statusReason;
-
-        return $snapshot;
-    }
-
-    private static function resourcePayload(array $data): array
-    {
-        $result = [];
-        foreach (Arr::toSnakeCase($data) as $key => $value) {
-            if (is_array($value)) {
-                $value = self::resourcePayload($value);
-            }
-            if ($value !== null && $value !== '' && $value !== []) {
-                $result[$key] = $value;
-            }
-        }
-
-        return array_is_list($data) ? array_values($result) : $result;
     }
 }

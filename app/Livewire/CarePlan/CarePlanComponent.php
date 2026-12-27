@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
-use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Core\BaseForm;
 use App\Enums\CarePlanStatus;
@@ -53,7 +52,7 @@ abstract class CarePlanComponent extends Component
     public ?string $inpatientApprovalStatus = null;
 
     public bool $showSignatureModal = false;
-    public string $actionType = ''; // 'cancel', 'complete', 'sign_activity', 'complete_activity', 'cancel_activity'
+    public string $actionType = ''; // 'sign_activity', 'complete_activity', 'cancel_activity'
     public string $statusReason = ''; // Used when cancelling or completing
 
     #[Locked]
@@ -273,14 +272,6 @@ abstract class CarePlanComponent extends Component
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
 
-            $this->dictionaries['care_plan_cancel_reasons'] = $basics->byName('eHealth/care_plan_cancel_reasons')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['care_plan_complete_reasons'] = $basics->byName('eHealth/care_plan_complete_reasons')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
             $this->dictionaries['care_plan_activity_complete_reasons'] = $basics->byName('eHealth/care_plan_activity_complete_reasons')
                 ?->asCodeDescription()
                 ?->toArray() ?? [];
@@ -337,10 +328,6 @@ abstract class CarePlanComponent extends Component
         $this->loadActivePrescriptions();
         $this->loadActiveReferrals();
 
-        $action = request()->query('action');
-        if (in_array($action, ['cancel', 'complete'], true) && $this->canChangePlanLifecycle) {
-            $this->openSignatureModal($action);
-        }
     }
 
     /**
@@ -367,52 +354,6 @@ abstract class CarePlanComponent extends Component
             && !in_array($this->planSubmission['status'] ?? null, [\App\Enums\JobStatus::PENDING->value, \App\Enums\JobStatus::PROCESSING->value], true)
             && !$this->hasGrantedApprovalForCurrentDoctor
             && !app(\App\Repositories\CarePlanRepository::class)->hasPendingSubmission($this->carePlan);
-    }
-
-    /**
-     * Status actions require a complete registered plan and a current write approval.
-     */
-    public function getCanChangePlanLifecycleProperty(): bool
-    {
-        if (!filled($this->carePlan->uuid) || $this->isTerminalCarePlan || $this->carePlan->requiresFhirImport()
-            || !Auth::user()?->can('manage', $this->carePlan)
-            || app(\App\Repositories\CarePlanRepository::class)->hasPendingSubmission($this->carePlan)) {
-            return false;
-        }
-
-        return in_array($this->carePlanStatusCode(), [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value], true)
-            && $this->hasGrantedApprovalForCurrentDoctor;
-    }
-
-    public function getCanCancelPlanProperty(): bool
-    {
-        return $this->canChangePlanLifecycle
-            && $this->isCurrentDoctorPlanAuthor()
-            && app(CarePlanLifecycleGateService::class)->planCancelBlockReason($this->carePlan) === null;
-    }
-
-    public function getCanCompletePlanProperty(): bool
-    {
-        return $this->canChangePlanLifecycle
-            && app(CarePlanLifecycleGateService::class)->planCompleteBlockReason($this->carePlan) === null;
-    }
-
-    protected function isCurrentDoctorPlanAuthor(): bool
-    {
-        $authorUuid = $this->carePlan->authorReference?->value ?? $this->carePlan->author?->uuid;
-
-        return filled($authorUuid) && $authorUuid === $this->currentCarePlanEmployee()?->uuid;
-    }
-
-    protected function guardPlanLifecycleAccess(string $action): bool
-    {
-        if ($this->canChangePlanLifecycle && ($action !== 'cancel' || $this->isCurrentDoctorPlanAuthor())) {
-            return false;
-        }
-        Session::flash('error', __('care-plan.lifecycle_access_required'));
-        $this->showSignatureModal = false;
-
-        return true;
     }
 
     public function getIsInpatientPlanOfCurrentOrganizationProperty(): bool
@@ -446,10 +387,7 @@ abstract class CarePlanComponent extends Component
 
     protected function rulesForSigning(): array
     {
-        $statusReasonOptional = in_array($this->actionType, [
-            'sign_activity',
-            'sign_plan',
-        ], true);
+        $statusReasonOptional = $this->actionType === 'sign_activity';
 
         return [
             'statusReason' => $statusReasonOptional ? 'nullable|string' : 'required|string',
@@ -461,22 +399,16 @@ abstract class CarePlanComponent extends Component
      */
     protected function requiresDigitalSignature(): bool
     {
-        return !in_array($this->actionType, ['complete', 'complete_activity'], true);
+        return !in_array($this->actionType, ['complete_activity'], true);
     }
 
     public function getStatusReasonsProperty(): array
     {
-        if ($this->actionType === 'complete') {
-            return $this->dictionaries['care_plan_complete_reasons'] ?? [];
-        }
         if ($this->actionType === 'complete_activity') {
             return $this->dictionaries['care_plan_activity_complete_reasons'] ?? [];
         }
-        if ($this->actionType === 'cancel_activity') {
-            return $this->dictionaries['care_plan_activity_cancel_reasons'] ?? [];
-        }
 
-        return $this->dictionaries['care_plan_cancel_reasons'] ?? [];
+        return $this->dictionaries['care_plan_activity_cancel_reasons'] ?? [];
     }
 
     public function updatedSelectedProgram(): void
@@ -496,21 +428,6 @@ abstract class CarePlanComponent extends Component
         }
         if ($this->guardTerminalCarePlanMutation()) {
             return;
-        }
-
-        if (in_array($actionType, ['cancel', 'complete'], true) && $this->guardPlanLifecycleAccess($actionType)) {
-            return;
-        }
-
-        if ($actionType === 'sign_plan') {
-            try {
-                app(\App\Repositories\CarePlanRepository::class)->assertDraftSigningReady($this->carePlan);
-            } catch (\Illuminate\Validation\ValidationException $exception) {
-                Session::flash('error', $exception->validator->errors()->first());
-                $this->showSignatureModal = false;
-
-                return;
-            }
         }
 
         try {
@@ -534,28 +451,6 @@ abstract class CarePlanComponent extends Component
 
                     return;
                 }
-            }
-        }
-
-        if ($actionType === 'cancel') {
-            $blockReason = app(CarePlanLifecycleGateService::class)
-                ->planCancelBlockReason($this->carePlan);
-
-            if ($blockReason !== null) {
-                Session::flash('error', $blockReason);
-
-                return;
-            }
-        }
-
-        if ($actionType === 'complete') {
-            $blockReason = app(CarePlanLifecycleGateService::class)
-                ->planCompleteBlockReason($this->carePlan);
-
-            if ($blockReason !== null) {
-                Session::flash('error', $blockReason);
-
-                return;
             }
         }
 
@@ -606,7 +501,7 @@ abstract class CarePlanComponent extends Component
     protected function refreshCarePlan(): void
     {
         $this->carePlan = app(\App\Repositories\CarePlanRepository::class)->findById($this->carePlan->id);
-        unset($this->canManageActivities, $this->hasGrantedApprovalForCurrentDoctor, $this->canRequestPatientApproval, $this->canRequestInpatientAccess, $this->canChangePlanLifecycle, $this->canCancelPlan, $this->canCompletePlan);
+        unset($this->canManageActivities, $this->hasGrantedApprovalForCurrentDoctor, $this->canRequestPatientApproval, $this->canRequestInpatientAccess);
         $repository = app(\App\Repositories\CarePlanActivityRepository::class);
         if (property_exists($this, 'activity') && $this->activity instanceof CarePlanActivity) {
             $this->activity = $repository->findOwned($this->carePlan->id, $this->activity->id);

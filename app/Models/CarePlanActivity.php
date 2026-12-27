@@ -34,6 +34,22 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
      */
     public const string STATUS_IN_PROGRESS = 'in-progress';
 
+    /**
+     * Status of an activity finished with a result.
+     */
+    public const string STATUS_COMPLETED = 'completed';
+
+    /**
+     * Statuses of a finished activity, in all the spellings they are stored with.
+     */
+    public const array FINAL_STATUSES = [
+        self::STATUS_COMPLETED,
+        'cancelled',
+        'canceled',
+        'entered-in-error',
+        'entered_in_error',
+    ];
+
     protected $fillable = [
         'uuid',
         'care_plan_id',

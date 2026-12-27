@@ -214,7 +214,7 @@ class CarePlanShowActionsTest extends TestCase
             $this->assertSame('TEST-FALLBACK', $choices[$reports[1]->uuid]['name']);
             $this->assertSame('23.10.2026', $choices[$reports[0]->uuid]['date']);
             $this->assertArrayNotHasKey($reports[2]->uuid, $choices);
-            $this->assertTrue($component->instance()->canChangePlanLifecycle);
+            $this->assertTrue($this->user->can('cancel', $carePlan));
         } finally {
             Model::preventAccessingMissingAttributes($wasPreventingMissingAttributes);
             Model::preventLazyLoading($wasPreventingLazyLoading);
@@ -230,11 +230,11 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan]);
 
         $this->assertTrue($component->instance()->canRequestPatientApproval);
-        $this->assertFalse($component->instance()->canChangePlanLifecycle);
+        $this->assertFalse($this->user->can('cancel', $carePlan));
         $component
             ->assertSee(__('care-plan.activate_plan_patient_approval'))
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_unknown_activity_renders_error_in_the_action_response_without_event_or_signature(): void
@@ -326,11 +326,11 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
 
         $this->assertFalse($component->instance()->canRequestPatientApproval);
-        $this->assertTrue($component->instance()->canChangePlanLifecycle);
+        $this->assertTrue($this->user->can('cancel', $carePlan));
         $component
             ->assertDontSeeHtml('wire:click="openMethodSelectionModal"')
-            ->assertSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
+            ->assertSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_cancelled_plan_hides_lifecycle_buttons_and_blocks_cancel(): void
@@ -344,17 +344,14 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
 
         $this->assertTrue($component->instance()->isTerminalCarePlan);
-        $this->assertFalse($component->instance()->canChangePlanLifecycle);
+        $this->assertFalse($this->user->can('cancel', $carePlan));
         $this->assertFalse($component->instance()->canRequestPatientApproval);
         $component
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'))
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')")
             ->assertDontSeeHtml('wire:click="openMethodSelectionModal"')
             ->assertSee(__('care-plan.status.cancelled'))
-            ->assertSee(__('forms.synchronise_with_eHealth'))
-            ->call('openSignatureModal', 'cancel')
-            ->assertSet('showSignatureModal', false)
-            ->assertNotDispatched('flashMessage');
+            ->assertSee(__('forms.synchronise_with_eHealth'));
     }
 
     public function test_show_page_offers_ehealth_sync_next_to_new_activity_actions(): void
@@ -364,22 +361,6 @@ class CarePlanShowActionsTest extends TestCase
         Livewire::test(CarePlanShow::class, ['carePlan' => $this->makeSignedNewPlan()])
             ->assertSee(__('forms.synchronise_with_eHealth'))
             ->assertSee(__('care-plan.new_prescription'));
-    }
-
-    public function test_cancel_modal_shows_the_required_status_reason_select(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->makeSignedNewPlan();
-        $this->grantApproval($carePlan, $this->employee, ApprovalStatus::ACTIVE->value);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openSignatureModal', 'cancel')
-            ->assertSet('showSignatureModal', true)
-            ->assertSet('actionType', 'cancel')
-            ->assertSee(__('care-plan.status_reason'), false)
-            ->assertSeeHtml('wire:model="statusReason"')
-            ->assertSeeHtml('id="statusReason"');
     }
 
     public function test_inpatient_activate_skips_auth_method_modal_and_creates_approval_without_otp(): void
@@ -437,22 +418,6 @@ class CarePlanShowActionsTest extends TestCase
             ->call('openMethodSelectionModal')
             ->assertSet('showMethodSelectionModal', true)
             ->assertSet('showAuthModal', false);
-    }
-
-    public function test_cancel_sign_without_kep_flashes_an_error_the_doctor_can_see(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->makeSignedNewPlan();
-        $this->grantApproval($carePlan, $this->employee, ApprovalStatus::ACTIVE->value);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openSignatureModal', 'cancel')
-            ->set('statusReason', 'typo')
-            ->call('sign')
-            ->assertSeeHtml('role="alert"')
-            ->assertNotDispatched('flashMessage')
-            ->assertSet('showSignatureModal', true);
     }
 
     public function test_plan_page_loads_multiple_prescriptions_with_strict_identifier_relations(): void
@@ -777,8 +742,8 @@ class CarePlanShowActionsTest extends TestCase
             ->assertSee(__('forms.synchronise_with_eHealth'))
             ->assertSee(__('care-plan.full_sync_required'))
             ->assertDontSeeHtml('wire:click="initActivityForm')
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_service_catalog_filters_categories_and_resets_for_another_selection(): void
@@ -878,40 +843,6 @@ class CarePlanShowActionsTest extends TestCase
             ->call('saveActivity')->assertHasNoErrors();
         $this->assertNotSame($activityId, $component->get('activityForm.id'));
         $this->assertSame(2, CarePlanActivity::whereCarePlanId($plan->id)->count());
-    }
-
-    public function test_active_plan_without_write_approval_cannot_open_status_actions(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $plan->update(['status' => 'active']);
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openSignatureModal', 'cancel')->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.lifecycle_access_required'));
-    }
-
-    public function test_final_activities_enable_finalization_but_cancel_requires_the_author(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $plan->update(['status' => 'active']);
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'service_request', 'status' => 'completed',
-        ]);
-        $api = Mockery::mock(CarePlanApi::class);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData', 'validate')->andReturn([]);
-        $api->shouldReceive('getDetails')->andReturn($response);
-        $this->instance(CarePlanApi::class, $api);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan]);
-        $this->assertTrue($component->instance()->canCancelPlan);
-        $this->assertTrue($component->instance()->canCompletePlan);
-        $plan->authorReference->update(['value' => (string) Str::uuid()]);
-        $component->call('openSignatureModal', 'cancel')->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.lifecycle_access_required'));
     }
 
     private function cacheServicePickerCatalog(string $groupId, string $laboratoryId, bool $requestAllowed = true): void

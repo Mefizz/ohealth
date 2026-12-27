@@ -540,23 +540,14 @@
                     <div class="flex flex-wrap items-center gap-4">
                         @if ($this->canSignPlan)
                             @can('update', $carePlan)
-                                <button
-                                    type="button"
-                                    class="button-primary-outline flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
-                                    disabled
+                                <a
+                                    href="{{ route('care-plans.edit', [legalEntity(), $carePlan->id]) }}"
+                                    class="button-primary-outline"
+                                    wire:navigate
                                 >
-                                    @icon('archive', 'w-4 h-4')
-                                    <span>{{ __('forms.save') }}</span>
-                                </button>
+                                    {{ __('care-plan.edit_care_plan') }}
+                                </a>
                             @endcan
-
-                            <button
-                                type="button"
-                                class="button-primary-outline"
-                                @click="$wire.openSignatureModal('sign_plan')"
-                            >
-                                {{ __('care-plan.sign_and_send_plan') }}
-                            </button>
                         @elseif ($this->canRequestInpatientAccess)
                             <button
                                 type="button"
@@ -572,20 +563,20 @@
                                 {{ __('care-plan.activate_plan_patient_approval') }}
                             </button>
                         @endif
-                        @if ($this->canCancelPlan)
+                        @can('cancel', $carePlan)
                             <button
                                 type="button"
                                 class="button-primary-outline-red"
-                                @click="$wire.openSignatureModal('cancel')"
+                                wire:click="$dispatch('cancel-care-plan')"
                             >
                                 {{ __('care-plan.cancel_care_plan') }}
                             </button>
-                        @endif
-                        @if ($this->canCompletePlan)
-                            <button type="button" class="button-primary" @click="$wire.openSignatureModal('complete')">
+                        @endcan
+                        @can('complete', $carePlan)
+                            <button type="button" class="button-primary" wire:click="$dispatch('complete-care-plan')">
                                 {{ __('care-plan.complete_care_plan') }}
                             </button>
-                        @endif
+                        @endcan
                     </div>
                 </div>
             </div>
@@ -808,11 +799,18 @@
             </div>
         </div>
 
-        @if ($actionType === 'cancel')
-            @include('livewire.care-plan.parts.modals.cancel-care-plan-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete')
-            @include('livewire.care-plan.parts.modals.complete-care-plan-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'cancel_activity')
+        @can('manage', $carePlan)
+            <livewire:care-plan.care-plan-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.care-plan-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-completion-' . $carePlan->id"
+            />
+        @endcan
+
+        @if ($actionType === 'cancel_activity')
             @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
         @elseif ($actionType === 'complete_activity')
             @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])

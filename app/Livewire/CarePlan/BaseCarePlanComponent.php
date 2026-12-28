@@ -20,9 +20,11 @@ use App\Models\CarePlan;
 use App\Models\Declaration;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
+use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Repositories\Repository;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Auth;
@@ -220,10 +222,33 @@ abstract class BaseCarePlanComponent extends BasePatientComponent
         $this->form->termsOfService = (CarePlanTermsOfService::tryFrom((string) $encounter->class?->code)
             ?? CarePlanTermsOfService::OUTPATIENT)->value;
 
-        $this->form->addresses = Repository::carePlan()->encounterData($encounter->uuid, $this->personId)['addresses'];
-        $this->form->allowedCategories = Repository::carePlan()->categoryCodesForEncounter($encounter->uuid, $this->personId);
+        $this->form->fillAddresses($this->primaryDiagnoses($encounter));
 
         $this->loadAuthor();
+    }
+
+    /**
+     * Primary diagnosis of the encounter as codeable concepts. The diagnosis of an encounter of a merged preperson
+     * has to belong to the same preperson.
+     *
+     * @param  Encounter  $encounter
+     * @return list<array{coding: list<array{system: string, code: string}>, text?: string}>
+     */
+    protected function primaryDiagnoses(Encounter $encounter): array
+    {
+        return MedicalEventsRepository::encounter()->primaryDiagnosisConditions($encounter)
+            ->filter(static fn(Condition $condition): bool => $condition->code !== null
+                && (int) $condition->prepersonId === (int) $encounter->getAttribute('preperson_id'))
+            ->map(static fn(Condition $condition): array => array_filter([
+                'coding' => $condition->code->coding
+                    ->sortBy('id')
+                    ->map(static fn(Coding $coding): array => $coding->only(['system', 'code']))
+                    ->values()
+                    ->all(),
+                'text' => $condition->code->text,
+            ]))
+            ->values()
+            ->all();
     }
 
     /**

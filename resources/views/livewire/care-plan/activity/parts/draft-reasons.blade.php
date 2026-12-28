@@ -30,7 +30,7 @@
                     <optgroup label="{{ $reasonTypes[$type] }}">
                         @foreach ($records as $uuid => $record)
                             <option value="{{ $type }}|{{ $uuid }}" wire:key="{{ $prefix }}-reason-{{ $uuid }}">
-                                {{ $record['name'] }} ({{ $record['date'] }})
+                                {{ $record->name }} ({{ $record->date }})
                             </option>
                         @endforeach
                     </optgroup>
@@ -57,12 +57,12 @@
                 @forelse ($form->reasonReference as $reason)
                     @php($record = $this->reasons[$reason['type']][$reason['uuid']] ?? null)
                     <tr wire:key="{{ $prefix }}-chosen-{{ $reason['uuid'] }}" class="hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                        <td class="px-4 py-3 whitespace-nowrap text-gray-500 dark:text-gray-400">{{ $record['date'] ?? '-' }}</td>
+                        <td class="px-4 py-3 whitespace-nowrap text-gray-500 dark:text-gray-400">{{ $record?->date ?? '-' }}</td>
                         <td class="px-4 py-3 text-gray-900 dark:text-white">
                             <span class="mr-2 inline-flex items-center rounded bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900 dark:text-blue-200">
                                 {{ $reasonTypes[$reason['type']] ?? $reason['type'] }}
                             </span>
-                            {{ $record['name'] ?? __('care-plan.ground_name_unavailable') }}
+                            {{ $record?->name ?? __('care-plan.ground_name_unavailable') }}
                         </td>
                         <td class="px-4 py-3 text-right">
                             <button

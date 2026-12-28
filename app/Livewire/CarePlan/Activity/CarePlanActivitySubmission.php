@@ -15,7 +15,6 @@ use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Exceptions\Signature\SignatureException;
 use App\Models\CarePlanActivity;
-use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\Repository;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Arr;
@@ -133,7 +132,7 @@ class CarePlanActivitySubmission extends CarePlanActivityDraftComponent
      */
     protected function findSubmittableDraft(int $activityId): ?CarePlanActivity
     {
-        $activity = $this->findDraft($activityId)?->loadMissing(CarePlanActivityRepository::FHIR_RELATIONS);
+        $activity = $this->findDraft($activityId)?->loadMissing([...CarePlanActivity::DETAIL_RELATIONS, 'carePlan']);
 
         if ($activity !== null && !$activity->isComplete()) {
             Session::flash('error', __('care-plan.activity_draft_incomplete'));

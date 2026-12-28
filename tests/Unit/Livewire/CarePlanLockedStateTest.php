@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Livewire;
 
+use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanShow;
 use Livewire\Attributes\Locked;
@@ -25,14 +26,14 @@ class CarePlanLockedStateTest extends TestCase
         $properties = [
             CarePlanShow::class => [
                 'carePlan',
-                'carePlanUuid',
                 'dictionaries',
-                'activePrescriptions',
-                'activeReferrals',
-                'availableConditions',
                 'planSyncBatchId',
                 'remotePlanDetails',
                 'activateAfterSubmission',
+            ],
+            CarePlanActivityShow::class => [
+                'activityId',
+                'submissionStates',
             ],
             CarePlanApprovals::class => [
                 'carePlanId',

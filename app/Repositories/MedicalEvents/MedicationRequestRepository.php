@@ -17,7 +17,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
@@ -500,23 +499,6 @@ class MedicationRequestRepository extends BaseRepository
                             ->where('basis.value', $activityUuid);
                     });
             });
-    }
-
-    /** Hide a signed request only when its actual prescription is stored for the same patient and activity. */
-    public function carePlanDocumentsForDisplay(\Illuminate\Database\Eloquent\Collection $records): \Illuminate\Database\Eloquent\Collection
-    {
-        $prescriptions = $records->filter(fn (MedicationRequestRequest $record): bool => $record->resourceType === MedicationRequestRequest::TYPE_PRESCRIPTION)->keyBy('uuid');
-
-        return $records->reject(function (MedicationRequestRequest $record) use ($prescriptions): bool {
-            if ($record->resourceType !== MedicationRequestRequest::TYPE_REQUEST) {
-                return false;
-            }
-            $prescription = $prescriptions->get(data_get($record->ehealthPayload, 'active_id'));
-
-            return $prescription !== null
-                && (int) $prescription->personId === (int) $record->personId
-                && $prescription->basedOn?->value === $record->basedOn?->value;
-        })->values();
     }
 
     /**

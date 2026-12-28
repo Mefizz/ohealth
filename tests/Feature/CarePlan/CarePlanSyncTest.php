@@ -85,7 +85,7 @@ class CarePlanSyncTest extends TestCase
         $this->assertNotNull($stored->categoryId);
         $this->assertSame($plan['category'], app(CarePlanRepository::class)->getResource($stored->id)['category']);
         $this->assertSame($activity['detail']['kind'], $storedActivity->kind);
-        $this->assertSame($activity['detail']['reasonCode'], app(CarePlanActivityRepository::class)->getResource($storedActivity->id)['detail']['reasonCode']);
+        $this->assertSame($activity['detail']['reasonCode'], $this->storedActivityResource($storedActivity->id)['detail']['reasonCode']);
         $this->assertNull($storedActivity->getRawOriginal('quantity'));
     }
 
@@ -265,17 +265,17 @@ class CarePlanSyncTest extends TestCase
         $activity = $this->storeCarePlanActivity($resource, $plan);
         $resource['id'] = (string) Str::uuid();
         $otherActivity = $this->storeCarePlanActivity($resource, $plan);
-        $before = $activityRepository->getResource($otherActivity->id);
+        $before = $this->storedActivityResource($otherActivity->id);
         $outcomes = [['coding' => [['system' => 'eHealth/care_plan_activity_outcomes', 'code' => 'resolved']]]];
         $link = $repository->beginSubmission($activity, ['status' => 'completed', 'outcomeCodeableConcept' => $outcomes]);
 
         RemoteEHealthLinksProcessing::finishRecordSubmission($link, ['status' => 'processed']);
 
-        $confirmed = $activityRepository->getResource($activity->id);
+        $confirmed = $this->storedActivityResource($activity->id);
         $this->assertSame('completed', $confirmed['detail']['status']);
         $this->assertSame($outcomes, $confirmed['outcomeCodeableConcept']);
         $this->assertArrayNotHasKey('outcomeCodeableConcept', $confirmed['detail']);
-        $this->assertSame($before, $activityRepository->getResource($otherActivity->id));
+        $this->assertSame($before, $this->storedActivityResource($otherActivity->id));
     }
 
     public function test_processed_job_with_only_links_fetches_the_confirmed_resource_in_the_queue(): void

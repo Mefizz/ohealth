@@ -86,7 +86,7 @@ class CarePlanFhirPersistenceTest extends TestCase
         $this->storeCarePlan($planResource, 1, 1);
         $this->storeCarePlanActivity($activityResource, $plan);
         $actualPlan = $plans->getResource($plan->id);
-        $actualActivity = $activities->getResource($activity->id);
+        $actualActivity = $this->storedActivityResource($activity->id);
 
         $this->assertSame($counts, $this->primitiveCounts());
         $this->assertSame($planResource['period'], $actualPlan['period']);

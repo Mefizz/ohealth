@@ -8,7 +8,6 @@ use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanShow;
 use App\Models\CarePlan;
-use App\Repositories\Repository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use Illuminate\Support\Str;
@@ -73,7 +72,7 @@ class CarePlanServiceActivityTest extends CarePlanActivityFormTestCase
             ->assertSee(__('care-plan.activity_draft_saved'));
 
         $activity = $this->activityOf($carePlan);
-        $detail = Repository::carePlanActivity()->getResource($activity)['detail'];
+        $detail = $this->storedActivityResource($activity)['detail'];
         $this->assertSame('draft', $activity->status);
         $this->assertSame($this->employee->id, $activity->authorId);
         $this->assertSame([$this->employee->uuid], $activity->authorReferences->pluck('value')->all());

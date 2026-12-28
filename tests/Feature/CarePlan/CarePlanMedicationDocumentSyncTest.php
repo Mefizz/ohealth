@@ -7,6 +7,7 @@ namespace Tests\Feature\CarePlan;
 use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
 use App\Dto\MedicationRequestRequest\Model as MedicationRequestData;
 use App\Enums\Person\MedicationRequestStatus;
+use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
@@ -48,8 +49,8 @@ class CarePlanMedicationDocumentSyncTest extends TestCase
         \Illuminate\Database\Eloquent\Model::preventLazyLoading();
 
         try {
-            $rows = app(\App\Repositories\CarePlanActivityRepository::class)
-                ->linkedDocuments([$activityUuid], 'medication_request')->keyBy('uuid')->toArray();
+            $rows = (new CarePlanActivity(['uuid' => $activityUuid, 'kind' => 'medication_request']))
+                ->requests()->with('basedOn.type.coding')->get()->keyBy('uuid')->toArray();
 
             $this->assertCount(2, $rows);
             $this->assertSame($activityUuid, $rows[$request->uuid]['basedOn']['identifier']['value']);

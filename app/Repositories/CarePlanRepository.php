@@ -27,11 +27,6 @@ use Throwable;
 use Carbon\CarbonImmutable;
 use App\Repositories\MedicalEvents\BaseRepository as MedicalEventsBaseRepository;
 use App\Models\Icd10;
-use App\Services\Dictionary\Collections\BasicDictionaryCollection;
-use Illuminate\Support\Facades\Log;
-use Carbon\Carbon;
-use App\Models\MedicalEvents\Sql\DiagnosticReport;
-use App\Models\MedicalEvents\Sql\Observation;
 
 class CarePlanRepository extends MedicalEventsBaseRepository
 {
@@ -44,7 +39,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
     private function uiRelations(): array
     {
-        return [...self::FHIR_RELATIONS, 'person.names', 'author.party', 'encounter.episode', 'encounter.diagnoses.condition.type.coding', 'approvals.grantedTo.type.coding', ...array_map(static fn (string $relation): string => 'activities.'.$relation, CarePlanActivityRepository::FHIR_RELATIONS), 'activities.author.party'];
+        return [...self::FHIR_RELATIONS, 'person.names', 'author.party', 'encounter.episode', 'encounter.diagnoses.condition.type.coding', 'approvals.grantedTo.type.coding', ...array_map(static fn (string $relation): string => 'activities.'.$relation, CarePlanActivity::DETAIL_RELATIONS), 'activities.author.party'];
     }
 
     /**
@@ -171,11 +166,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ],
         ]);
         $plan->syncOriginal();
-        if ($plan->relationLoaded('activities')) {
-            $repository = Repository::carePlanActivity();
-            $plan->setRelation('activities', $plan->activities->map(fn ($activity) => $repository->presentForUi($activity)));
-        }
-
         return $plan;
     }
 
@@ -314,55 +304,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             'submission' => $submission,
             'jobId' => filled($link?->href) ? basename($link->href) : null,
         ];
-    }
-
-    public function availableGrounds(int $personId): array
-    {
-        // Fetch patient conditions for outcomeReference selection
-        $conditions = Condition::wherePersonId($personId)->with('code.coding')->get();
-        $icdDescriptions = Icd10::whereIn('code', $conditions->pluck('code.coding')->flatten()->where('system', 'eHealth/ICD10_AM/condition_codes')->pluck('code'))->pluck('description', 'code');
-        $icpcDescriptions = collect();
-        if ($conditions->pluck('code.coding')->flatten()->contains('system', 'eHealth/ICPC2/condition_codes')) {
-            try {
-                $icpcDictionary = dictionary()->basics()->firstWhere('name', 'eHealth/ICPC2/condition_codes');
-                $icpcDescriptions = (new BasicDictionaryCollection($icpcDictionary['values'] ?? []))->asCodeDescription();
-            } catch (InvalidArgumentException $exception) {
-                Log::warning('Care plan diagnosis labels unavailable', ['exceptionType' => $exception::class]);
-            }
-        }
-        $conditions = $conditions->map(function ($condition) use ($icdDescriptions, $icpcDescriptions): array {
-            $coding = $condition->code?->coding?->first();
-            $description = match ($coding?->system) {
-                'eHealth/ICD10_AM/condition_codes' => $icdDescriptions[$coding->code] ?? null,
-                'eHealth/ICPC2/condition_codes' => $icpcDescriptions[$coding->code] ?? null,
-                default => null,
-            };
-
-            return [
-                'uuid' => $condition->uuid,
-                'name' => $description ?: $condition->code?->text ?: $coding?->code ?: __('care-plan.ground_name_unavailable'),
-                'date' => $condition->onsetDate ? Carbon::parse($condition->onsetDate)->format('d.m.Y') : '-',
-            ];
-        })->toArray();
-
-        // Fetch patient diagnostic reports for justifications (grounds)
-        $reports = DiagnosticReport::wherePersonId($personId)
-            ->with('code')
-            ->get()->map(fn ($dr) => [
-                'uuid' => $dr->uuid,
-                'name' => $dr->code?->displayValue ?: $dr->code?->value ?: 'Diagnostic Report',
-                'date' => $dr->issued ? Carbon::parse($dr->issued)->format('d.m.Y') : '-',
-            ])->toArray();
-
-        // Fetch patient observations for justifications (grounds)
-        $observations = Observation::wherePersonId($personId)
-            ->with('code.coding')->get()->map(fn ($obs) => [
-                'uuid' => $obs->uuid,
-                'name' => $obs->code?->text ?: 'Observation',
-                'date' => $obs->issued ? Carbon::parse($obs->issued)->format('d.m.Y') : '-',
-            ])->toArray();
-
-        return compact('conditions', 'reports', 'observations');
     }
 
     public function displayedDetails(CarePlan $plan, array $dictionaries): array

@@ -15,7 +15,6 @@ use App\Livewire\CarePlan\CarePlanShow;
 use App\Models\CarePlan;
 use App\Models\Contracts\Contract;
 use App\Models\LegalEntity;
-use App\Repositories\Repository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -72,7 +71,7 @@ class CarePlanDeviceActivityTest extends CarePlanActivityFormTestCase
             && $request['classification_type_code'] === '30221');
 
         $activity = $this->activityOf($carePlan);
-        $detail = Repository::carePlanActivity()->getResource($activity)['detail'];
+        $detail = $this->storedActivityResource($activity)['detail'];
         $this->assertSame('draft', $activity->status);
         $this->assertSame('device_request', $detail['kind']);
         $this->assertSame(['system' => self::SYSTEM, 'code' => '30221'], [
@@ -123,7 +122,7 @@ class CarePlanDeviceActivityTest extends CarePlanActivityFormTestCase
             ->assertHasNoErrors();
 
         $activity = $this->activityOf($carePlan);
-        $detail = Repository::carePlanActivity()->getResource($activity)['detail'];
+        $detail = $this->storedActivityResource($activity)['detail'];
         $this->assertSame(self::MODEL, data_get($detail, 'productReference.identifier.value'));
         $this->assertSame('device_definition', data_get($detail, 'productReference.identifier.type.coding.0.code'));
         $this->assertNull($detail['productCodeableConcept'] ?? null);

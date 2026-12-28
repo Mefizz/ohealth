@@ -9,7 +9,6 @@ use App\Livewire\CarePlan\Activity\CarePlanMedicationActivity;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanShow;
 use App\Models\CarePlan;
-use App\Repositories\Repository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\MedicationProgramPicker;
 use Illuminate\Http\Client\Request;
@@ -64,7 +63,7 @@ class CarePlanMedicationActivityTest extends CarePlanActivityFormTestCase
             && $request['care_plan_activity_allowed'] === 'true');
 
         $activity = $this->activityOf($carePlan);
-        $detail = Repository::carePlanActivity()->getResource($activity)['detail'];
+        $detail = $this->storedActivityResource($activity)['detail'];
         $this->assertSame('draft', $activity->status);
         $this->assertSame('medication_request', $detail['kind']);
         $this->assertSame(self::MEDICATION, data_get($detail, 'productReference.identifier.value'));

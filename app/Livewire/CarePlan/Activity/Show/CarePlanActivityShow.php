@@ -4,24 +4,39 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan\Activity\Show;
 
+use App\Contracts\SubmittedToEHealth;
+use App\Dto\CarePlanActivity\Card;
+use App\Dto\CarePlanActivity\Ground;
+use App\Dto\CarePlanActivity\PrescriptionRow;
+use App\Dto\CarePlanActivity\ReferralRow;
+use App\Enums\CarePlanActivityKind;
+use App\Enums\JobStatus;
+use App\Enums\ResourceType;
 use App\Livewire\CarePlan\CarePlanComponent;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
-use App\Enums\JobStatus;
+use App\Models\MedicalEvents\Sql\Condition;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Models\MedicalEvents\Sql\Observation;
 use App\Repositories\Repository;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Session;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
-use Throwable;
 
 class CarePlanActivityShow extends CarePlanComponent
 {
     #[Locked]
-    public CarePlanActivity $activity;
+    public int $activityId;
 
-    public string $activityProductLabel = '';
-
+    /**
+     * Last submissions of the activity and of the requests based on it, by the UUIDs of the submitted records.
+     *
+     * @var array<string, array{id: int, status: string|null, error: string|null, document: string, number: string|null}>
+     */
     #[Locked]
     public array $submissionStates = [];
 
@@ -29,7 +44,7 @@ class CarePlanActivityShow extends CarePlanComponent
     {
         $this->bootCarePlan($carePlan);
 
-        $this->activity = $this->ownedActivity($activity->id);
+        $this->activityId = $activity->id;
         $this->refreshSubmissionStatus();
     }
 
@@ -37,6 +52,87 @@ class CarePlanActivityShow extends CarePlanComponent
     {
         parent::hydrate();
         $this->refreshSubmissionStatus();
+    }
+
+    /**
+     * Activity of the care plan shown on the page.
+     *
+     * @return CarePlanActivity
+     */
+    #[Computed]
+    public function activity(): CarePlanActivity
+    {
+        return CarePlanActivity::whereCarePlanId($this->carePlan->id)
+            ->with([...CarePlanActivity::DETAIL_RELATIONS, 'author.party'])
+            ->findOrFail($this->activityId);
+    }
+
+    /**
+     * Values of the activity shown on the page.
+     *
+     * @return Card
+     */
+    #[Computed]
+    public function card(): Card
+    {
+        return objectMapper()->map($this->activity, Card::class);
+    }
+
+    /**
+     * Requests, prescriptions and referrals based on the activity.
+     *
+     * @return Collection
+     */
+    #[Computed]
+    public function requests(): Collection
+    {
+        return $this->activity->requests()
+            ->with($this->activity->resolvedKind() === CarePlanActivityKind::MEDICATION_REQUEST->value
+                ? ['basedOn', 'context']
+                : ['employee.party', 'category.coding', 'priority'])
+            ->get();
+    }
+
+    /**
+     * Service requests or device requests based on the activity.
+     *
+     * @return list<ReferralRow>
+     */
+    #[Computed]
+    public function referrals(): array
+    {
+        return $this->requests
+            ->map(static fn(SubmittedToEHealth $request): ReferralRow => objectMapper()->map($request, ReferralRow::class))
+            ->all();
+    }
+
+    /**
+     * Prescriptions based on the activity and the requests to issue them. A signed request is left out once
+     * its prescription is stored.
+     *
+     * @return list<PrescriptionRow>
+     */
+    #[Computed]
+    public function prescriptions(): array
+    {
+        $issuedUuids = $this->requests
+            ->filter(static fn(MedicationRequestRequest $request): bool => $request->resourceType === MedicationRequestRequest::TYPE_PRESCRIPTION)
+            ->mapWithKeys(static fn(MedicationRequestRequest $prescription): array => [$prescription->uuid => $prescription->personId]);
+
+        $encounterIds = Encounter::whereIn('uuid', $this->requests->pluck('context.value')->filter())->pluck('id', 'uuid');
+
+        return $this->requests
+            ->reject(static fn(MedicationRequestRequest $request): bool => $request->resourceType === MedicationRequestRequest::TYPE_REQUEST
+                && $request->prescriptionUuid() !== null
+                && $issuedUuids->get($request->prescriptionUuid()) === $request->personId)
+            ->map(static function (MedicationRequestRequest $request) use ($encounterIds): PrescriptionRow {
+                $row = objectMapper()->map($request, PrescriptionRow::class);
+                $row->encounterId = $encounterIds[$request->context?->value] ?? null;
+
+                return $row;
+            })
+            ->values()
+            ->all();
     }
 
     /**
@@ -53,19 +149,22 @@ class CarePlanActivityShow extends CarePlanComponent
         $this->refreshCarePlan();
     }
 
+    /**
+     * Reload the results of the submissions and tell the user about the ones finished since the last check.
+     * The activity is read after them, since a processed submission has already changed it.
+     *
+     * @return void
+     */
     protected function refreshSubmissionStatus(): void
     {
         $previousStates = $this->submissionStates;
-        $this->submissionStates = Repository::carePlanActivity()->submissionStates($this->activity);
-        // Read the activity after its receipt: a committed PROCESSED receipt includes the status update.
-        $this->activity = $this->ownedActivity($this->activity->id);
-        $this->activityProductLabel = $this->resolveActivityProductLabel($this->activity);
-        $this->scopeDocumentsToActivity($this->activity->uuid);
+        $this->submissionStates = $this->loadSubmissionStates();
+        unset($this->activity, $this->card, $this->requests, $this->referrals, $this->prescriptions);
         $pendingRedirect = Session::get('info') === __('care-plan.submission_pending');
         $latestSubmissionId = collect($this->submissionStates)->max('id');
 
         foreach ($this->submissionStates as $uuid => $state) {
-            if ($uuid !== $this->activity->uuid && $this->activity->resolvedKind() !== 'service_request') {
+            if ($uuid !== $this->activity->uuid && $this->activity->resolvedKind() !== CarePlanActivityKind::SERVICE_REQUEST->value) {
                 continue;
             }
             $previous = $previousStates[$uuid] ?? [];
@@ -82,106 +181,137 @@ class CarePlanActivityShow extends CarePlanComponent
                 Session::flash('error', $state['error'] ?: __('care-plan.submission_failed_edit_draft'));
             } elseif ($state['status'] === JobStatus::PROCESSED->value) {
                 $message = $uuid === $this->activity->uuid
-                    ? __($this->activity->status === 'scheduled' ? 'care-plan.activity_signed' : 'care-plan.submission_confirmed')
+                    ? __($this->activity->status === CarePlanActivity::STATUS_SCHEDULED ? 'care-plan.activity_signed' : 'care-plan.submission_confirmed')
                     : __('care-plan.referral_submission_confirmed');
                 if (filled($state['number'])) {
-                    $message .= ' '.__('care-plan.document_number', ['number' => $state['number']]);
+                    $message .= ' ' . __('care-plan.document_number', ['number' => $state['number']]);
                 }
                 Session::flash('success', $message);
             }
         }
     }
 
+    /**
+     * Last submissions of the activity and of the requests based on it.
+     *
+     * @return array<string, array{id: int, status: string|null, error: string|null, document: string, number: string|null}>
+     */
+    protected function loadSubmissionStates(): array
+    {
+        $states = [];
+
+        foreach ([$this->activity, ...$this->requests] as $record) {
+            if (!$record instanceof SubmittedToEHealth) {
+                continue;
+            }
+
+            $state = Repository::carePlanActivity()->submissionState($record);
+
+            if ($state['id'] !== null) {
+                $isActivity = $record instanceof CarePlanActivity;
+                $states[$record->uuid] = [
+                    ...$state,
+                    'document' => $isActivity ? __('care-plan.prescriptions') : __('care-plan.document_type_service_referral'),
+                    'number' => $isActivity ? null : $record->requestNumber,
+                ];
+            }
+        }
+
+        return $states;
+    }
+
     protected function refreshCarePlan(): void
     {
         parent::refreshCarePlan();
+        unset($this->activity, $this->requests);
         $this->refreshSubmissionStatus();
     }
 
     protected function renderCarePlan()
     {
         return view('livewire.care-plan.activity.show.care-plan-activity-show', [
-            'activityReasonReferenceLabels' => $this->resolveActivityReasonReferenceLabels(),
+            'activity' => $this->activity,
+            'card' => $this->card,
         ]);
     }
 
-    protected function resolveActivityReasonReferenceLabels(): array
+    /**
+     * Names of the medical records the activity is planned because of, the reference when the record is not stored.
+     *
+     * @return list<string>
+     */
+    #[Computed]
+    public function reasonLabels(): array
     {
-        $grounds = [
-            'condition' => collect($this->availableConditions)->keyBy('uuid'),
-            'diagnosticreport' => collect($this->availableReports)->keyBy('uuid'),
-            'observation' => collect($this->availableObservations)->keyBy('uuid'),
+        $uuids = array_column($this->card->reasonReferences, 'uuid');
+        $personId = $this->carePlan->personId;
+
+        $records = [
+            ResourceType::CONDITION->value => Condition::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code.coding.icd10')->get()->keyBy('uuid'),
+            ResourceType::DIAGNOSTIC_REPORT->value => DiagnosticReport::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get()->keyBy('uuid'),
+            ResourceType::OBSERVATION->value => Observation::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get()->keyBy('uuid'),
         ];
 
-        return collect($this->activity->reasonReference ?? [])->map(function (string $reference) use ($grounds): string {
-            [$type, $uuid] = array_pad(explode('/', $reference, 2), 2, '');
+        return array_map(static function (array $reference) use ($records): string {
+            $record = ($records[$reference['type']] ?? null)?->get($reference['uuid']);
 
-            return $grounds[str_replace('_', '', strtolower($type))][$uuid]['name'] ?? $reference;
-        })->all();
-    }
-
-    protected function resolveActivityProductLabel(CarePlanActivity $activity): string
-    {
-        $kindLower = strtolower($activity->resolvedKind());
-
-        if (str_contains($kindLower, 'device') && !empty($activity->productReference)) {
-            try {
-                $reference = (string) $activity->productReference;
-                $device = dictionary()->deviceDefinitions()->first(
-                    fn (array $item): bool => (string) ($item['id'] ?? $item['uuid'] ?? '') === $reference
-                );
-
-                if (is_array($device)) {
-                    return (string) ($device['device_names'][0]['name']
-                        ?? $device['name']
-                        ?? $device['model_number']
-                        ?? $reference);
-                }
-            } catch (\Exception $exception) {
-                Log::warning('CarePlanActivityShow: failed to resolve device label: ' . $exception->getMessage());
-            }
-
-            return (string) $activity->productReference;
-        }
-
-        if (str_contains($kindLower, 'medication') && !empty($activity->productReference)) {
-            return (string) $activity->productReference;
-        }
-
-        if (str_contains($kindLower, 'service') && !empty($activity->productReference)) {
-            return $this->resolveReferralServiceLabel($activity);
-        }
-
-        if (!empty($activity->productCodeableConcept)) {
-            return $this->dictionaries['device_definition_classification_type'][$activity->productCodeableConcept]
-                ?? (string) $activity->productCodeableConcept;
-        }
-
-        return '';
+            return $record === null
+                ? $reference['type'] . '/' . $reference['uuid']
+                : objectMapper()->map($record, Ground::class)->name;
+        }, $this->card->reasonReferences);
     }
 
     /**
-     * Name of the service of the activity, from the service catalog when the activity is stored without it.
+     * Name of the requested product, its identifier when the dictionaries have no name.
      *
-     * @param  CarePlanActivity  $activity
-     * @return string
+     * @return string|null
      */
-    protected function resolveReferralServiceLabel(CarePlanActivity $activity): string
+    #[Computed]
+    public function productLabel(): ?string
     {
-        $display = $activity->productReferenceIdentifier?->displayValue;
-        if (filled($display)) {
-            return $display;
-        }
-        try {
-            $service = $this->findServiceInCatalog(dictionary()->services()->all(), (string) $activity->productReference);
-            if (filled($service['name'] ?? null)) {
-                return trim(($service['code'] ?? '').' '.$service['name']);
-            }
-        } catch (Throwable $exception) {
-            Log::warning('Care plan service label unavailable', ['exceptionType' => $exception::class]);
+        if ($this->card->productUuid === null) {
+            return $this->dictionaries['device_definition_classification_type'][$this->card->productCode ?? ''] ?? $this->card->productCode;
         }
 
-        return __('care-plan.service_name_unavailable');
+        return match ($this->card->kind) {
+            CarePlanActivityKind::DEVICE_REQUEST->value => $this->deviceName($this->card->productUuid),
+            CarePlanActivityKind::SERVICE_REQUEST->value => $this->serviceName($this->card->productUuid),
+            default => $this->card->productUuid,
+        };
+    }
+
+    /**
+     * Name of the device from the dictionary, its UUID when the dictionary has no such device.
+     *
+     * @param  string  $deviceUuid
+     * @return string
+     */
+    protected function deviceName(string $deviceUuid): string
+    {
+        $device = dictionary()->deviceDefinitions()->firstWhere('id', $deviceUuid);
+
+        return $device['device_names'][0]['name'] ?? ($device['model_number'] ?? $deviceUuid);
+    }
+
+    /**
+     * Name of the service, from the service catalog when the activity is stored without it.
+     *
+     * @param  string  $serviceUuid
+     * @return string
+     */
+    protected function serviceName(string $serviceUuid): string
+    {
+        $storedName = $this->activity->productReferenceIdentifier?->displayValue;
+
+        if (filled($storedName)) {
+            return $storedName;
+        }
+
+        $service = $this->findServiceInCatalog(dictionary()->services()->all(), $serviceUuid);
+
+        return filled($service['name'] ?? null)
+            ? trim(($service['code'] ?? '') . ' ' . $service['name'])
+            : __('care-plan.service_name_unavailable');
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan\Activity;
 
 use App\Dto\CarePlanActivity\DraftForm as DraftFormData;
+use App\Dto\CarePlanActivity\Ground;
 use App\Dto\CarePlanActivity\Model as CarePlanActivityData;
 use App\Enums\MedicalProgram\Type as MedicalProgramType;
 use App\Enums\ResourceType;
@@ -12,8 +13,12 @@ use App\Livewire\CarePlan\Activity\Forms\CarePlanActivityDraftForm;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
-use App\Repositories\CarePlanActivityRepository;
+use App\Models\MedicalEvents\Sql\Condition;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Observation;
 use App\Repositories\Repository;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
@@ -52,18 +57,24 @@ abstract class CarePlanActivityFormComponent extends CarePlanActivityDraftCompon
     /**
      * Medical records of the patient the activity can be planned because of, by their resource types.
      *
-     * @return array<string, array<string, array{uuid: string, name: string, date: string}>>
+     * @return array<string, array<string, Ground>>
      */
     #[Computed]
     public function reasons(): array
     {
-        $grounds = Repository::carePlan()->availableGrounds(CarePlan::whereKey($this->carePlanId)->value('person_id'));
+        $personId = CarePlan::whereKey($this->carePlanId)->value('person_id');
 
-        return array_map(static fn(array $records): array => array_column($records, null, 'uuid'), [
-            ResourceType::CONDITION->value => $grounds['conditions'],
-            ResourceType::DIAGNOSTIC_REPORT->value => $grounds['reports'],
-            ResourceType::OBSERVATION->value => $grounds['observations'],
-        ]);
+        return array_map(
+            static fn(Collection $records): array => $records
+                ->map(static fn(Model $record): Ground => objectMapper()->map($record, Ground::class))
+                ->keyBy('uuid')
+                ->all(),
+            [
+                ResourceType::CONDITION->value => Condition::wherePersonId($personId)->with('code.coding.icd10')->get(),
+                ResourceType::DIAGNOSTIC_REPORT->value => DiagnosticReport::wherePersonId($personId)->with('code')->get(),
+                ResourceType::OBSERVATION->value => Observation::wherePersonId($personId)->with('code')->get(),
+            ],
+        );
     }
 
     /**
@@ -103,7 +114,7 @@ abstract class CarePlanActivityFormComponent extends CarePlanActivityDraftCompon
      */
     public function edit(int $activityId): void
     {
-        $activity = $this->findDraft($activityId)?->loadMissing(CarePlanActivityRepository::FHIR_RELATIONS);
+        $activity = $this->findDraft($activityId)?->loadMissing([...CarePlanActivity::DETAIL_RELATIONS, 'carePlan']);
 
         if ($activity === null || $activity->resolvedKind() !== $this->draftForm()->activityKind()->value) {
             return;

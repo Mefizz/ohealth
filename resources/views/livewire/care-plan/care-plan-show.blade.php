@@ -581,13 +581,9 @@
                                     </div>
                                 </td>
                                 <td>
-                                    @if (is_array($activity->quantity))
-                                        {{ $activity->quantity['value'] ?? '-' }} {{ $activity->quantity['unit'] ?? '' }}
-                                    @else
-                                        {{ $activity->quantity ?? '-' }}
-                                    @endif
+                                    {{ $activity->plannedQuantity() ?? '-' }}
                                 </td>
-                                <td>{{ $activity->scheduled_period_start?->format('d.m.Y') }}</td>
+                                <td>{{ $activity->localPeriod()['start']?->format('d.m.Y') }}</td>
                                 <td>
                                     @php
                                         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;

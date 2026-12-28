@@ -24,7 +24,6 @@ use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\EhealthLink;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\MedicalEvents\Repository;
 use App\Traits\LogsExceptions;
 use Illuminate\Contracts\View\View;
@@ -239,7 +238,7 @@ class ServiceRequestRequestSubmission extends Component
     {
         $activity = $serviceRequest->carePlanActivity(legalEntity()->id);
 
-        return $activity?->isDraft() ? $activity->loadMissing(CarePlanActivityRepository::FHIR_RELATIONS) : null;
+        return $activity?->isDraft() ? $activity->loadMissing([...CarePlanActivity::DETAIL_RELATIONS, 'carePlan']) : null;
     }
 
     /**

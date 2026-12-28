@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\MedicalEvents;
 
 use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealth;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
@@ -535,7 +536,7 @@ class PatientApprovalService
                 throw new EHealthValidationException(['error' => ['message' => 'Approval details do not match the requested approval.']]);
             }
 
-            return $data;
+            return $data->all();
         } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException $exception) {
             throw $exception;
         }
@@ -570,7 +571,7 @@ class PatientApprovalService
                 throw $exception;
             }
 
-            Repository::approval()->sync($data, $person);
+            Repository::approval()->sync(new ApprovalDetails($data), $person);
 
             return null;
         }
@@ -612,7 +613,7 @@ class PatientApprovalService
             throw new RuntimeException('eHealth has not confirmed an active approval.');
         }
 
-        Repository::approval()->sync($data, $person);
+        Repository::approval()->sync(new ApprovalDetails($data), $person);
     }
 
     public function smsResendAvailableAt(Person $person, string $approvalId): int

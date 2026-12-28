@@ -9,6 +9,8 @@ use App\Core\PatientEHealthJob;
 use App\Enums\CarePlanStatus;
 use App\Models\CarePlan;
 use App\Models\LegalEntity;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealth;
@@ -217,7 +219,7 @@ class CarePlanFullSync extends PatientEHealthJob
      */
     protected function syncApprovals(CarePlan $carePlan): void
     {
-        $approvals = [];
+        $approvals = new ApprovalGetMany();
         $page = 1;
 
         do {
@@ -233,9 +235,8 @@ class CarePlanFullSync extends PatientEHealthJob
                 throw ValidationException::withMessages(['paging' => 'Unexpected page of the approvals.']);
             }
 
-            array_push($approvals, ...array_filter(
-                $items,
-                static fn(array $approval): bool => collect($approval['granted_resources'] ?? [])->contains(
+            $approvals = $approvals->concat($items->filter(
+                static fn(ApprovalDetails $approval): bool => collect($approval->get('granted_resources'))->contains(
                     static fn(array $resource): bool => data_get($resource, 'identifier.type.coding.0.code') === CarePlan::RESOURCE_TYPE
                         && data_get($resource, 'identifier.value') === $carePlan->uuid,
                 ),

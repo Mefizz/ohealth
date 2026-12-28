@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Jobs;
 
 use App\Models\LegalEntity;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\EHealthJob;
@@ -59,7 +60,7 @@ class ApprovalSync extends PatientEHealthJob
                 ->validate();
         }
 
-        Repository::approval()->syncMany($this->patient(), $approvals);
+        Repository::approval()->syncMany($this->patient(), new ApprovalGetMany($approvals));
     }
 
     /**

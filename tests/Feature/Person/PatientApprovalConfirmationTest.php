@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Person;
 
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
 use App\Enums\Person\AuthenticationMethod;
@@ -330,7 +331,7 @@ class PatientApprovalConfirmationTest extends TestCase
             ->with($this->person->uuid, $approval->uuid)
             ->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => $details]))));
         $this->mock(ApprovalRepository::class)->makePartial()->shouldReceive('sync')->once()->with(
-            $details,
+            Mockery::on(static fn(ApprovalDetails $data): bool => $data->all() === $details),
             $this->person,
             Mockery::on(fn(Approval $selected): bool => $selected->is($approval)),
         );
@@ -692,7 +693,7 @@ class PatientApprovalConfirmationTest extends TestCase
             ->with($this->person->uuid, $approval->uuid)
             ->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => $details]))));
         $this->mock(ApprovalRepository::class)->makePartial()->shouldReceive('sync')->once()->with(
-            $details,
+            Mockery::on(static fn(ApprovalDetails $data): bool => $data->all() === $details),
             Mockery::on(fn(Person $person): bool => $person->is($this->person)),
             Mockery::on(fn(Approval $selected): bool => $selected->is($approval)),
         );

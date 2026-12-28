@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\CarePlan;
 
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealth;
 use App\Dto\Approval\EhealthCreate as EhealthCreateData;
 use App\Dto\Approval\ModelRequest as ModelRequestData;
@@ -526,7 +527,7 @@ class CarePlanApprovals extends Component
         } elseif ($link->linkable->grantsAccess()) {
             $this->finishRequest($operation->isInpatient() ? 'care-plan.approval_inpatient_granted' : 'care-plan.approval_created');
         } else {
-            $this->openConfirmation($link->linkable, $link->job->response_data);
+            $this->openConfirmation($link->linkable, new ApprovalDetails($link->job->response_data));
         }
     }
 
@@ -642,9 +643,9 @@ class CarePlanApprovals extends Component
      * Read the approval from eHealth and store it. An approval eHealth does not have is no longer available.
      *
      * @param  Approval  $approval
-     * @return array|null Null when the details are not received
+     * @return ApprovalDetails|null Null when the details are not received
      */
-    protected function refreshApproval(Approval $approval): ?array
+    protected function refreshApproval(Approval $approval): ?ApprovalDetails
     {
         try {
             $details = EHealth::approval()->getApprovalDetails($this->carePlan->person->uuid, $approval->uuid)->validate();
@@ -692,7 +693,7 @@ class CarePlanApprovals extends Component
             }
 
             $approval = Repository::approval()->saveCreated($link, $data);
-            $link->refresh()->markAsProcessed($data);
+            $link->refresh()->markAsProcessed($data->all());
         } catch (EHealthException|EHealthConnectionException $exception) {
             $link->markAsFailed();
 
@@ -802,7 +803,7 @@ class CarePlanApprovals extends Component
                 return;
             }
 
-            $link->markAsProcessed($data);
+            $link->markAsProcessed($data->all());
         } catch (EHealthException|EHealthConnectionException $exception) {
             $link->markAsFailed();
 
@@ -945,10 +946,10 @@ class CarePlanApprovals extends Component
      * Open the modal for confirming the approval.
      *
      * @param  Approval  $approval
-     * @param  array  $details  Validated approval
+     * @param  ApprovalDetails  $details
      * @return void
      */
-    protected function openConfirmation(Approval $approval, array $details): void
+    protected function openConfirmation(Approval $approval, ApprovalDetails $details): void
     {
         $this->confirmationMethod = $this->resolveConfirmationMethod(
             $details['authentication_method_current'] ?? ($details['urgent']['authentication_method_current'] ?? []),

@@ -34,6 +34,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\SyncsCarePlanApprovals;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -43,6 +44,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
     use BuildsCarePlanResponses;
     use CompositionTestFixtures;
     use DatabaseTransactions;
+    use SyncsCarePlanApprovals;
     use UsesCompositionDictionaries;
 
     protected function setUp(): void
@@ -235,9 +237,11 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $page = Mockery::mock(EHealthResponse::class);
         $page->shouldReceive('validate')->once()->andReturn([$remote]);
         $page->shouldReceive('getPaging')->once()->andReturn(['page_number' => 1, 'total_pages' => 1]);
-        $this->mock(ApprovalApi::class)->shouldReceive('getPatientApprovals')->once()->andReturn($page);
+        $api = $this->mock(ApprovalApi::class);
+        $api->shouldReceive('withToken')->once()->andReturnSelf();
+        $api->shouldReceive('getPatientApprovals')->once()->andReturn($page);
 
-        Repository::approval()->syncApprovals($plans[0], 'care_plan');
+        $this->syncCarePlanApprovals($plans[0]);
 
         foreach ($plans as $plan) {
             $this->assertSame([$approval->id], Approval::openingCarePlan($plan)->pluck('id')->all());

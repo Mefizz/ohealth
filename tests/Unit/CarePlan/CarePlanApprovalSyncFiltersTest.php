@@ -12,6 +12,7 @@ use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\Identifier;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
@@ -21,6 +22,9 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Mockery;
+use Mockery\MockInterface;
+use ReflectionMethod;
+use Tests\Concerns\SyncsCarePlanApprovals;
 use Tests\TestCase;
 
 /**
@@ -31,6 +35,7 @@ use Tests\TestCase;
 class CarePlanApprovalSyncFiltersTest extends TestCase
 {
     use DatabaseTransactions;
+    use SyncsCarePlanApprovals;
 
     protected function migrateDatabases()
     {
@@ -48,21 +53,17 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
     {
         $carePlan = $this->makeCarePlan();
 
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn([]);
-        $response->shouldReceive('getPaging')->andReturn(['page_number' => 1, 'total_pages' => 1]);
-
-        $api = Mockery::mock(ApprovalApi::class);
+        $api = $this->mockApi();
         $api->shouldReceive('getPatientApprovals')
             ->once()
             ->with($carePlan->person->uuid, [
                 'granted_resource_type' => 'care_plan',
                 'granted_resources' => $carePlan->uuid,
+                'page' => 1,
             ])
-            ->andReturn($response);
-        $this->instance(ApprovalApi::class, $api);
+            ->andReturn($this->approvalPage([]));
 
-        Repository::approval()->syncApprovals($carePlan->fresh(['person']), 'care_plan');
+        $this->syncCarePlanApprovals($carePlan);
     }
 
     public static function revokedStatuses(): array
@@ -81,16 +82,16 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $employeeUuid = (string) Str::uuid();
         $approval = $this->localGrant($plan, $employeeUuid);
         $response = $this->approvalPage([$this->remoteGrant($plan, $employeeUuid, $approval->uuid, $remoteStatus)]);
-        $this->mock(ApprovalApi::class)->shouldReceive('getPatientApprovals')->once()->andReturn($response);
+        $this->mockApi()->shouldReceive('getPatientApprovals')->once()->andReturn($response);
 
-        Repository::approval()->syncApprovals($plan, 'care_plan');
+        $this->syncCarePlanApprovals($plan);
 
         $this->assertSame($storedStatus, $approval->fresh()->status);
         $this->assertTrue($approval->fresh()->getAttribute('is_verified'));
         $this->assertFalse($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
     }
 
-    public function test_empty_snapshot_revokes_only_the_requested_scope_and_preserves_pending_jobs(): void
+    public function test_empty_snapshot_revokes_only_the_grants_of_the_plan_and_preserves_pending_jobs(): void
     {
         $plan = $this->makeCarePlan();
         $employeeUuid = (string) Str::uuid();
@@ -100,13 +101,12 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $pending = $this->localGrant($plan, $employeeUuid);
         $pending->update(['status' => 'pending', 'is_verified' => false]);
         Repository::approval()->attachEhealthLink($pending, ['href' => '/jobs/pending']);
-        $this->mock(ApprovalApi::class)->shouldReceive('getPatientApprovals')->once()->andReturn($this->approvalPage([]));
+        $this->mockApi()->shouldReceive('getPatientApprovals')->once()->andReturn($this->approvalPage([]));
 
-        $plan->load('approvals.grantedTo');
-        Repository::approval()->syncApprovals($plan, 'care_plan', ['granted_to.identifier.value' => $employeeUuid]);
+        $this->syncCarePlanApprovals($plan);
 
         $this->assertSame('inactive', $stale->fresh()->status);
-        $this->assertSame('active', $otherEmployee->fresh()->status);
+        $this->assertSame('inactive', $otherEmployee->fresh()->status);
         $this->assertSame('active', $otherPlan->fresh()->status);
         $this->assertSame('pending', $pending->fresh()->status);
         $this->assertFalse($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
@@ -120,13 +120,13 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $second = $this->localGrant($plan, (string) Str::uuid());
         $stale = $this->localGrant($plan, (string) Str::uuid());
         $query = ['granted_resource_type' => 'care_plan', 'granted_resources' => $plan->uuid];
-        $api = $this->mock(ApprovalApi::class);
-        $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query)
+        $api = $this->mockApi();
+        $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query + ['page' => 1])
             ->andReturn($this->approvalPage([$this->remoteGrant($plan, $employeeUuid, $first->uuid)], 1, 2));
         $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query + ['page' => 2])
             ->andReturn($this->approvalPage([$this->remoteGrant($plan, $second->grantedTo->value, $second->uuid)], 2, 2));
 
-        Repository::approval()->syncApprovals($plan, 'care_plan');
+        $this->syncCarePlanApprovals($plan);
 
         $this->assertSame('active', $first->fresh()->status);
         $this->assertSame('active', $second->fresh()->status);
@@ -139,20 +139,83 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $employeeUuid = (string) Str::uuid();
         $approval = $this->localGrant($plan, $employeeUuid);
         $query = ['granted_resource_type' => 'care_plan', 'granted_resources' => $plan->uuid];
-        $api = $this->mock(ApprovalApi::class);
-        $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query)
+        $api = $this->mockApi();
+        $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query + ['page' => 1])
             ->andReturn($this->approvalPage([$this->remoteGrant($plan, $employeeUuid, $approval->uuid, 'terminated')], 1, 2));
         $api->shouldReceive('getPatientApprovals')->once()->with($plan->person->uuid, $query + ['page' => 2])
             ->andThrow(new \RuntimeException('Second page unavailable'));
 
         try {
-            Repository::approval()->syncApprovals($plan, 'care_plan');
+            $this->syncCarePlanApprovals($plan);
             $this->fail('An incomplete snapshot must not be accepted.');
         } catch (\RuntimeException $exception) {
             $this->assertSame('Second page unavailable', $exception->getMessage());
         }
         $this->assertSame('active', $approval->fresh()->status);
         $this->assertTrue($plan->fresh()->hasGrantedApprovalForEmployeeUuid($employeeUuid));
+    }
+
+    #[DataProvider('incompleteSnapshotPages')]
+    public function test_malformed_page_preserves_the_stored_approvals(bool $failsOnSecondPage): void
+    {
+        $plan = $this->makeCarePlan();
+        $approval = $this->localGrant($plan, (string) Str::uuid());
+        $attributesBefore = $approval->fresh()->getAttributes();
+        $pages = $failsOnSecondPage
+            ? [$this->validatedPage(['data' => [], 'paging' => ['page_number' => 1, 'total_pages' => 2]]), $this->validatedPage([])]
+            : [$this->validatedPage([])];
+        $this->mockApi()->shouldReceive('getPatientApprovals')->times(count($pages))->andReturn(...$pages);
+
+        try {
+            $this->syncCarePlanApprovals($plan);
+            $this->fail('A malformed page must not be accepted.');
+        } catch (ValidationException) {
+            $this->assertSame($attributesBefore, $approval->fresh()->getAttributes());
+        }
+    }
+
+    public static function incompleteSnapshotPages(): array
+    {
+        return ['first page' => [false], 'later page' => [true]];
+    }
+
+    #[DataProvider('approvalPagingFields')]
+    public function test_complete_empty_snapshot_reconciles_after_all_pages(string $pageField): void
+    {
+        $plan = $this->makeCarePlan();
+        $approval = $this->localGrant($plan, (string) Str::uuid());
+        $api = $this->mockApi();
+        foreach ([1, 2] as $page) {
+            $api->shouldReceive('getPatientApprovals')->once()
+                ->with($plan->person->uuid, Mockery::on(static fn(array $query): bool => $query['page'] === $page))
+                ->andReturnUsing(function () use ($approval, $pageField, $page): EHealthResponse {
+                    $this->assertSame('active', $approval->fresh()->status);
+
+                    return $this->validatedPage(['data' => [], 'paging' => [$pageField => $page, 'total_pages' => 2]]);
+                });
+        }
+
+        $this->syncCarePlanApprovals($plan);
+
+        $this->assertSame('inactive', $approval->fresh()->status);
+    }
+
+    public static function approvalPagingFields(): array
+    {
+        return ['runtime' => ['page_number'], 'documented' => ['page']];
+    }
+
+    public function test_expiration_is_stored_in_the_local_time(): void
+    {
+        $plan = $this->makeCarePlan();
+        $employeeUuid = (string) Str::uuid();
+        $approval = $this->localGrant($plan, $employeeUuid);
+        $remote = ['expires_at' => '2027-01-10T12:00:00Z'] + $this->remoteGrant($plan, $employeeUuid, $approval->uuid);
+        $this->mockApi()->shouldReceive('getPatientApprovals')->once()->andReturn($this->approvalPage([$remote]));
+
+        $this->syncCarePlanApprovals($plan);
+
+        $this->assertSame('2027-01-10 14:00:00', $approval->fresh()->expiresAt->toDateTimeString());
     }
 
     public function test_direct_sync_and_completed_jobs_cannot_restore_terminated_access(): void
@@ -191,6 +254,23 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
             'granted_to' => ['identifier' => ['value' => $employeeUuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'employee']]]]],
             'granted_resources' => [['identifier' => ['value' => $plan->uuid, 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'care_plan']]]]]],
         ];
+    }
+
+    private function mockApi(): MockInterface
+    {
+        $api = $this->mock(ApprovalApi::class);
+        $api->shouldReceive('withToken')->andReturnSelf();
+
+        return $api;
+    }
+
+    private function validatedPage(array $body): EHealthResponse
+    {
+        return new EHealthResponse(
+            new Response(200, [], json_encode((object) $body, JSON_THROW_ON_ERROR)),
+            static fn(EHealthResponse $response): array => new ReflectionMethod(ApprovalApi::class, 'validateApprovalList')
+                ->invoke(new ApprovalApi(), $response),
+        );
     }
 
     private function approvalPage(array $data, int $page = 1, int $totalPages = 1): EHealthResponse

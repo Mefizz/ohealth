@@ -25,13 +25,13 @@ class CarePlanLockedStateTest extends TestCase
     {
         $properties = [
             CarePlanShow::class => [
-                'carePlan',
-                'dictionaries',
+                'carePlanId',
+                'planSubmission',
                 'planSyncBatchId',
-                'remotePlanDetails',
                 'activateAfterSubmission',
             ],
             CarePlanActivityShow::class => [
+                'carePlanId',
                 'activityId',
                 'submissionStates',
             ],

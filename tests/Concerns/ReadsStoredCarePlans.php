@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Concerns;
 
+use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use InvalidArgumentException;
@@ -13,6 +14,46 @@ use InvalidArgumentException;
  */
 trait ReadsStoredCarePlans
 {
+    private const array PLAN_RELATIONS = ['subjectReference.type.coding', 'statusReasonConcept.coding', 'categoryConcept.coding', 'termsOfServiceConcept.coding', 'authorReference.type.coding', 'basedOn.type.coding', 'partOf.type.coding', 'encounterIdentifier.type.coding', 'careManager.type.coding', 'managingOrganization.type.coding', 'effectivePeriod', 'supportingInfoReferences.type.coding', 'contributors.type.coding'];
+
+    /**
+     * Care plan stored with its details.
+     *
+     * @param  int|CarePlan  $id
+     * @return array
+     */
+    protected function storedCarePlanResource(int|CarePlan $id): array
+    {
+        $plan = $id instanceof CarePlan ? $id->loadMissing(self::PLAN_RELATIONS) : CarePlan::with(self::PLAN_RELATIONS)->findOrFail($id);
+        if ($plan->detailsSyncedAt === null) {
+            throw new InvalidArgumentException('Care Plan must be synchronized with its details before use.');
+        }
+        $resource = [
+            'id' => $plan->uuid,
+            'status' => $plan->status,
+            'title' => $plan->title,
+            'intent' => $plan->intent,
+            'context' => $plan->context,
+            'informWith' => $plan->informWith ? ['authMethodId' => $plan->informWith] : null,
+            'statusReason' => MedicalEventsRepository::codeableConcept()->toResource($plan->statusReasonConcept),
+            'description' => $plan->description,
+            'note' => $plan->note,
+            'addresses' => $plan->addresses ?? [],
+            'requisition' => $plan->requisition,
+            'period' => $plan->effectivePeriod ? MedicalEventsRepository::period()->toResource($plan->effectivePeriod) : null,
+            'supportingInfo' => $plan->supportingInfoReferences->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all(),
+            'contributor' => $plan->contributors->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all(),
+        ];
+        foreach (['category' => 'categoryConcept', 'termsOfService' => 'termsOfServiceConcept'] as $field => $relation) {
+            $resource[$field] = MedicalEventsRepository::codeableConcept()->toResource($plan->{$relation});
+        }
+        foreach (['author' => 'authorReference', 'basedOn' => 'basedOn', 'partOf' => 'partOf', 'encounter' => 'encounterIdentifier', 'careManager' => 'careManager', 'managingOrganization' => 'managingOrganization', 'subject' => 'subjectReference'] as $field => $relation) {
+            $resource[$field] = MedicalEventsRepository::identifier()->toReference($plan->{$relation});
+        }
+
+        return array_filter($resource, static fn (mixed $value): bool => $value !== null);
+    }
+
     /**
      * Activity stored with its details.
      *

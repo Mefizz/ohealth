@@ -8,6 +8,7 @@ use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\User;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
@@ -32,6 +33,8 @@ class CarePlanActivityValidationsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Cache::put(MedicalProgramDictionary::KEY, []);
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true);
 
         config(['cipher.api.domain' => 'https://cipher.invalid']);
         \Illuminate\Support\Facades\Cache::put('knedp_certificate_authority', [], 60);

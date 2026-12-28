@@ -2,9 +2,7 @@
 @use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
 @use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 @use(App\Models\CarePlan)
-@use(Carbon\CarbonImmutable)
 @use(Illuminate\Support\Facades\Lang)
-@use('App\Livewire\CarePlan\CarePlanShow')
 @use('App\Enums\CarePlanStatus')
 @use(App\Enums\CarePlanActivityKind)
 
@@ -16,12 +14,12 @@
     :showLegacyMessages="false"
     :personId="$carePlan->person_id"
     :uuid="$carePlan->person?->uuid ?? null"
-    :patientFullName="$carePlan->person?->full_name ?? ''"
+    :patientFullName="$card->patientName ?? ''"
     :hideNavigation="true"
     :title="__('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)"
     :breadcrumbs="[
         ['label' => __('general.home') ?? 'Головна', 'url' => route('dashboard', [legalEntity()])],
-        ['label' => $carePlan->person?->full_name ?? __('care-plan.patient') ?? 'Пацієнт', 'url' => route('persons.care-plans', [legalEntity(), $carePlan->person_id])],
+        ['label' => $card->patientName ?? __('care-plan.patient') ?? 'Пацієнт', 'url' => route('persons.care-plans', [legalEntity(), $carePlan->person_id])],
         ['label' => __('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)]
     ]"
 >
@@ -69,20 +67,6 @@
                 </p>
             @endif
 
-            @php
-                $status = is_array($carePlan->status) ? ($carePlan->status['coding'][0]['code'] ?? ($carePlan->status['text'] ?? '')) : $carePlan->status;
-                $statusEnum = CarePlanStatus::fromStored($status);
-
-                $categoryLabel = $carePlan->categoryConcept?->text;
-                if (!$categoryLabel) {
-                    $categoryCode = is_array($carePlan->category) ? ($carePlan->category['coding'][0]['code'] ?? ($carePlan->category['text'] ?? '')) : $carePlan->category;
-                    $categoryLabel = $dictionaries['care_plan_categories'][$categoryCode] ?? $categoryCode;
-                }
-
-                $intent = 'order'; // In eHealth plans always have intent 'order'
-                $tos = is_array($carePlan->terms_of_service) ? ($carePlan->terms_of_service['coding'][0]['code'] ?? ($carePlan->terms_of_service['text'] ?? '')) : $carePlan->terms_of_service;
-            @endphp
-
             <!-- Tabs Navigation -->
             <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <nav class="-mb-px flex space-x-8" aria-label="Tabs">
@@ -113,7 +97,7 @@
                         <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
                     @endif
 
-                    @if ($this->canManageActivities && in_array(strtolower((string) $status), [CarePlanStatus::ACTIVE->value, 'new', 'pending']))
+                    @if ($this->canManageActivities && in_array($card->status, [CarePlanStatus::ACTIVE, CarePlanStatus::PENDING], true))
                         <div class="relative">
                             <x-buttons.create @click="openDropdown = ! openDropdown" @click.away="openDropdown = false">
                                 {{ __('care-plan.new_prescription') }}
@@ -169,7 +153,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
+                                    value="{{ $card->authorName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label"> {{ __('care-plan.author') ?? 'Автор' }} </label>
@@ -178,7 +162,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
+                                    value="{{ $card->authorName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label"> {{ __('care-plan.managing_doctor') ?? 'Керуючий лікар' }} </label>
@@ -197,7 +181,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->person?->full_name ?? '-' }}"
+                                    value="{{ $card->patientName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -209,7 +193,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->medical_number ?? ($carePlan->encounter_id ? (string)$carePlan->encounter_id : '-') }}"
+                                    value="{{ $card->encounterId ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label">
@@ -230,7 +214,7 @@
                                 <input
                                     type="text"
                                     class="peer input font-mono text-sm"
-                                    value="{{ $carePlan->uuid ?? '-' }}"
+                                    value="{{ $card->uuid ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -240,11 +224,11 @@
 
                             <div class="form-group group flex items-center">
                                 <div class="mt-2.5">
-                                    <span class="{{ $statusEnum === CarePlanStatus::DRAFT ? 'badge-red' : $statusEnum->color() }}">
-                                        {{ CarePlanStatus::labelFor($status) }}
+                                    <span class="{{ $card->status === CarePlanStatus::DRAFT ? 'badge-red' : $card->status->color() }}">
+                                        {{ $card->statusLabel }}
                                     </span>
                                 </div>
-                                <label class="label" title="{{ ($statusEnum !== CarePlanStatus::DRAFT) ? __('ehealth-marking.label') : '' }}">
+                                <label class="label" title="{{ $card->status !== CarePlanStatus::DRAFT ? __('ehealth-marking.label') : '' }}">
                                     {{ __('care-plan.status_in_ehealth') }}
                                 </label>
                             </div>
@@ -252,14 +236,14 @@
 
                         <div class="form-row-2 mt-5">
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $categoryLabel ?: '-' }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->category ?? '-' }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('care-plan.category') }}
                                 </label>
                             </div>
 
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $carePlan->title }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->title }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('care-plan.name_care_plan') }}
                                 </label>
@@ -271,7 +255,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ __('care-plan.assignment') ?? $intent }}"
+                                    value="{{ __('care-plan.assignment') }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -279,19 +263,8 @@
                                 </label>
                             </div>
 
-                            @php
-                                $tosUpper = strtoupper((string) ($tos ?? ''));
-                                $tosMap = [
-                                    'OUTPATIENT' => 'Амбулаторно',
-                                    'INPATIENT' => 'Стаціонарно',
-                                    'FIELD' => 'За місцем перебування пацієнта',
-                                    'COMMUNITY' => 'За місцем проживання/перебування',
-                                ];
-                                $tosLabel = $tosMap[$tosUpper] ?? ($carePlan->care_provision_conditions ?? $tos ?? '-');
-                            @endphp
-
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $tosLabel }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->termsOfService ?? '-' }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('forms.providing_condition') ?? __('care-plan.terms_of_service') }}
                                 </label>
@@ -304,7 +277,7 @@
                                     <input
                                         type="text"
                                         class="datepicker-input with-leading-icon peer input"
-                                        value="{{ $carePlan->period_start?->format(config('app.date_format') ?? 'd.m.Y') ?? '-' }}"
+                                        value="{{ $card->periodStart ?? '-' }}"
                                         readonly
                                     />
                                     <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
@@ -318,7 +291,7 @@
                                     <input
                                         type="text"
                                         class="datepicker-input with-leading-icon peer input"
-                                        value="{{ $carePlan->period_end ? $carePlan->period_end->format(config('app.date_format') ?? 'd.m.Y') : __('care-plan.no_end_date') }}"
+                                        value="{{ $card->periodEnd ?? __('care-plan.no_end_date') }}"
                                         readonly
                                     />
                                     <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
@@ -330,8 +303,8 @@
                     </div>
                 </fieldset>
 
-                @if ($remotePlanDetails)
-                    @include('livewire.care-plan.remote-details', ['record' => $remotePlanDetails])
+                @if ($this->remoteDetails !== null)
+                    @include('livewire.care-plan.remote-details', ['record' => $this->remoteDetails])
                 @endif
 
                 {{-- Condition/Diagnosis --}}
@@ -345,21 +318,10 @@
                         ]"
                         class="mt-4"
                     >
-                        @forelse ($carePlan->addresses ?? [] as $address)
-                            @php
-                                $condId = is_array($address['reference'] ?? null) ? ($address['reference']['identifier']['value'] ?? null) : ($address['reference'] ?? null);
-                                if (str_contains($condId ?? '', '/')) {
-                                    $condId = last(explode('/', $condId));
-                                }
-                                $condition = $addressConditions->get($condId);
-                            @endphp
+                        @forelse ($this->diagnoses as $record)
                             <tr>
-                                <td>
-                                    {{ $condition?->onsetDate ? CarbonImmutable::parse($condition->onsetDate)->format('d.m.Y') : '-' }}
-                                </td>
-                                <td class="index-table-td-primary">
-                                    {{ $condition?->code?->text ?: ($condition?->code?->coding->first()?->code ?? ($address['text'] ?? data_get($address, 'coding.0.code', '-'))) }}
-                                </td>
+                                <td>{{ $record['date'] }}</td>
+                                <td class="index-table-td-primary">{{ $record['name'] }}</td>
                             </tr>
                         @empty
                             <tr>
@@ -376,11 +338,6 @@
                     <legend class="legend">{{ __('care-plan.supporting_information') }}</legend>
 
                     <div class="mt-4 space-y-8">
-                        @php
-                            $episodes = $carePlan->supporting_info['episodes'] ?? [];
-                            $medical_records = $carePlan->supporting_info['medical_records'] ?? [];
-                        @endphp
-
                         <div class="space-y-3">
                             <div class="text-sm font-semibold text-gray-700 dark:text-gray-300">
                                 {{ __('care-plan.episodes') ?? 'Епізоди' }}
@@ -392,14 +349,10 @@
                                 ]"
                                 class="overflow-x-auto"
                             >
-                                @forelse ($episodes as $item)
-                                    @php
-                                        $ref = $item['name'] ?? ($item['reference'] ?? ($item['uuid'] ?? '-'));
-                                        $date = $item['date'] ?? '—';
-                                    @endphp
+                                @forelse ($this->episodes as $record)
                                     <tr>
-                                        <td>{{ $date }}</td>
-                                        <td class="index-table-td-primary">{{ $ref }}</td>
+                                        <td>{{ $record['date'] }}</td>
+                                        <td class="index-table-td-primary">{{ $record['name'] }}</td>
                                     </tr>
                                 @empty
                                     <tr>
@@ -422,14 +375,10 @@
                                 ]"
                                 class="overflow-x-auto"
                             >
-                                @forelse ($medical_records as $item)
-                                    @php
-                                        $ref = $item['name'] ?? ($item['reference'] ?? ($item['uuid'] ?? '-'));
-                                        $date = $item['date'] ?? CarbonImmutable::now()->format('d.m.Y');
-                                    @endphp
+                                @forelse ($this->medicalRecords as $record)
                                     <tr>
-                                        <td>{{ $date }}</td>
-                                        <td class="index-table-td-primary">{{ $ref }}</td>
+                                        <td>{{ $record['date'] }}</td>
+                                        <td class="index-table-td-primary">{{ $record['name'] }}</td>
                                     </tr>
                                 @empty
                                     <tr>
@@ -452,7 +401,7 @@
                             {{ __('care-plan.extended_description') }}
                         </label>
                         <div class="min-h-[90px] rounded-lg border border-gray-100 bg-gray-50 p-4 text-sm whitespace-pre-line text-gray-700 dark:border-gray-600 dark:bg-gray-700/50 dark:text-gray-300">
-                            {{ $carePlan->description ?: __('care-plan.no_description') }}
+                            {{ $card->description ?: __('care-plan.no_description') }}
                         </div>
                     </div>
 
@@ -461,7 +410,7 @@
                             {{ __('care-plan.notes') }}
                         </label>
                         <div class="min-h-[90px] rounded-lg border border-gray-100 bg-gray-50 p-4 text-sm whitespace-pre-line text-gray-700 dark:border-gray-600 dark:bg-gray-700/50 dark:text-gray-300">
-                            {{ $carePlan->note ?: __('care-plan.no_notes') }}
+                            {{ $card->note ?: __('care-plan.no_notes') }}
                         </div>
                     </div>
                 </fieldset>
@@ -473,8 +422,7 @@
                     <livewire:components.submission-status
                         :record-type="CarePlan::class"
                         :record-id="$carePlan->id"
-                        :record-status-label="CarePlanStatus::labelFor($carePlan->status)"
-                        :edit-url="$this->canSignPlan && auth()->user()->can('update', $carePlan) ? route('care-plans.edit', [legalEntity(), $carePlan->id]) : null"
+                        :record-status-label="$card->statusLabel"
                         :key="'plan-submission-' . $carePlan->id . '-' . ($planSubmission['status'] ?? 'draft')"
                     />
                 </div>

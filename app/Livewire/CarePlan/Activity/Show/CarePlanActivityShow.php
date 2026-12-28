@@ -6,23 +6,19 @@ namespace App\Livewire\CarePlan\Activity\Show;
 
 use App\Contracts\SubmittedToEHealth;
 use App\Dto\CarePlanActivity\Card;
-use App\Dto\CarePlanActivity\Ground;
 use App\Dto\CarePlanActivity\PrescriptionRow;
 use App\Dto\CarePlanActivity\ReferralRow;
 use App\Enums\CarePlanActivityKind;
 use App\Enums\JobStatus;
-use App\Enums\ResourceType;
 use App\Livewire\CarePlan\CarePlanComponent;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
-use App\Models\MedicalEvents\Sql\Condition;
-use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
-use App\Models\MedicalEvents\Sql\Observation;
 use App\Repositories\Repository;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Session;
+use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
@@ -42,15 +38,13 @@ class CarePlanActivityShow extends CarePlanComponent
 
     public function mount(CarePlan $carePlan, CarePlanActivity $activity): void
     {
-        $this->bootCarePlan($carePlan);
-
+        $this->carePlanId = $carePlan->id;
         $this->activityId = $activity->id;
         $this->refreshSubmissionStatus();
     }
 
     public function hydrate(): void
     {
-        parent::hydrate();
         $this->refreshSubmissionStatus();
     }
 
@@ -62,7 +56,7 @@ class CarePlanActivityShow extends CarePlanComponent
     #[Computed]
     public function activity(): CarePlanActivity
     {
-        return CarePlanActivity::whereCarePlanId($this->carePlan->id)
+        return CarePlanActivity::whereCarePlanId($this->carePlanId)
             ->with([...CarePlanActivity::DETAIL_RELATIONS, 'author.party'])
             ->findOrFail($this->activityId);
     }
@@ -227,9 +221,13 @@ class CarePlanActivityShow extends CarePlanComponent
         $this->refreshSubmissionStatus();
     }
 
-    protected function renderCarePlan()
+    /**
+     * @return View
+     */
+    public function render(): View
     {
         return view('livewire.care-plan.activity.show.care-plan-activity-show', [
+            'carePlan' => $this->carePlan,
             'activity' => $this->activity,
             'card' => $this->card,
         ]);
@@ -243,22 +241,13 @@ class CarePlanActivityShow extends CarePlanComponent
     #[Computed]
     public function reasonLabels(): array
     {
-        $uuids = array_column($this->card->reasonReferences, 'uuid');
-        $personId = $this->carePlan->personId;
+        $grounds = $this->storedGrounds($this->card->reasonReferences);
 
-        $records = [
-            ResourceType::CONDITION->value => Condition::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code.coding.icd10')->get()->keyBy('uuid'),
-            ResourceType::DIAGNOSTIC_REPORT->value => DiagnosticReport::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get()->keyBy('uuid'),
-            ResourceType::OBSERVATION->value => Observation::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get()->keyBy('uuid'),
-        ];
-
-        return array_map(static function (array $reference) use ($records): string {
-            $record = ($records[$reference['type']] ?? null)?->get($reference['uuid']);
-
-            return $record === null
-                ? $reference['type'] . '/' . $reference['uuid']
-                : objectMapper()->map($record, Ground::class)->name;
-        }, $this->card->reasonReferences);
+        return array_map(
+            static fn(array $reference): string => $grounds[$reference['type']][$reference['uuid']]->name
+                ?? $reference['type'] . '/' . $reference['uuid'],
+            $this->card->reasonReferences,
+        );
     }
 
     /**
@@ -270,7 +259,8 @@ class CarePlanActivityShow extends CarePlanComponent
     public function productLabel(): ?string
     {
         if ($this->card->productUuid === null) {
-            return $this->dictionaries['device_definition_classification_type'][$this->card->productCode ?? ''] ?? $this->card->productCode;
+            return dictionary()->basics()->descriptionAt('device_definition_classification_type', $this->card->productCode, null)
+                ?? $this->card->productCode;
         }
 
         return match ($this->card->kind) {

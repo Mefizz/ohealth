@@ -5,16 +5,22 @@ declare(strict_types=1);
 namespace App\Livewire\Components;
 
 use App\Classes\eHealth\EHealth;
+use App\Enums\CarePlanStatus;
+use App\Enums\Composition\CompositionJobStatus;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
 use App\Jobs\RemoteEHealthLinksProcessing;
+use App\Models\CarePlan;
 use App\Models\EhealthLink;
+use App\Models\MedicalEvents\Sql\CompositionOperation;
+use App\Repositories\MedicalEvents\CompositionOperationRepository;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Reactive;
 use Livewire\Component;
@@ -69,8 +75,13 @@ class SubmissionStatus extends Component
     #[Locked]
     public ?int $carePlanId = null;
 
+    /**
+     * Whether eHealth is processing the care plan or has already processed it.
+     *
+     * @var bool
+     */
     #[Locked]
-    public ?string $carePlanEditUrl = null;
+    public bool $isCarePlanSubmitted = false;
 
     /**
      * @param  string  $recordType
@@ -81,7 +92,7 @@ class SubmissionStatus extends Component
      */
     public function mount(string $recordType, int $recordId, string $recordStatusLabel, ?string $editUrl = null, ?int $compositionOperationId = null): void
     {
-        if ($recordType === \App\Models\CarePlan::class) {
+        if ($recordType === CarePlan::class) {
             $this->carePlanId = $recordId;
             $this->refreshCarePlanSubmission(notifyParent: false);
 
@@ -91,7 +102,7 @@ class SubmissionStatus extends Component
             $this->compositionOperationId = $compositionOperationId;
             $operation = $this->compositionOperation();
             $this->jobId = $operation->remoteJobId;
-            $this->statusLabel = \App\Enums\Composition\CompositionJobStatus::from($operation->status)->label();
+            $this->statusLabel = CompositionJobStatus::from($operation->status)->label();
             $this->editUrl = null;
 
             return;
@@ -126,8 +137,8 @@ class SubmissionStatus extends Component
         }
         if ($this->compositionOperationId !== null) {
             $operation = $this->compositionOperation();
-            app(\App\Repositories\MedicalEvents\CompositionOperationRepository::class)->queue($operation);
-            $this->statusLabel = \App\Enums\Composition\CompositionJobStatus::from($operation->status)->label();
+            app(CompositionOperationRepository::class)->queue($operation);
+            $this->statusLabel = CompositionJobStatus::from($operation->status)->label();
             $this->job = [
                 'id' => $operation->remoteJobId,
                 'status' => $this->statusLabel,
@@ -179,11 +190,23 @@ class SubmissionStatus extends Component
         );
     }
 
+    /**
+     * Care plan of the legal entity the submission belongs to.
+     *
+     * @return CarePlan
+     */
+    #[Computed]
+    public function carePlan(): CarePlan
+    {
+        return CarePlan::readableFor(Auth::user(), legalEntity())
+            ->whereLegalEntityId(legalEntity()->id)
+            ->with('activities')
+            ->findOrFail($this->carePlanId);
+    }
+
     public function render(): View
     {
-        return view('livewire.components.submission-status', [
-            'recordEditUrl' => $this->carePlanId !== null ? $this->carePlanEditUrl : $this->editUrl,
-        ]);
+        return view('livewire.components.submission-status');
     }
 
     public function checkStatus(): void
@@ -193,27 +216,34 @@ class SubmissionStatus extends Component
         }
     }
 
+    /**
+     * Read the last submission of the care plan, then the status it has left the care plan with.
+     *
+     * @param  bool  $notifyParent
+     * @return void
+     */
     protected function refreshCarePlanSubmission(bool $notifyParent = true): void
     {
-        $snapshot = app(\App\Repositories\CarePlanRepository::class)->submissionForDisplay($this->carePlanId);
-        $plan = $snapshot['plan'];
-        abort_unless($plan !== null, 404);
-        $this->authorize('view', $plan);
-        $submission = $snapshot['submission'];
-        $this->statusLabel = JobStatus::tryFrom($submission['status'] ?? '')?->label() ?? \App\Enums\CarePlanStatus::labelFor($plan->status);
-        $this->submissionId = $submission['id'];
-        $this->jobId = $snapshot['jobId'];
-        $canEdit = \App\Enums\CarePlanStatus::fromStored($plan->status) === \App\Enums\CarePlanStatus::DRAFT
-            && !in_array($submission['status'], [JobStatus::PENDING->value, JobStatus::PROCESSING->value, JobStatus::PROCESSED->value], true)
-            && Auth::user()->can('update', $plan);
-        $this->carePlanEditUrl = $canEdit ? route('care-plans.edit', [legalEntity(), $plan->id]) : null;
+        $submission = EhealthLink::whereLinkableType(CarePlan::class)
+            ->whereLinkableId($this->carePlanId)
+            ->whereEntity('job')
+            ->latest('id')
+            ->first();
+        unset($this->carePlan);
+
+        $status = JobStatus::tryFrom($submission?->status ?? '');
+        $this->statusLabel = $status?->label() ?? CarePlanStatus::labelFor($this->carePlan->status);
+        $this->submissionId = $submission?->id;
+        $this->jobId = filled($submission?->href) ? basename($submission->href) : null;
+        $this->isCarePlanSubmitted = in_array($status, [JobStatus::PENDING, JobStatus::PROCESSING, JobStatus::PROCESSED], true);
+
         if ($notifyParent) {
             $this->dispatch('care-plan-submission-status-updated');
         }
     }
 
-    protected function compositionOperation(): \App\Models\MedicalEvents\Sql\CompositionOperation
+    protected function compositionOperation(): CompositionOperation
     {
-        return app(\App\Repositories\MedicalEvents\CompositionOperationRepository::class)->findForStatus($this->compositionOperationId, Auth::user());
+        return app(CompositionOperationRepository::class)->findForStatus($this->compositionOperationId, Auth::user());
     }
 }

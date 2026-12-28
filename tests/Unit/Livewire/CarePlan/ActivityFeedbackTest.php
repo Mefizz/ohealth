@@ -9,6 +9,7 @@ use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Models\CarePlanActivity;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\View\View;
 use Livewire\Attributes\Computed;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -112,12 +113,8 @@ class ActivityFeedbackHarness extends CarePlanActivityShow
         return self::$states;
     }
 
-    protected function renderCarePlan()
+    public function render(): View
     {
-        return <<<'BLADE'
-            <div>
-                <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
-            </div>
-            BLADE;
+        return view()->file(base_path('tests/Fixtures/CarePlan/activity-feedback.blade.php'));
     }
 }

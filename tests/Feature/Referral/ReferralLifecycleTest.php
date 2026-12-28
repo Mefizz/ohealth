@@ -23,9 +23,11 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as ClientResponse;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
@@ -68,6 +70,8 @@ class ReferralLifecycleTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Cache::put(MedicalProgramDictionary::KEY, []);
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true);
         $this->mockBasicDictionaries([
             'SERVICE_REQUEST_PRIORITY' => ['routine' => 'Планове', 'urgent' => 'Ургентне'],
             'device_request_priority' => ['routine' => 'Плановий', 'urgent' => 'Ургентний', 'forced' => 'Примусовий'],

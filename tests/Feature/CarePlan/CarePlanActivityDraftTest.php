@@ -23,9 +23,11 @@ use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
 use App\Repositories\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
@@ -74,6 +76,8 @@ class CarePlanActivityDraftTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        Cache::put(MedicalProgramDictionary::KEY, []);
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true);
 
         app()->setLocale('uk');
         config()->set('ehealth.api.domain', 'https://ehealth.invalid');

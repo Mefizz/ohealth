@@ -268,7 +268,7 @@ class CarePlanAsyncSyncTest extends TestCase
 
         $this->assertSame($resource['title'], $plan->fresh()->title);
         $this->assertSame('completed', $plan->fresh()->status);
-        $this->assertSame($resource['category'], $repository->getResource($plan->fresh())['category']);
+        $this->assertSame($resource['category'], $this->storedCarePlanResource($plan->fresh())['category']);
         $this->assertNotNull($plan->fresh()->detailsSyncedAt);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereUuid($plan->uuid)->count());
     }

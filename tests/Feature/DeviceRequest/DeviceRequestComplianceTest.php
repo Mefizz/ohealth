@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature\DeviceRequest;
 
-use App\Classes\eHealth\Api\CarePlan;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Encounter;
@@ -15,7 +14,6 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Mockery;
 use Tests\TestCase;
 
 class DeviceRequestComplianceTest extends TestCase
@@ -30,38 +28,6 @@ class DeviceRequestComplianceTest extends TestCase
         DB::statement("SET LOCAL TIME ZONE 'UTC'");
         $this->travelTo(CarbonImmutable::parse('2026-10-29 23:30:00', (string) config('app.timezone')));
         $this->person = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-    }
-
-    public function test_plan_details_render_local_references_and_status_reason_without_a_remote_read(): void
-    {
-        $resource = [
-            'requisition' => 'PLAN-1234', 'status' => 'cancelled',
-            'category' => ['coding' => [['system' => 'eHealth/care_plan_categories', 'code' => 'devices']]],
-            'title' => '<script>unsafe</script>', 'period' => ['start' => '2026-10-10'],
-            'encounter' => ['identifier' => ['value' => (string) Str::uuid()]],
-            'supportingInfo' => [['identifier' => ['value' => (string) Str::uuid()]]],
-            'addresses' => [],
-            'statusReason' => ['coding' => [['code' => 'other', 'system' => 'eHealth/care_plan_cancel_reasons']], 'text' => 'Confirmed reason'],
-            'note' => 'Note',
-        ];
-        $plan = new \App\Models\CarePlan(['uuid' => (string) Str::uuid(), 'status' => 'cancelled', 'person_id' => $this->person->id]);
-        $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class)->makePartial();
-        $repository->shouldReceive('getResource')->once()->with($plan)->andReturn($resource);
-        $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
-        $this->mock(CarePlan::class)->shouldNotReceive('getDetails');
-
-        $component = new \App\Livewire\CarePlan\CarePlanShow();
-        $component->carePlan = $plan;
-        new \ReflectionMethod($component, 'refreshDisplayedDetails')->invoke($component);
-        $record = $component->remotePlanDetails;
-        $this->assertSame('PLAN-1234', $record['requisition']);
-        $this->assertSame('Confirmed reason', $record['status_reason']);
-        $this->assertSame([__('care-plan.reference_unavailable')], $record['supporting_info']);
-        $html = view('livewire.care-plan.remote-details', compact('record'))->render();
-        foreach (['PLAN-1234', 'Confirmed reason', __('care-plan.no_end_date'), '&lt;script&gt;'] as $value) {
-            $this->assertStringContainsString($value, $html);
-        }
-        $this->assertStringNotContainsString('<script>', $html);
     }
 
     private function encounter(string $performer, string $end): Encounter

@@ -31,7 +31,7 @@ trait CreatesFhirCarePlans
             }
         }
         $plan = $query->firstOrFail();
-        $resource = Repository::carePlan()->getResource($plan->id);
+        $resource = $this->storedCarePlanResource($plan->id);
         foreach ($expected as $key => $value) {
             $actual = match ($key) {
                 'terms_of_service' => data_get($resource, 'termsOfService.coding.0.code'),

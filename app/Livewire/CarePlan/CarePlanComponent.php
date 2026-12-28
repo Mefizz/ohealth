@@ -4,39 +4,34 @@ declare(strict_types=1);
 
 namespace App\Livewire\CarePlan;
 
+use App\Dto\CarePlanActivity\Ground;
 use App\Enums\CarePlanStatus;
-use App\Enums\JobStatus;
+use App\Enums\ResourceType;
 use App\Jobs\CarePlanFullSync;
 use App\Models\CarePlan;
-use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
-use App\Models\MedicalEvents\Sql\Approval;
-use App\Services\Dictionary\DictionaryManager;
-use Exception;
+use App\Models\MedicalEvents\Sql\Condition;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Observation;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
+/**
+ * Page of a care plan or of its activity.
+ */
 abstract class CarePlanComponent extends Component
 {
-    // Everything the server derives is #[Locked]: it is sent to the browser on every request
-    // and would otherwise come back whatever the client made of it. Only properties bound with
-    // wire:model or entangled with Alpine stay writable.
-
     #[Locked]
-    public CarePlan $carePlan;
-
-    #[Locked]
-    public array $planSubmission = [];
-
-    #[Locked]
-    public array $dictionaries = [];
+    public int $carePlanId;
 
     /**
      * ID of the batch that synchronizes the care plan.
@@ -46,146 +41,53 @@ abstract class CarePlanComponent extends Component
     #[Locked]
     public ?string $planSyncBatchId = null;
 
-    public function hydrate(): void
-    {
-        if (isset($this->carePlan)) {
-            $this->authorize('view', $this->carePlan);
-            $this->carePlan = app(\App\Repositories\CarePlanRepository::class)->findById($this->carePlan->id);
-        }
-    }
-
-    public function getCanManageActivitiesProperty(): bool
-    {
-        return !$this->isTerminalCarePlan && !$this->carePlan->requiresFhirImport()
-            && Auth::user()?->can('manageActivities', $this->carePlan) === true;
-    }
-
-    protected function bootCarePlan(CarePlan $carePlan): void
-    {
-        $this->authorize('view', $carePlan);
-
-        $this->carePlan = app(\App\Repositories\CarePlanRepository::class)->findById($carePlan->id);
-
-        // Basic dictionaries and medical programs come from different eHealth endpoints.
-        // They are loaded separately so a missing optional dictionary cannot leave the
-        // programme dropdowns silently empty.
-        try {
-            $basics = app(DictionaryManager::class)->basics();
-            $this->dictionaries['care_plan_categories'] = $basics->byName('eHealth/care_plan_categories')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['device_definition_classification_type'] = $basics->byName('device_definition_classification_type')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-
-            $this->dictionaries['device_unit'] = $basics->byName('device_unit')
-                ?->asCodeDescription()
-                ?->toArray() ?? [];
-        } catch (Exception $exception) {
-            Log::warning('CarePlanShow: failed to load basic dictionaries: ' . $exception->getMessage());
-        }
-
-        try {
-            $programs = app(DictionaryManager::class)->medicalPrograms();
-            $this->dictionaries['medical_programs'] = $programs
-                ->pluck('name', 'id')
-                ->toArray() ?? [];
-        } catch (Exception $exception) {
-            Log::warning('CarePlanShow: failed to load medical programs: ' . $exception->getMessage());
-        }
-    }
-
     /**
-     * Unsigned local draft that still needs a KEP before it exists in eHealth.
+     * Care plan of the legal entity shown on the page.
+     *
+     * @return CarePlan
      */
-    public function getCanSignPlanProperty(): bool
+    #[Computed]
+    public function carePlan(): CarePlan
     {
-        return $this->carePlanStatusCode() === CarePlanStatus::DRAFT->value
-            && !$this->carePlan->requiresFhirImport()
-            && !in_array($this->planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value, JobStatus::PROCESSED->value], true)
-            && !app(\App\Repositories\CarePlanRepository::class)->hasPendingSubmission($this->carePlan);
+        return CarePlan::readableFor(Auth::user(), legalEntity())
+            ->whereLegalEntityId(legalEntity()->id)
+            ->withPageRelations()
+            ->findOrFail($this->carePlanId);
     }
 
     /**
-     * Signed in eHealth, still `new`, and the current doctor has no confirmed approval yet.
-     */
-    public function getCanRequestPatientApprovalProperty(): bool
-    {
-        return filled($this->carePlan->uuid)
-            && !$this->isTerminalCarePlan
-            && !$this->isInpatientPlanOfCurrentOrganization
-            && !$this->carePlan->requiresFhirImport()
-            && $this->carePlanStatusCode() === CarePlanStatus::PENDING->value
-            && !in_array($this->planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true)
-            && !$this->hasGrantedApprovalForCurrentDoctor
-            && !app(\App\Repositories\CarePlanRepository::class)->hasPendingSubmission($this->carePlan);
-    }
-
-    public function getIsInpatientPlanOfCurrentOrganizationProperty(): bool
-    {
-        return $this->carePlan->isInpatientOf(legalEntity());
-    }
-
-    public function getCanRequestInpatientAccessProperty(): bool
-    {
-        return $this->isInpatientPlanOfCurrentOrganization
-            && !$this->isTerminalCarePlan
-            && in_array($this->carePlanStatusCode(), [CarePlanStatus::PENDING->value, CarePlanStatus::ACTIVE->value], true)
-            && !$this->carePlan->requiresFhirImport()
-            && !$this->hasGrantedApprovalForCurrentDoctor
-            && !$this->isInpatientAccessPending
-            && !app(\App\Repositories\CarePlanRepository::class)->hasPendingSubmission($this->carePlan);
-    }
-
-    /**
-     * Whether the queue is still getting the access to the inpatient care plan for the current doctor.
+     * Whether the user can add activities to the care plan and close them.
      *
      * @return bool
      */
-    public function getIsInpatientAccessPendingProperty(): bool
+    #[Computed]
+    public function canManageActivities(): bool
     {
-        $approval = $this->carePlan->approvals
-            ->sortByDesc('id')
-            ->first(fn(Approval $approval): bool => $approval->grantedTo?->value === $this->currentCarePlanEmployee()?->uuid);
-
-        return $approval?->inpatientAccessStatus() === JobStatus::PENDING;
+        return !$this->carePlan->requiresFhirImport()
+            && Auth::user()->getCarePlanWriterEmployee() !== null
+            && CarePlan::whereKey($this->carePlanId)->activitiesManageableBy(Auth::user(), legalEntity())->exists();
     }
 
-    public function getHasGrantedApprovalForCurrentDoctorProperty(): bool
+    /**
+     * Whether the care plan is finished and can no longer be changed.
+     *
+     * @return bool
+     */
+    #[Computed]
+    public function isTerminalCarePlan(): bool
     {
-        return $this->carePlan->hasGrantedApprovalForEmployeeUuid(
-            $this->currentCarePlanEmployee()?->uuid
-        );
+        return CarePlanStatus::fromStored($this->carePlan->status)->isTerminal();
     }
 
+    /**
+     * Show the care plan with the changed approvals.
+     *
+     * @return void
+     */
     #[On('care-plan-approvals-changed')]
     public function onCarePlanApprovalsChanged(): void
     {
         $this->refreshCarePlan();
-    }
-
-    protected function currentCarePlanEmployee(): ?Employee
-    {
-        $user = Auth::user();
-        if ($user === null) {
-            return null;
-        }
-
-        $termsOfService = $this->carePlan->termsOfServiceCode();
-
-        return $user->getCarePlanWriterEmployee(is_string($termsOfService) ? $termsOfService : null)
-            ?? $user->activeDoctorEmployee();
-    }
-
-    protected function carePlanStatusCode(): string
-    {
-        return CarePlanStatus::normalize($this->carePlan->status);
-    }
-
-    public function getIsTerminalCarePlanProperty(): bool
-    {
-        return CarePlanStatus::fromStored($this->carePlan->status)->isTerminal();
     }
 
     /**
@@ -253,9 +155,9 @@ abstract class CarePlanComponent extends Component
         $this->planSyncBatchId = null;
         $this->refreshCarePlan();
         $this->dispatch('refreshApprovals');
-        if ($batch !== null && (int) Cache::get('care-plan-sync-denied:'.$batch->id, 0) > 0) {
+        if ($batch !== null && (int) Cache::get('care-plan-sync-denied:' . $batch->id, 0) > 0) {
             Session::flash('warning', __('care-plan.sync_partial_access', [
-                'count' => (int) Cache::get('care-plan-sync-denied:'.$batch->id, 0),
+                'count' => (int) Cache::get('care-plan-sync-denied:' . $batch->id, 0),
             ]));
 
             return;
@@ -266,16 +168,37 @@ abstract class CarePlanComponent extends Component
         );
     }
 
+    /**
+     * Stored medical records of the patient the references point to, by their types and UUIDs.
+     *
+     * @param  list<array{uuid: string, type: string}>  $references
+     * @return array<string, array<string, Ground>>
+     */
+    protected function storedGrounds(array $references): array
+    {
+        $personId = $this->carePlan->personId;
+        $uuids = array_column($references, 'uuid');
+
+        return array_map(
+            static fn(Collection $records): array => $records
+                ->map(static fn(Model $record): Ground => objectMapper()->map($record, Ground::class))
+                ->keyBy('uuid')
+                ->all(),
+            [
+                ResourceType::CONDITION->value => Condition::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code.coding.icd10')->get(),
+                ResourceType::DIAGNOSTIC_REPORT->value => DiagnosticReport::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get(),
+                ResourceType::OBSERVATION->value => Observation::wherePersonId($personId)->whereIn('uuid', $uuids)->with('code')->get(),
+            ],
+        );
+    }
+
+    /**
+     * Read the care plan again after it was changed.
+     *
+     * @return void
+     */
     protected function refreshCarePlan(): void
     {
-        $this->carePlan = app(\App\Repositories\CarePlanRepository::class)->findById($this->carePlan->id);
-        unset($this->canManageActivities, $this->hasGrantedApprovalForCurrentDoctor, $this->canRequestPatientApproval, $this->canRequestInpatientAccess, $this->isInpatientAccessPending);
+        unset($this->carePlan, $this->canManageActivities, $this->isTerminalCarePlan);
     }
-
-    public function render()
-    {
-        return $this->renderCarePlan();
-    }
-
-    abstract protected function renderCarePlan();
 }

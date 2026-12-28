@@ -146,7 +146,7 @@ class CarePlanRegistryQualityTest extends TestCase
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
                 ->set('filterCompleteness', 'all')->assertSee($expected[0])->assertSee($expected[1]);
         }
-        $this->assertSame($resource['id'], $repository->getResource($plan)['title']);
+        $this->assertSame($resource['id'], $this->storedCarePlanResource($plan)['title']);
         $this->assertSame($uuid, CarePlan::whereUuid($uuid)->firstOrFail()->title);
         $this->assertSame(__('care-plan.care_plan'), (new CarePlan(['title' => $uuid]))->displayTitle());
         $this->assertSame('Clinical title', (new CarePlan(['title' => 'Clinical title']))->displayTitle());

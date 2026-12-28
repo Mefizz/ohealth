@@ -269,6 +269,32 @@ class CarePlan extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Load the records shown on the pages of the care plan and of its activities.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function withPageRelations(Builder $query): Builder
+    {
+        return $query->with([
+            'person.names',
+            'author.party',
+            'categoryConcept.coding',
+            'termsOfServiceConcept.coding',
+            'statusReasonConcept.coding',
+            'managingOrganization',
+            'encounterIdentifier',
+            'effectivePeriod',
+            'supportingInfoReferences.type.coding',
+            'approvals.grantedTo',
+            'activities.kindConcept.coding',
+            'activities.quantityQuantity',
+            'activities.scheduledPeriod',
+        ]);
+    }
+
+    /**
      * Order for the lists: the complete care plans first, then by the status, from the active to the finished ones,
      * and by the start, from the latest.
      *
@@ -490,6 +516,16 @@ class CarePlan extends Model implements SubmittedToEHealth
     public function isInpatientOf(LegalEntity $legalEntity): bool
     {
         return $this->termsOfServiceCode() === CarePlanTermsOfService::INPATIENT->value && $this->isManagedBy($legalEntity);
+    }
+
+    /**
+     * Whether eHealth has not returned the result of the last submission yet.
+     *
+     * @return bool
+     */
+    public function isSubmissionPending(): bool
+    {
+        return $this->ehealthLinks()->whereStatus(JobStatus::PENDING->value)->exists();
     }
 
     public function requiresFhirImport(): bool

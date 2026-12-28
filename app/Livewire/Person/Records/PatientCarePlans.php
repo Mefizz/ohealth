@@ -4,16 +4,17 @@ declare(strict_types=1);
 
 namespace App\Livewire\Person\Records;
 
+use App\Dto\CarePlan\RegistryRow;
 use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanCompletenessFilter;
 use App\Jobs\CarePlanFullSync;
+use App\Models\CarePlan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 
-use App\Repositories\Repository;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Session;
 use Throwable;
@@ -65,14 +66,17 @@ class PatientCarePlans extends BasePatientComponent
      */
     public function loadCarePlans(): void
     {
-        $this->carePlans = Repository::carePlan()->patientListing($this->personId, [
-            'name' => $this->filterName,
-            'status' => $this->filterStatus,
-            'completeness' => $this->filterCompleteness,
-            'encounter_id' => $this->filterEncounterId,
-            'start_date' => $this->filterStartDateRange,
-            'end_date' => $this->filterEndDateRange,
-        ], (int) legalEntity()->id);
+        $this->carePlans = CarePlan::wherePersonId($this->personId)
+            ->whereLegalEntityId(legalEntity()->id)
+            ->filterByStatus($this->filterStatus)
+            ->filterByCompleteness($this->filterCompleteness)
+            ->filterByText($this->filterName, $this->filterEncounterId)
+            ->filterByPeriod($this->filterStartDateRange, $this->filterEndDateRange)
+            ->withListRelations()
+            ->orderedForList()
+            ->get()
+            ->map(static fn(CarePlan $carePlan): array => (array) objectMapper()->map($carePlan, RegistryRow::class))
+            ->all();
     }
 
     private function runningSyncBatchId(): ?string

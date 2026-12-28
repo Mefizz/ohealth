@@ -71,10 +71,6 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $resource['title'] = 'Canonical plan';
         $repository = app(CarePlanRepository::class);
         $canonical = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
-        $ids = [$legacy->id, $draft->id, $canonical->id];
-
-        $this->assertEqualsCanonicalizing($ids, $repository->getByPersonId($person->id, legalEntityId: $legalEntity->id)->modelKeys());
-        $this->assertEqualsCanonicalizing($ids, $repository->listing($legalEntity->id, [])->modelKeys());
 
         foreach ([PatientCarePlans::class, CarePlanIndex::class] as $componentClass) {
             $component = Livewire::test($componentClass, ['legalEntity' => $legalEntity, 'personId' => $person->id])

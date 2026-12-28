@@ -79,7 +79,6 @@ use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
-use App\Repositories\Repository;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -308,7 +307,7 @@ Route::middleware(['auth:ehealth', 'verified'])->group(function () {
                 ->name('care-plans.create')
                 ->can('create', App\Models\CarePlan::class);
             $redirectEncounterCarePlan = static function (LegalEntity $legalEntity, Encounter $encounter) {
-                $person = Repository::carePlan()->findPatient((int) $encounter->person_id) ?? abort(404);
+                $person = Person::findOrFail((int) $encounter->person_id);
                 Illuminate\Support\Facades\Gate::authorize('view', [$encounter, $person]);
 
                 return redirect()->route('persons.encounters.care-plans.create', ['legalEntity' => $legalEntity, 'person' => $person, 'encounter' => $encounter]);

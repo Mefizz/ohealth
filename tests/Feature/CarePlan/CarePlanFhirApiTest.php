@@ -21,6 +21,7 @@ use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Jobs\CarePlanFullSync;
 use App\Models\LegalEntity;
+use App\Models\Person\Person;
 
 class CarePlanFhirApiTest extends TestCase
 {
@@ -151,7 +152,6 @@ class CarePlanFhirApiTest extends TestCase
         $activities->shouldReceive('getSummary')->once()->with('patient-test', $plan['id'], ['page' => 1])->andReturn($empty);
         $this->instance(ActivityApi::class, $activities);
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class);
-        $repository->shouldReceive('resolvePatientContext')->once()->andReturn(['id' => 1, 'uuid' => 'patient-test']);
         $repository->shouldReceive('syncWithActivities')->once()->with(
             $planDetails,
             Mockery::on(static fn (CarePlanActivityGetMany $activities): bool => $activities->isEmpty()),
@@ -170,6 +170,11 @@ class CarePlanFhirApiTest extends TestCase
                 $this->patientUuid = 'patient-test';
                 $this->token = 'queue-token';
                 $this->processResponse($response);
+            }
+
+            protected function findSyncedPatient(?int $personId, ?string $patientUuid): Person
+            {
+                return (new Person())->forceFill(['id' => $personId, 'uuid' => $patientUuid]);
             }
         };
 

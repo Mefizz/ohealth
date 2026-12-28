@@ -4,15 +4,11 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
-use App\Repositories\Repository;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Dto\CarePlan\Model as CarePlanData;
 use App\Dto\CarePlan\ModelProcessed as CarePlanProcessedData;
-use App\Enums\CarePlanStatusFilter;
-use App\Enums\CarePlanCompletenessFilter;
-use Illuminate\Database\Eloquent\Builder;
 use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Enums\JobStatus;
 use App\Models\EhealthLink;
@@ -40,9 +36,6 @@ use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Observation;
-use App\Enums\User\Role;
-use App\Models\User;
-use App\Models\Declaration;
 
 class CarePlanRepository extends MedicalEventsBaseRepository
 {
@@ -159,7 +152,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /** Compatibility projection for the existing UI; the historical columns are not written. */
-    private function present(CarePlan $plan, bool $forListing = false): CarePlan
+    private function present(CarePlan $plan): CarePlan
     {
         if ($plan->detailsSyncedAt === null) {
             return $plan;
@@ -182,7 +175,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             ],
         ]);
         $plan->syncOriginal();
-        if (!$forListing && $plan->relationLoaded('activities')) {
+        if ($plan->relationLoaded('activities')) {
             $repository = Repository::carePlanActivity();
             $plan->setRelation('activities', $plan->activities->map(fn ($activity) => $repository->presentForUi($activity)));
         }
@@ -216,17 +209,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
 
         return Condition::wherePersonId($plan->personId)
             ->whereIn('uuid', $uuids)->with('code.coding')->get()->keyBy('uuid');
-    }
-
-    public function resolvePatientContext(?int $personId, ?string $patientUuid): array
-    {
-        $query = Person::query();
-        $person = $personId === null ? $query->whereUuid($patientUuid)->firstOrFail() : $query->findOrFail($personId);
-        if ($patientUuid !== null && $person->uuid !== $patientUuid) {
-            throw new InvalidArgumentException('Patient identity does not match the synchronization context.');
-        }
-
-        return ['id' => $person->id, 'uuid' => $person->uuid];
     }
 
     /**
@@ -317,38 +299,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return array_filter($resource, static fn (mixed $value): bool => $value !== null);
     }
 
-    public function getByPersonId(int $personId, array $filters = [], ?int $legalEntityId = null): Collection
-    {
-        $query = CarePlan::wherePersonId($personId)
-            ->with($this->uiRelations());
-        if ($legalEntityId !== null) {
-            $query->whereLegalEntityId($legalEntityId);
-        }
-
-        $this->filterCompleteness($query, $filters['completeness'] ?? CarePlanCompletenessFilter::ALL->value);
-
-        if (!empty($filters['name'])) {
-            $query->where('title', 'like', "%{$filters['name']}%");
-        }
-
-        $this->filterStatus($query, $filters['status'] ?? CarePlanStatusFilter::ALL->value);
-
-        if (!empty($filters['start_date'])) {
-            $query->whereHas('effectivePeriod', fn ($period) => $period->where('start', '>=', CarbonImmutable::parse($filters['start_date'], config('app.timezone'))->startOfDay()->utc()));
-        }
-
-        if (!empty($filters['end_date'])) {
-            $query->whereHas('effectivePeriod', fn ($period) => $period->where('end', '<=', CarbonImmutable::parse($filters['end_date'], config('app.timezone'))->setTime(23, 59, 59)->utc()));
-        }
-
-        if (!empty($filters['encounter_id'])) {
-            $castType = $query->getConnection()->getDriverName() === 'mysql' ? 'CHAR' : 'TEXT';
-            $query->whereRaw('CAST(encounter_id AS '.$castType.') LIKE ?', ['%'.$filters['encounter_id'].'%']);
-        }
-
-        return $this->orderForDisplay($query)->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
-    }
-
     public function findById(int $id): ?CarePlan
     {
         $plan = CarePlan::with($this->uiRelations())->find($id);
@@ -368,28 +318,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             'submission' => $submission,
             'jobId' => filled($link?->href) ? basename($link->href) : null,
         ];
-    }
-
-    /** Persist display values in Livewire without rehydrating Eloquent records on each poll. */
-    public function patientListing(int $personId, array $filters, int $legalEntityId): array
-    {
-        return $this->getByPersonId($personId, $filters, $legalEntityId)->map(fn (CarePlan $plan): array => [
-            'id' => $plan->id,
-            'title' => $plan->displayTitle(),
-            'status' => $plan->status,
-            'requiresFhirImport' => $plan->requiresFhirImport(),
-            'createdAt' => $plan->createdAt?->format(config('app.date_format')) ?? '-',
-            'periodStart' => $plan->periodStart?->format(config('app.date_format')) ?? '-',
-            'periodEnd' => $plan->periodEnd?->format(config('app.date_format')) ?? '-',
-            'authorName' => $plan->authorName,
-            'careProvisionConditions' => $plan->careProvisionConditions,
-            'medicalCondition' => $plan->medicalCondition,
-            'extendedDescription' => $plan->extendedDescription,
-            'additionalInfo' => $plan->additionalInfo,
-            'notes' => $plan->notes,
-            'ehealthId' => $plan->ehealthId,
-            'episodeUuid' => $this->episodeUuid($plan) ?? '-',
-        ])->all();
     }
 
     public function availableGrounds(int $personId): array
@@ -464,11 +392,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return $encounter;
     }
 
-    public function findPatient(int $id): ?Person
-    {
-        return Person::with(['names', 'declarations' => fn ($query) => $query->active()->latest()->take(1)])->find($id);
-    }
-
     private function mergedEncounterIsEligible(Encounter $encounter, Person $person): bool
     {
         return legalEntity()?->uuid !== null
@@ -524,106 +447,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
 
         return $data;
-    }
-
-    public function patientsForSync(int $legalEntityId, User $user): Collection
-    {
-        $query = Declaration::active()->filterByLegalEntityId($legalEntityId);
-        if (!$user->hasAllowedRole(Role::OWNER)) {
-            $employeeIds = $user->party->employees()->whereLegalEntityId($legalEntityId)->pluck('id')->all();
-            $query->forEmployees($employeeIds);
-        }
-        $ids = $query->pluck('person_id')->merge(CarePlan::whereLegalEntityId($legalEntityId)->pluck('person_id'))->unique()->all();
-
-        return Person::whereIn('id', $ids)->get();
-    }
-
-    public function listing(int $legalEntityId, array $filters): Collection
-    {
-        $query = CarePlan::whereLegalEntityId($legalEntityId)->with($this->uiRelations());
-        $this->filterCompleteness($query, $filters['completeness'] ?? CarePlanCompletenessFilter::ALL->value);
-        $this->filterStatus($query, $filters['status'] ?? CarePlanStatusFilter::ALL->value);
-        foreach (['title' => 'name', 'requisition' => 'requisition'] as $column => $filter) {
-            if (!empty($filters[$filter])) {
-                $query->whereLike($column, '%'.$filters[$filter].'%');
-            }
-        }
-        if (!empty($filters['encounterId'])) {
-            $castType = $query->getConnection()->getDriverName() === 'mysql' ? 'CHAR' : 'TEXT';
-            $query->whereRaw('CAST(encounter_id AS '.$castType.') LIKE ?', ['%'.$filters['encounterId'].'%']);
-        }
-        foreach (['start' => 'startDate', 'end' => 'endDate'] as $boundary => $field) {
-            if (!empty($filters[$field])) {
-                $date = CarbonImmutable::parse($filters[$field], config('app.timezone'));
-                $date = $boundary === 'start' ? $date->startOfDay() : $date->endOfDay();
-                $query->whereHas('effectivePeriod', fn ($period) => $period->where($boundary, $boundary === 'start' ? '>=' : '<=', $date->utc()));
-            }
-        }
-
-        return $this->orderForDisplay($query)->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
-    }
-
-    private function filterStatus(Builder $query, string $status): void
-    {
-        if ($status === CarePlanStatusFilter::CURRENT->value) {
-            $query->whereRaw('LOWER(status) IN (?, ?, ?, ?)', [
-                CarePlanStatus::ACTIVE->value,
-                CarePlanStatus::PENDING->value,
-                CarePlanStatus::DRAFT->value,
-                CarePlanStatus::ON_HOLD->value,
-            ]);
-        } elseif ($status !== '') {
-            $query->whereRaw('LOWER(status) = ?', [CarePlanStatus::normalize($status)]);
-        }
-    }
-
-    public function approvalQuery(int $personId, int $legalEntityId): Builder
-    {
-        return CarePlan::wherePersonId($personId)->whereLegalEntityId($legalEntityId)->whereNotNull('uuid');
-    }
-
-    public function incompleteApprovalUuids(int $personId, int $legalEntityId): array
-    {
-        $query = $this->approvalQuery($personId, $legalEntityId);
-        $this->filterCompleteness($query, CarePlanCompletenessFilter::INCOMPLETE->value);
-
-        return $query->pluck('uuid')->unique()->values()->all();
-    }
-
-    private function filterCompleteness(Builder $query, string $completeness): void
-    {
-        if ($completeness === CarePlanCompletenessFilter::COMPLETE->value) {
-            $query->where(static fn (Builder $plans) => $plans
-                ->whereRaw('LOWER(status) = ?', [CarePlanStatus::DRAFT->value])
-                ->orWhere(static fn (Builder $complete) => $complete->whereNotNull('details_synced_at')
-                    ->whereDoesntHave('activities', static fn (Builder $activities) => $activities->whereNull('details_synced_at'))));
-        } elseif ($completeness === CarePlanCompletenessFilter::INCOMPLETE->value) {
-            $query->whereRaw('LOWER(status) <> ?', [CarePlanStatus::DRAFT->value])
-                ->where(static fn (Builder $plans) => $plans->whereNull('details_synced_at')
-                    ->orWhereHas('activities', static fn (Builder $activities) => $activities->whereNull('details_synced_at')));
-        }
-    }
-
-    private function orderForDisplay(Builder $query): Builder
-    {
-        return $query->orderByRaw("CASE
-                WHEN LOWER(care_plans.status) = 'draft' THEN 0
-                WHEN care_plans.details_synced_at IS NULL OR EXISTS (
-                    SELECT 1 FROM care_plan_activities
-                    WHERE care_plan_activities.care_plan_id = care_plans.id AND care_plan_activities.details_synced_at IS NULL
-                ) THEN 1 ELSE 0 END")
-            ->orderByRaw("CASE LOWER(care_plans.status) WHEN 'active' THEN 0 WHEN 'new' THEN 1 WHEN 'draft' THEN 2 WHEN 'on-hold' THEN 3
-                WHEN 'cancelled' THEN 5 WHEN 'canceled' THEN 5 WHEN 'completed' THEN 5 WHEN 'terminated' THEN 5
-                WHEN 'revoked' THEN 5 WHEN 'entered-in-error' THEN 5 ELSE 4 END")
-            ->orderByRaw('COALESCE((SELECT start FROM periods WHERE periodable_id = care_plans.id AND periodable_type = ? LIMIT 1), care_plans.created_at) DESC', [(new CarePlan())->getMorphClass()])
-            ->orderByDesc('care_plans.created_at')->orderByDesc('care_plans.id');
-    }
-
-    public function episodeUuid(CarePlan $plan): ?string
-    {
-        $plan->loadMissing('encounter.episode');
-
-        return $plan->encounter?->episode?->value;
     }
 
     public function displayedDetails(CarePlan $plan, array $dictionaries): array

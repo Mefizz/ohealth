@@ -45,7 +45,6 @@ class CarePlanRegistryQualityTest extends TestCase
     public function test_both_lists_prioritize_complete_active_plans_and_allow_incomplete_records_to_be_found(): void
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
-        $repository = Repository::carePlan();
         $ids = [];
         foreach (['active', 'new', 'draft', 'on-hold', 'terminated'] as $status) {
             $resource = $this->resource();
@@ -60,10 +59,10 @@ class CarePlanRegistryQualityTest extends TestCase
             'uuid' => (string) Str::uuid(), 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
             'status' => 'active', 'title' => 'Summary only', 'created_at' => now()->addDay(),
         ]);
-        $this->assertSame($ids, $repository->listing($legalEntity->id, ['completeness' => 'complete'])->modelKeys());
-        $all = $repository->getByPersonId($person->id, legalEntityId: $legalEntity->id)->modelKeys();
+        $this->assertSame($ids, CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('complete')->orderedForList()->get()->modelKeys());
+        $all = CarePlan::wherePersonId($person->id)->orderedForList()->get()->modelKeys();
         $this->assertSame($ids, array_slice($all, 0, count($ids)));
-        $this->assertEqualsCanonicalizing([$partial->id, $legacy->id], $repository->listing($legalEntity->id, ['completeness' => 'incomplete'])->modelKeys());
+        $this->assertEqualsCanonicalizing([$partial->id, $legacy->id], CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('incomplete')->get()->modelKeys());
 
         foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
@@ -83,7 +82,6 @@ class CarePlanRegistryQualityTest extends TestCase
     public function test_local_drafts_never_appear_as_requiring_remote_details_in_either_list(): void
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
-        $repository = Repository::carePlan();
         $drafts = [
             CarePlan::forceCreate([
                 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
@@ -101,8 +99,8 @@ class CarePlanRegistryQualityTest extends TestCase
             'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
             'uuid' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Needs remote details',
         ]);
-        $this->assertEqualsCanonicalizing(array_map(static fn (CarePlan $plan): int => $plan->id, $drafts), $repository->listing($legalEntity->id, ['completeness' => 'complete'])->modelKeys());
-        $this->assertSame([$incomplete->id], $repository->listing($legalEntity->id, ['completeness' => 'incomplete'])->modelKeys());
+        $this->assertEqualsCanonicalizing(array_map(static fn (CarePlan $plan): int => $plan->id, $drafts), CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('complete')->orderedForList()->get()->modelKeys());
+        $this->assertSame([$incomplete->id], CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('incomplete')->get()->modelKeys());
         foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
                 ->assertSee('Local draft draft')->assertSee('Local draft DRAFT')->assertDontSee('Needs remote details')
@@ -138,7 +136,7 @@ class CarePlanRegistryQualityTest extends TestCase
         $resource['title'] = $resource['id'];
         $resource['requisition'] = '4321-8765-2109-6543';
         $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
-        $displayTitles = array_column($repository->patientListing($person->id, ['completeness' => 'all'], $legalEntity->id), 'title');
+        $displayTitles = CarePlan::wherePersonId($person->id)->get()->map(static fn(CarePlan $carePlan): string => $carePlan->displayTitle())->all();
         $expected = [
             __('care-plan.care_plan_with_number', ['number' => '1234-5678-9012-3456']),
             __('care-plan.care_plan_with_number', ['number' => '4321-8765-2109-6543']),
@@ -153,6 +151,41 @@ class CarePlanRegistryQualityTest extends TestCase
         $this->assertSame(__('care-plan.care_plan'), (new CarePlan(['title' => $uuid]))->displayTitle());
         $this->assertSame('Clinical title', (new CarePlan(['title' => 'Clinical title']))->displayTitle());
         Http::assertNothingSent();
+    }
+
+    public function test_period_is_shown_and_filtered_by_the_local_dates_in_both_lists(): void
+    {
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
+        $resource = $this->resource();
+        $resource['title'] = 'Local midnight';
+        $resource['period'] = ['start' => '2026-11-09T22:00:00Z', 'end' => '2026-12-31T21:59:59Z'];
+        $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+
+        foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
+            Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
+                ->assertSee('10.11.2026')->assertSee('31.12.2026')->assertDontSee('09.11.2026')
+                ->set('filterStartDateRange', '10.11.2026')->set('filterEndDateRange', '31.12.2026')->call('search')
+                ->assertSee('Local midnight')
+                ->set('filterStartDateRange', '11.11.2026')->call('search')
+                ->assertDontSee('Local midnight');
+        }
+    }
+
+    public function test_only_care_plans_whose_period_has_not_ended_accept_requests(): void
+    {
+        $this->travelTo('2026-11-10 12:00:00');
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
+        $accepts = function (?string $end) use ($person, $legalEntity): bool {
+            $resource = array_replace($this->resource(), ['id' => (string) Str::uuid(), 'status' => 'active']);
+            $resource['period'] = ['start' => '2026-10-01T10:00:00Z', 'end' => $end];
+            $carePlan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+
+            return CarePlan::whereKey($carePlan->id)->openForRequests()->exists();
+        };
+
+        $this->assertTrue($accepts(null));
+        $this->assertTrue($accepts('2026-11-10T21:59:59Z'));
+        $this->assertFalse($accepts('2026-11-09T21:59:59Z'));
     }
 
     public function test_recipient_can_revoke_without_care_plan_write_permission_and_sees_confirmed_result(): void

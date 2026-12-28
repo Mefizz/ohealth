@@ -180,10 +180,10 @@ class CarePlanFullSync extends PatientEHealthJob
             if ($validatedData->get('id') !== $this->resourceUuid) {
                 throw ValidationException::withMessages(['id' => 'Care Plan details do not match the requested resource.']);
             }
-            $patient = Repository::carePlan()->resolvePatientContext($this->personId, $this->patientUuid);
+            $patient = $this->findSyncedPatient($this->personId, $this->patientUuid);
             try {
-                $activities = $this->fetchAllActivityResources($patient['uuid'], $this->resourceUuid, token: $this->token);
-                $plan = Repository::carePlan()->syncWithActivities($validatedData, $activities, $patient['id'], $this->legalEntity->id);
+                $activities = $this->fetchAllActivityResources($patient->uuid, $this->resourceUuid, token: $this->token);
+                $plan = Repository::carePlan()->syncWithActivities($validatedData, $activities, $patient->id, $this->legalEntity->id);
                 if ((($this->batch()?->options ?? []) + $this->patientContext)['care_plan_approvals'] ?? false) {
                     MedicalEventsRepository::approval()->syncApprovals(
                         $plan,
@@ -196,7 +196,7 @@ class CarePlanFullSync extends PatientEHealthJob
                 if ($exception->getCode() !== 403) {
                     throw $exception;
                 }
-                Repository::carePlan()->sync($validatedData, $patient['id'], $this->legalEntity->id);
+                Repository::carePlan()->sync($validatedData, $patient->id, $this->legalEntity->id);
                 $key = 'care-plan-sync-denied:'.$this->batch()->id;
                 Cache::add($key, 0, now()->addDay());
                 Cache::increment($key);

@@ -324,7 +324,8 @@ class CarePlanLifecycleTest extends TestCase
         $this->assertSame('draft', $carePlan->status);
         $this->assertSame('PENDING', $submission->status);
         \App\Jobs\RemoteEHealthLinksProcessing::finishSubmission($submission, [
-            'status' => 'processed', 'result' => ['id' => $carePlanUuid, 'status' => 'active'],
+            'status' => 'processed',
+            'result' => $this->carePlanDetails([...Repository::carePlan()->getResource($carePlan->id), 'status' => 'active']),
         ], $this->user);
         $carePlan->refresh();
         $this->grantCarePlanWriteApproval($carePlan, $this->employee);
@@ -486,7 +487,8 @@ class CarePlanLifecycleTest extends TestCase
         $submission = $submitted->ehealthLinks()->latest('id')->firstOrFail();
         $this->assertSame('PENDING', $submission->status);
         \App\Jobs\RemoteEHealthLinksProcessing::finishSubmission($submission, [
-            'status' => 'processed', 'result' => ['id' => $carePlanUuid, 'status' => 'active'],
+            'status' => 'processed',
+            'result' => $this->carePlanDetails([...Repository::carePlan()->getResource($submitted->id), 'status' => 'active']),
         ], $this->user);
 
         // Check signed Care Plan is in DB with all fields persisted locally

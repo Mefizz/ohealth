@@ -15,6 +15,8 @@ use App\Contracts\SubmittedToEHealth;
 use App\Core\EHealthJob;
 use App\Dto\Approval\EhealthCreate as ApprovalCreateData;
 use App\Dto\Approval\ModelRequest as ApprovalRequestData;
+use App\Dto\CarePlan\ModelProcessed as CarePlanProcessedData;
+use App\Dto\CarePlanActivity\ModelProcessed as CarePlanActivityProcessedData;
 use App\Dto\DeviceRequest\Model as DeviceRequestData;
 use App\Dto\Episode\ModelCancel as EpisodeCancelData;
 use App\Dto\Episode\ModelClose as EpisodeCloseData;
@@ -47,6 +49,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Queue\Middleware\RateLimited;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
@@ -170,15 +173,11 @@ class RemoteEHealthLinksProcessing extends EHealthJob
         [$signedStatus, $processedMessage, $rejectedMessage] = self::submissionDetails($link, $record);
 
         if ($record instanceof CarePlan || $record instanceof CarePlanActivity || $record instanceof ServiceRequestRequest || $record instanceof DeviceRequestRequest) {
-            $repository = CoreRepository::carePlan();
             $isInpatientPlanCreated = $status === 'processed' && $record instanceof CarePlan && $legalEntity !== null && filled($bearerToken)
                 && data_get($link->job->request_data, 'resource.status') === CarePlanStatus::DRAFT->value
                 && $signedStatus === CarePlanStatus::PENDING->value;
-            $finished = match (true) {
-                $record instanceof ServiceRequestRequest, $record instanceof DeviceRequestRequest => self::finishRequestSubmission($link, $jobData),
-                default => $repository->finishSubmission($link, $jobData),
-            };
-            if ($finished) {
+
+            if (self::finishRecordSubmission($link, $jobData)) {
                 $message = $record instanceof DeviceRequestRequest && $status === 'processed'
                         && data_get($link->job->request_data, 'requiredScope', 'device_request:write') === 'device_request:write'
                     ? $record->refresh()->creationMessage()
@@ -203,7 +202,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                     }
 
                     if ($error !== null) {
-                        self::finishRequestSubmission($requestLink, [
+                        self::finishRecordSubmission($requestLink, [
                             'status' => JobStatus::FAILED->value,
                             'status_code' => $statusCode,
                             'error' => $error,
@@ -295,16 +294,16 @@ class RemoteEHealthLinksProcessing extends EHealthJob
     }
 
     /**
-     * Store the result of the submitted change of a service or device request once: the details eHealth returned or, without them,
-     * the values the change was requested with.
+     * Store the result of the submitted change of a care plan, an activity, a service or device request once: the details
+     * eHealth returned or, without them, the values the change was requested with.
      *
      * @param  EhealthLink  $link
      * @param  array  $jobData  Processing details of the job
      * @return bool  False when the submission has already been finished
-     * @throws InvalidArgumentException  When eHealth returned another request
+     * @throws InvalidArgumentException  When eHealth returned another record
      * @throws Throwable
      */
-    public static function finishRequestSubmission(EhealthLink $link, array $jobData): bool
+    public static function finishRecordSubmission(EhealthLink $link, array $jobData): bool
     {
         return DB::transaction(static function () use ($link, $jobData): bool {
             $link = EhealthLink::whereKey($link->id)->lockForUpdate()->firstOrFail();
@@ -313,14 +312,14 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 return false;
             }
 
-            $request = $link->linkable;
+            $record = $link->linkable;
             $isSms = data_get($link->job->request_data, 'requiredScope') === self::SCOPE_DEVICE_REQUEST_SMS;
 
             if (strtolower((string) $jobData['status']) !== 'processed') {
                 $link->markAsRejected($jobData);
 
                 if ($isSms) {
-                    Repository::deviceRequest()->deleteSmsAttempt($request->uuid);
+                    Repository::deviceRequest()->deleteSmsAttempt($record->uuid);
                 }
 
                 return true;
@@ -328,24 +327,39 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
             $details = $jobData['response_data'] ?? ($jobData['result'] ?? null);
 
-            if (($details instanceof ServiceRequestDetails || $details instanceof DeviceRequestDetails) && $details->get('id') !== $request->uuid) {
-                throw new InvalidArgumentException('The processed request does not match the submitted one.');
+            if ($details instanceof Collection && $details->get('id') !== $record->uuid) {
+                throw new InvalidArgumentException('The processed record does not match the submitted one.');
             }
 
-            if ($request instanceof ServiceRequestRequest) {
-                Repository::serviceRequest()->storeProcessed(
-                    $request,
+            match (true) {
+                $record instanceof CarePlan => $details instanceof CarePlanDetails
+                    ? CoreRepository::carePlan()->sync($details, $record->personId, $record->legalEntityId)
+                    : CoreRepository::carePlan()->storeProcessed($record, objectMapper()->map($link->job, CarePlanProcessedData::class)),
+                $record instanceof CarePlanActivity => $details instanceof CarePlanActivityDetails
+                    ? CoreRepository::carePlanActivity()->sync($details, $record->carePlan)
+                    : CoreRepository::carePlanActivity()->storeProcessed($record, objectMapper()->map($link->job, CarePlanActivityProcessedData::class)),
+                $record instanceof ServiceRequestRequest => Repository::serviceRequest()->storeProcessed(
+                    $record,
                     objectMapper()->map($link->job, ServiceRequestProcessedData::class),
                     $details instanceof ServiceRequestDetails ? $details : null,
+                ),
+                $details instanceof DeviceRequestDetails => Repository::deviceRequest()->save(
+                    objectMapper()->map($details, DeviceRequestData::class),
+                    $record,
+                ),
+                default => Repository::deviceRequest()->saveStatus($record, $link->job->request_data['changes']['status']),
+            };
+
+            if (isset($jobData['carePlanResource'])) {
+                CoreRepository::carePlan()->sync(
+                    $jobData['carePlanResource'],
+                    $record->carePlan->personId,
+                    $record->carePlan->legalEntityId,
                 );
-            } elseif ($details instanceof DeviceRequestDetails) {
-                Repository::deviceRequest()->save(objectMapper()->map($details, DeviceRequestData::class), $request);
-            } else {
-                Repository::deviceRequest()->saveStatus($request, $link->job->request_data['changes']['status']);
             }
 
             if (isset($jobData['carePlanActivityResource'])) {
-                $activity = $request->carePlanActivity($link->job->request_data['legalEntityId']);
+                $activity = $record->carePlanActivity($link->job->request_data['legalEntityId']);
 
                 if ($activity !== null) {
                     CoreRepository::carePlanActivity()->sync($jobData['carePlanActivityResource'], $activity->carePlan);
@@ -353,7 +367,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             }
 
             if ($isSms) {
-                Repository::deviceRequest()->markSmsAsResent($request);
+                Repository::deviceRequest()->markSmsAsResent($record);
             }
 
             $link->markAsProcessed($jobData);
@@ -712,10 +726,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             $record = $this->eHealthLink->linkable;
             $detailsPending = false;
             try {
-                if ($status === 'processed' && !isset($responseData['response_data']) && !isset($responseData['result']) && !isset($responseData['data'])
-                    && ($record instanceof CarePlan || $record instanceof CarePlanActivity)
-                    && !empty($responseData['links'])) {
-                    // Medical Events jobs can return only links. Fetch the confirmed resource in the queue.
+                if ($status === 'processed' && ($record instanceof CarePlan || $record instanceof CarePlanActivity)) {
                     $plan = $record instanceof CarePlan ? $record : $record->carePlan;
                     $responseData['response_data'] = $record instanceof CarePlan
                         ? EHealth::carePlan()->withToken($this->token)->getDetails($plan->person->uuid, $plan->uuid)->validate()
@@ -723,7 +734,6 @@ class RemoteEHealthLinksProcessing extends EHealthJob
                 }
                 if ($status === 'processed' && $record instanceof CarePlanActivity
                     && data_get($this->eHealthLink->job->request_data, 'changes.status') === 'scheduled') {
-                    // The first registered activity can activate its parent; only the remote detail proves that transition.
                     $plan = $record->carePlan;
                     $responseData['carePlanResource'] = EHealth::carePlan()->withToken($this->token)
                         ->getDetails($plan->person->uuid, $plan->uuid)->validate();

@@ -12,7 +12,6 @@ use App\Enums\ResourceType;
 use App\Livewire\ClinicalRequest\Forms\ClinicalRequestDraftForm;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Repositories\Repository;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Validation\Rule;
@@ -186,7 +185,7 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
             ->all();
         $this->reset('parameterValues', 'parameter');
 
-        ['start' => $start, 'end' => $end] = $this->scheduleOf($activity);
+        ['start' => $start, 'end' => $end] = $activity->localPeriod();
         $this->fillPeriod($start, $end);
         $this->fitPeriodIntoProgram();
     }
@@ -428,7 +427,7 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
         $device = $this->deviceOf($activity);
         $programId = (string) $activity->programUuid();
         $isLimited = $activity->plannedQuantity() !== null;
-        $schedule = $this->scheduleOf($activity);
+        $schedule = $activity->localPeriod();
         $planPeriod = $activity->carePlan->localPeriod();
         $period = $this->periodRules();
 
@@ -710,24 +709,6 @@ class DeviceRequestDraftForm extends ClinicalRequestDraftForm
         return $activity->plannedQuantity() === null
             ? ''
             : strtolower((string) ($activity->quantityQuantity?->code ?? $activity->quantityCode));
-    }
-
-    /**
-     * Scheduled period of the activity in the application timezone.
-     *
-     * @param  CarePlanActivity  $activity
-     * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
-     */
-    protected function scheduleOf(CarePlanActivity $activity): array
-    {
-        $period = data_get(Repository::carePlanActivity()->getResource($activity), 'detail.scheduledPeriod') ?? [];
-
-        return array_map(
-            static fn(?string $moment): ?CarbonImmutable => $moment === null
-                ? null
-                : CarbonImmutable::parse($moment)->setTimezone(config('app.timezone')),
-            ['start' => $period['start'] ?? null, 'end' => $period['end'] ?? null],
-        );
     }
 
     /**

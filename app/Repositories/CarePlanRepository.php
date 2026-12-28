@@ -5,20 +5,20 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Repositories\Repository;
-use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Dto\CarePlan\Model as CarePlanData;
+use App\Dto\CarePlan\ModelProcessed as CarePlanProcessedData;
 use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanCompletenessFilter;
-use Illuminate\Validation\ValidationException;
 use Illuminate\Database\Eloquent\Builder;
 use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Enums\JobStatus;
 use App\Models\EhealthLink;
 use App\Models\CarePlanActivity;
 use App\Enums\CarePlanStatus;
+use App\Enums\ResourceType;
 use App\Models\CarePlan;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use Illuminate\Database\Eloquent\Collection;
@@ -31,19 +31,15 @@ use App\Models\Person\Person;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 use Illuminate\Support\Str;
-use App\Services\MedicalEvents\Fhir;
-use App\Core\Arr;
 use Throwable;
 use Carbon\CarbonImmutable;
 use App\Repositories\MedicalEvents\BaseRepository as MedicalEventsBaseRepository;
-use App\Services\MedicalEvents\FhirResource;
 use App\Models\Icd10;
 use App\Services\Dictionary\Collections\BasicDictionaryCollection;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Observation;
-use App\Enums\Person\ObservationStatus;
 use App\Enums\User\Role;
 use App\Models\User;
 use App\Models\Declaration;
@@ -128,6 +124,29 @@ class CarePlanRepository extends MedicalEventsBaseRepository
     }
 
     /**
+     * Store the change of the care plan eHealth has processed without returning its details.
+     *
+     * @param  CarePlan  $carePlan
+     * @param  CarePlanProcessedData  $data
+     * @return void
+     * @throws Throwable
+     */
+    public function storeProcessed(CarePlan $carePlan, CarePlanProcessedData $data): void
+    {
+        $this->storageTransaction(function () use ($carePlan, $data): void {
+            $carePlan->status = $data->status ?? $carePlan->status;
+
+            if ($data->statusReason !== null) {
+                $carePlan->statusReasonConcept()->associate(
+                    $this->syncCodeableConcept($carePlan, $data->statusReason, 'statusReasonConcept'),
+                );
+            }
+
+            $carePlan->save();
+        });
+    }
+
+    /**
      * Delete a draft, which is stored locally only, together with its draft activities.
      *
      * @param  CarePlan  $carePlan
@@ -139,67 +158,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         $this->storageTransaction(static fn (): ?bool => $carePlan->delete());
     }
 
-    public function formContext(array $form, ?int $localId = null): array
-    {
-        unset($form['keyContainer'], $form['key_container'], $form['password'], $form['knedp']);
-        $data = Arr::toCamelCase($form);
-        foreach (['basedOn', 'partOf'] as $field) {
-            if (array_key_exists($field, $data) && $data[$field] === null) {
-                unset($data[$field]);
-            }
-        }
-        $resource = $localId === null ? [] : $this->getResource($localId);
-        $authorUuid = $data['author'] ?? null;
-        if (isset($data['authorId'])) {
-            $authorUuid = Employee::whereKey($data['authorId'])->value('uuid');
-        }
-        $encounterUuid = $data['encounter'] ?? null;
-        if (isset($data['encounterId'])) {
-            $encounterUuid = Encounter::whereKey($data['encounterId'])->value('uuid');
-        }
-        $data['uuid'] = $data['uuid'] ?? $resource['id'] ?? Str::uuid()->toString();
-        if ($authorUuid !== null) {
-            $data['author'] = $authorUuid;
-        }
-        if ($encounterUuid !== null) {
-            $data['encounter'] = $encounterUuid;
-        }
-        if (isset($data['supportingInfo']['episodes'])) {
-            $data['episodes'] = $data['supportingInfo']['episodes'];
-            $data['medicalRecords'] = $data['supportingInfo']['medicalRecords'] ?? [];
-            unset($data['supportingInfo']);
-        }
-        foreach ($data['medicalRecords'] ?? [] as $index => $reference) {
-            if (isset($reference['identifier'])) {
-                continue;
-            }
-            $type = $reference['type'] ?? null;
-            if (!in_array($type, ['procedure', 'diagnostic_report'], true) || !isset($reference['uuid'])) {
-                throw new InvalidArgumentException('A medical record requires its resource type and UUID.');
-            }
-            $data['medicalRecords'][$index] = FhirResource::make()->coding('eHealth/resources', $type)->toIdentifier($reference['uuid']);
-        }
-
-        return ['data' => $data, 'context' => ['resource' => $resource, 'timezone' => config('app.timezone'), 'dateFormat' => config('app.date_format')]];
-    }
-
-    public function saveForm(array $form, int $personId, int $legalEntityId, ?int $localId = null): CarePlan
-    {
-        return $this->storageTransaction(function () use ($form, $personId, $legalEntityId, $localId): CarePlan {
-            if ($localId !== null) {
-                $record = CarePlan::whereKey($localId)->lockForUpdate()->firstOrFail();
-                if ($this->hasPendingSubmission($record)) {
-                    throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-                }
-            }
-
-            $input = $this->formContext($form, $localId);
-            $resource = Fhir::carePlan()->toFhir($input['data'], $input['context']);
-
-            return $this->present($this->storeResource($resource, $personId, $legalEntityId, $localId));
-        });
-    }
-
     /** Compatibility projection for the existing UI; the historical columns are not written. */
     private function present(CarePlan $plan, bool $forListing = false): CarePlan
     {
@@ -207,13 +165,21 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             return $plan;
         }
         $resource = $this->getResource($plan);
-        $form = Fhir::carePlan()->fromFhir($resource, ['timezone' => config('app.timezone')]);
+        [$episodes, $medicalRecords] = collect($resource['supportingInfo'])->partition(
+            static fn(array $reference): bool => data_get($reference, 'identifier.type.coding.0.code') === ResourceType::EPISODE_OF_CARE->value,
+        );
         $plan->forceFill([
-            'category' => $form['category'], 'termsOfService' => $form['termsOfService'],
-            'context' => $resource['context'] ?? null,
-            'periodStart' => data_get($resource, 'period.start'), 'periodEnd' => data_get($resource, 'period.end'),
-            'informWith' => $form['informWith'] ?? null,
-            'supportingInfo' => ['episodes' => $this->resolveEpisodeLabels($form['episodes'], $plan->personId), 'medical_records' => $form['medicalRecords']],
+            'category' => data_get($resource, 'category.coding.0.code', ''),
+            'termsOfService' => data_get($resource, 'termsOfService.coding.0.code', ''),
+            'periodStart' => data_get($resource, 'period.start'),
+            'periodEnd' => data_get($resource, 'period.end'),
+            'supportingInfo' => [
+                'episodes' => $this->resolveEpisodeLabels(
+                    $episodes->map(static fn(array $reference): array => ['uuid' => $reference['identifier']['value']])->values()->all(),
+                    $plan->personId,
+                ),
+                'medical_records' => $medicalRecords->values()->all(),
+            ],
         ]);
         $plan->syncOriginal();
         if (!$forListing && $plan->relationLoaded('activities')) {
@@ -319,153 +285,11 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         });
     }
 
-    /** Registered legacy resources require a full remote sync, not a guess from lossy columns. */
-    public function backfillResources(int $legalEntityId, bool $write = false): array
-    {
-        $report = ['plans' => 0, 'activities' => 0, 'converted' => 0, 'needsRemoteSync' => [], 'errors' => []];
-        CarePlan::whereLegalEntityId($legalEntityId)->with('activities')->chunkById(100, function ($plans) use (&$report): void {
-            foreach ($plans as $plan) {
-                $report['plans']++;
-                $report['activities'] += $plan->activities->count();
-                if (CarePlanActivity::whereCarePlanId($plan->id)->whereNotNull('uuid')->select('uuid')->groupBy('uuid')->havingRaw('COUNT(*) > 1')->exists()) {
-                    $report['errors'][] = ['type' => 'duplicateActivity', 'localId' => $plan->id, 'reason' => 'Duplicate activity UUIDs must be reconciled before schema migration.'];
-                }
-                if ($plan->detailsSyncedAt === null && $plan->uuid !== null && $plan->status !== CarePlanStatus::DRAFT->value) {
-                    $report['needsRemoteSync'][] = ['type' => 'carePlan', 'localId' => $plan->id];
-                    continue;
-                }
-                try {
-                    if ($plan->detailsSyncedAt === null) {
-                        $this->legacyDraftResource($plan);
-                    }
-                    foreach ($plan->activities as $activity) {
-                        if ($activity->detailsSyncedAt !== null) {
-                            continue;
-                        }
-                        if ($activity->uuid !== null && $activity->status !== 'draft') {
-                            $report['needsRemoteSync'][] = ['type' => 'activity', 'localId' => $activity->id];
-                        } else {
-                            Repository::carePlanActivity()->legacyDraftResource($activity, $plan);
-                        }
-                    }
-                } catch (Throwable $exception) {
-                    $report['errors'][] = ['type' => 'carePlan', 'localId' => $plan->id, 'reason' => $exception->getMessage()];
-                }
-            }
-        });
-        if (CarePlan::whereLegalEntityId($legalEntityId)->whereNotNull('uuid')->select('person_id', 'uuid')->groupBy('person_id', 'uuid')->havingRaw('COUNT(*) > 1')->exists()) {
-            $report['errors'][] = ['type' => 'duplicateCarePlan', 'reason' => 'Duplicate resource UUIDs must be reconciled before schema migration.'];
-        }
-        if (!$write || $report['errors'] !== [] || $report['needsRemoteSync'] !== []) {
-            return $report;
-        }
-        CarePlan::whereLegalEntityId($legalEntityId)->chunkById(100, function ($plans) use (&$report, $legalEntityId): void {
-            foreach ($plans as $plan) {
-                $this->storageTransaction(function () use ($plan, $legalEntityId, &$report): void {
-                    $plan = CarePlan::whereKey($plan->id)->lockForUpdate()->firstOrFail();
-                    if ($plan->detailsSyncedAt === null) {
-                        $plan = $this->storeResource($this->legacyDraftResource($plan), $plan->personId, $legalEntityId, $plan->id);
-                        $report['converted']++;
-                    }
-                    $repository = Repository::carePlanActivity();
-                    foreach ($plan->activities()->get() as $activity) {
-                        if ($activity->detailsSyncedAt === null) {
-                            $repository->storeResource($repository->legacyDraftResource($activity, $plan), $plan, $activity->id);
-                            $report['converted']++;
-                        }
-                    }
-                });
-            }
-        });
-
-        return $report;
-    }
-
-    private function legacyDraftResource(CarePlan $plan): array
-    {
-        $plan->loadMissing(['author', 'encounter', 'effectivePeriod', 'categoryConcept.coding', 'basedOn.type.coding', 'partOf.type.coding', 'encounterIdentifier.type.coding', 'supportingInfoReferences.type.coding']);
-        $data = Arr::toCamelCase($plan->getAttributes());
-        $data['uuid'] = $plan->uuid ?? Str::uuid()->toString();
-        $data['category'] = $plan->categoryConcept ? MedicalEventsRepository::codeableConcept()->toResource($plan->categoryConcept) : $plan->category;
-        $data['author'] = $plan->author?->uuid;
-        if (!$data['author']) {
-            throw new InvalidArgumentException('Draft author cannot be resolved.');
-        }
-        $data['addresses'] = $plan->addresses ?? [];
-        $data['basedOn'] = MedicalEventsRepository::identifier()->toReference($plan->basedOn);
-        $data['partOf'] = MedicalEventsRepository::identifier()->toReference($plan->partOf);
-        $data['supportingInfo'] = $plan->supportingInfoReferences->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all();
-        if ($data['supportingInfo'] === [] && !empty($plan->supportingInfo)) {
-            throw new InvalidArgumentException('Legacy supporting info requires explicit reconciliation.');
-        }
-        if ($plan->encounterIdentifier) {
-            $data['encounter'] = MedicalEventsRepository::identifier()->toReference($plan->encounterIdentifier);
-        } elseif ($plan->encounter?->uuid) {
-            $data['encounter'] = $plan->encounter->uuid;
-        } elseif ($plan->encounterId !== null) {
-            throw new InvalidArgumentException('Draft encounter cannot be resolved.');
-        }
-        if ($plan->effectivePeriod) {
-            $data['period'] = MedicalEventsRepository::period()->toResource($plan->effectivePeriod);
-        }
-
-        return Fhir::carePlan()->toFhir($data, ['timezone' => config('app.timezone')]);
-    }
-
-    /** Store a complete, normalized resource. This method performs no remote requests. */
-    public function storeResource(array $resource, int $personId, int $legalEntityId, ?int $localId = null): CarePlan
-    {
-        if (!isset($resource['id'], $resource['title'], $resource['status'], $resource['period']['start'])) {
-            throw new InvalidArgumentException('A complete Care Plan requires id, title, status and period.start.');
-        }
-
-        return $this->storageTransaction(function () use ($resource, $personId, $legalEntityId, $localId): CarePlan {
-            $query = CarePlan::wherePersonId($personId)->whereLegalEntityId($legalEntityId)->lockForUpdate();
-            $plan = $localId === null ? $query->whereUuid($resource['id'])->first() : $query->findOrFail($localId);
-            if ($plan?->uuid !== null && $plan->uuid !== $resource['id']) {
-                throw new InvalidArgumentException('Cannot replace an existing Care Plan identity.');
-            }
-            $plan ??= new CarePlan();
-            $plan->personId = $personId;
-            $plan->legalEntityId = $legalEntityId;
-            $authorUuid = data_get($resource, 'author.identifier.value');
-            $encounterUuid = data_get($resource, 'encounter.identifier.value');
-            $attributes = [
-                'uuid' => $resource['id'],
-                'status' => $resource['status'],
-                'title' => $resource['title'],
-                'intent' => $resource['intent'] ?? null,
-                'context' => $resource['context'] ?? null,
-                'informWith' => data_get($resource, 'informWith.authMethodId'),
-                'statusReasonId' => isset($resource['statusReason']) ? $this->syncCodeableConcept($plan->exists ? $plan : null, $resource['statusReason'], 'statusReasonConcept')->id : null,
-                'description' => $resource['description'] ?? null,
-                'note' => $resource['note'] ?? null,
-                'addresses' => $resource['addresses'] ?? [],
-                'requisition' => $resource['requisition'] ?? null,
-                'authorId' => $authorUuid ? Employee::whereUuid($authorUuid)->whereLegalEntityId($legalEntityId)->value('id') : null,
-                'encounterId' => $encounterUuid ? Encounter::whereUuid($encounterUuid)->value('id') : null,
-                'detailsSyncedAt' => now(),
-            ];
-            foreach (['category' => ['categoryConcept', 'categoryId'], 'termsOfService' => ['termsOfServiceConcept', 'termsOfServiceConceptId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = isset($resource[$field]) ? $this->syncCodeableConcept($plan->exists ? $plan : null, $resource[$field], $relation)?->id : null;
-            }
-            foreach (['author' => ['authorReference', 'authorReferenceId'], 'basedOn' => ['basedOn', 'basedOnId'], 'partOf' => ['partOf', 'partOfId'], 'encounter' => ['encounterIdentifier', 'encounterIdentifierId'], 'careManager' => ['careManager', 'careManagerId'], 'managingOrganization' => ['managingOrganization', 'managingOrganizationId'], 'subject' => ['subjectReference', 'subjectReferenceId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = isset($resource[$field]) ? $this->syncIdentifier($plan->exists ? $plan : null, $resource[$field], $relation)?->id : null;
-            }
-            $plan->forceFill($attributes)->save();
-            MedicalEventsRepository::period()->sync($plan, !empty($resource['period']) ? $resource['period'] + ['start' => null] : null, 'effectivePeriod');
-            $this->syncPivot($plan, 'supportingInfoReferences', $this->syncIdentifiers($plan, $resource['supportingInfo'] ?? [], 'supportingInfoReferences'));
-            $this->syncPivot($plan, 'contributors', $this->syncIdentifiers($plan, $resource['contributor'] ?? [], 'contributors'));
-
-            return $plan->unsetRelations();
-        });
-    }
-
     public function getResource(int|CarePlan $id): array
     {
         $plan = $id instanceof CarePlan ? $id->loadMissing(self::FHIR_RELATIONS) : CarePlan::with(self::FHIR_RELATIONS)->findOrFail($id);
         if ($plan->detailsSyncedAt === null) {
-            throw new InvalidArgumentException('Care Plan must pass the FHIR backfill before use.');
+            throw new InvalidArgumentException('Care Plan must be synchronized with its details before use.');
         }
         $resource = [
             'id' => $plan->uuid,
@@ -491,14 +315,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
 
         return array_filter($resource, static fn (mixed $value): bool => $value !== null);
-    }
-
-    public function getByLegalEntity(int $legalEntityId): Collection
-    {
-        return CarePlan::whereLegalEntityId($legalEntityId)
-            ->with($this->uiRelations())
-            ->tap(fn ($query) => $this->orderForDisplay($query))
-            ->get()->map(fn (CarePlan $plan): CarePlan => $this->present($plan, forListing: true));
     }
 
     public function getByPersonId(int $personId, array $filters = [], ?int $legalEntityId = null): Collection
@@ -576,34 +392,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         ])->all();
     }
 
-    public function findByUuid(string $uuid, ?int $legalEntityId = null, ?int $personId = null): ?CarePlan
-    {
-        $query = CarePlan::with($this->uiRelations())->whereUuid($uuid);
-        if ($legalEntityId !== null) {
-            $query->whereLegalEntityId($legalEntityId);
-        }
-        if ($personId !== null) {
-            $query->wherePersonId($personId);
-        }
-        $plan = $query->first();
-
-        return $plan ? $this->present($plan) : null;
-    }
-
-    public function create(array $data): CarePlan
-    {
-        $input = Arr::toCamelCase($data);
-
-        return $this->saveForm($input, (int) $input['personId'], (int) $input['legalEntityId']);
-    }
-
-    public function update(CarePlan $carePlan, array $data): bool
-    {
-        $this->saveForm($data, $carePlan->personId, $carePlan->legalEntityId, $carePlan->id);
-
-        return true;
-    }
-
     public function availableGrounds(int $personId): array
     {
         // Fetch patient conditions for outcomeReference selection
@@ -674,37 +462,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         }
 
         return $encounter;
-    }
-
-    public function hasRehabilitationObservation(CarePlan $plan, array $references): bool
-    {
-        $episodeUuid = $this->episodeUuid($plan);
-        if ($episodeUuid === null) {
-            return false;
-        }
-        $uuids = collect($references)->map(static function (mixed $reference): ?string {
-            if (is_string($reference)) {
-                return str_starts_with($reference, 'Observation/') ? substr($reference, 12) : null;
-            }
-            if (!is_array($reference)) {
-                return null;
-            }
-            $type = $reference['type'] ?? data_get($reference, 'identifier.type.coding.0.code');
-
-            return strtolower((string) $type) === 'observation'
-                ? ($reference['uuid'] ?? data_get($reference, 'identifier.value')) : null;
-        })->filter(static fn (?string $uuid): bool => $uuid !== null && Str::isUuid($uuid))->unique()->all();
-        if ($uuids === []) {
-            return false;
-        }
-        $encounterUuids = Encounter::wherePersonId($plan->personId)
-            ->whereHas('episode', static fn ($query) => $query->whereValue($episodeUuid))->pluck('uuid')->all();
-
-        return Observation::wherePersonId($plan->personId)
-            ->whereIn('uuid', $uuids)->whereStatus(ObservationStatus::VALID->value)
-            ->whereHas('context', static fn ($query) => $query->whereIn('value', $encounterUuids))
-            ->whereHas('categories.coding', static fn ($query) => $query->whereSystem('eHealth/ICF/observation_categories'))
-            ->exists();
     }
 
     public function findPatient(int $id): ?Person
@@ -952,89 +709,13 @@ class CarePlanRepository extends MedicalEventsBaseRepository
                 return null;
             }
 
-            $resource = $record instanceof CarePlan ? $this->getResource($record->id) : Repository::carePlanActivity()->getResource($record->id);
-
             return RemoteEHealthLinksProcessing::startSubmission($record, [
                 'changes' => $changes,
-                'resource' => $resource,
+                'resource' => $record instanceof CarePlan
+                    ? ['id' => $record->uuid, 'status' => $record->status]
+                    : ['id' => $record->uuid, 'detail' => ['status' => $record->status]],
                 'operationContext' => $operationContext,
             ]);
-        });
-    }
-
-    /** Apply only a confirmed response; the request is never evidence that eHealth accepted it. */
-    public function applySubmissionResult(EhealthLink $link, array $jobData): void
-    {
-        $record = $link->linkable;
-        $data = $jobData['response_data'] ?? ($jobData['result'] ?? ($jobData['data'] ?? []));
-        if ($data instanceof CarePlanDetails || $data instanceof CarePlanActivityDetails) {
-            if ($data->get('id') !== $record->uuid) {
-                throw ValidationException::withMessages(['id' => 'The processed resource does not match the submitted record.']);
-            }
-            $data instanceof CarePlanDetails
-                ? $this->sync($data, $record->personId, $record->legalEntityId)
-                : Repository::carePlanActivity()->sync($data, $record->carePlan);
-
-            return;
-        }
-        $data = $data[0] ?? $data;
-        $data = $data['response_data'] ?? $data['result'] ?? $data['data'] ?? $data;
-        $data = $data[0] ?? $data;
-        $data = $data['data'] ?? $data;
-        $data = Arr::toCamelCase($data);
-        if (isset($data['id']) && $data['id'] !== $record->uuid) {
-            throw ValidationException::withMessages(['id' => 'The processed resource does not match the submitted record.']);
-        }
-        if (isset($data['status']) && in_array(strtolower($data['status']), ['processed', 'pending', 'processing', 'success', 'failed', 'accepted', 'queued'], true)) {
-            unset($data['status']);
-            $data = array_diff_key($data, array_flip(['links', 'eta', 'jobId', 'statusCode']));
-        }
-        $changes = $link->job->request_data['changes'];
-        $original = $link->job->request_data['resource'];
-        if ($record instanceof CarePlan) {
-            $resource = array_replace($original, $changes, $data);
-            $this->storeResource($resource, $record->personId, $record->legalEntityId, $record->id);
-        } else {
-            $repository = Repository::carePlanActivity();
-            $resource = $original;
-            $resource['detail'] = array_replace($resource['detail'], $changes);
-            foreach (['outcomeCodeableConcept', 'outcomeReference'] as $field) {
-                if (array_key_exists($field, $changes)) {
-                    $resource[$field] = $changes[$field];
-                    unset($resource['detail'][$field]);
-                }
-            }
-            $detail = array_replace($resource['detail'], $data['detail'] ?? []);
-            $resource = array_replace($resource, $data);
-            $resource['detail'] = $detail;
-            $repository->storeResource($resource, $record->carePlan, $record->id);
-        }
-    }
-
-    public function finishSubmission(EhealthLink $link, array $jobData): bool
-    {
-        return $this->storageTransaction(function () use ($link, $jobData): bool {
-            $link = EhealthLink::whereKey($link->id)->lockForUpdate()->firstOrFail();
-            if ($link->status !== JobStatus::PENDING->value) {
-                return false;
-            }
-            $processed = strtolower((string) ($jobData['status'] ?? '')) === 'processed';
-            if ($processed) {
-                $this->applySubmissionResult($link, $jobData);
-                if ($link->linkable instanceof CarePlanActivity && isset($jobData['carePlanResource'])) {
-                    $plan = $link->linkable->carePlan;
-                    $this->sync($jobData['carePlanResource'], $plan->personId, $plan->legalEntityId);
-                }
-            }
-            $status = $processed ? JobStatus::PROCESSED->value : JobStatus::FAILED->value;
-            $link->job()->update(['status' => $status, 'response_data' => $jobData]);
-            $link->update([
-                'status' => $status,
-                'error' => $processed ? null : (is_array($jobData['error'] ?? null) ? $jobData['error'] : ['message' => $jobData['error'] ?? __('errors.ehealth.messages.request_error')]),
-                'error_code' => $processed ? null : ($jobData['status_code'] ?? null),
-            ]);
-
-            return true;
         });
     }
 }

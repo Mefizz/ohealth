@@ -6,13 +6,14 @@ namespace Tests\Feature\CarePlan;
 
 use App\Enums\Person\ConditionClinicalStatus;
 use App\Enums\Person\ConditionVerificationStatus;
+use App\Models\CarePlan;
 use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\EncounterDiagnose;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\Person\Person;
-use App\Repositories\CarePlanRepository;
 use App\Repositories\MedicalEvents\EncounterRepository;
 use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Database\Eloquent\Model;
@@ -28,31 +29,29 @@ class EncounterPrimaryDiagnosisPersistenceTest extends TestCase
     {
         $encounter = $this->encounter();
         $other = $this->encounter();
-        $plan = new \App\Models\CarePlan(['person_id' => $encounter->person_id, 'encounter_id' => $encounter->id]);
+        $plan = new CarePlan(['person_id' => $encounter->person_id, 'encounter_id' => $encounter->id]);
         $context = Identifier::create(['value' => $encounter->uuid]);
         $code = Repository::codeableConcept()->store(['coding' => [['system' => 'eHealth/ICF/classifiers', 'code' => 'b280']]]);
-        $observation = \App\Models\MedicalEvents\Sql\Observation::create([
+        $observation = Observation::create([
             'uuid' => (string) Str::uuid(), 'person_id' => $encounter->person_id,
             'context_id' => $context->id, 'code_id' => $code->id, 'status' => 'valid',
             'issued' => now(), 'primary_source' => true,
         ]);
         $category = Repository::codeableConcept()->store(['coding' => [['system' => 'eHealth/ICF/observation_categories', 'code' => 'functions']]]);
         $observation->categories()->attach($category->id);
-        $references = [['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'observation']]], 'value' => $observation->uuid]]];
-        $repository = app(CarePlanRepository::class);
-        $this->assertTrue($repository->hasRehabilitationObservation($plan, $references));
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, ['Condition/'.$observation->uuid]));
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, ['Observation/'.Str::uuid()]));
+        $isGround = static fn(string $uuid): bool => Observation::rehabilitationOf($plan)->whereUuid($uuid)->exists();
+        $this->assertTrue($isGround($observation->uuid));
+        $this->assertFalse($isGround((string) Str::uuid()));
         $observation->update(['person_id' => $other->person_id]);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $observation->update(['person_id' => $encounter->person_id, 'status' => 'entered_in_error']);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $observation->update(['status' => 'valid']);
         $context->update(['value' => $other->uuid]);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $context->update(['value' => $encounter->uuid]);
         $observation->categories()->detach();
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
     }
 
     private function encounter(): Encounter

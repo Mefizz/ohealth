@@ -6,18 +6,14 @@ namespace App\Repositories;
 
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityDetails;
 use App\Dto\CarePlanActivity\Model as CarePlanActivityData;
+use App\Dto\CarePlanActivity\ModelProcessed as CarePlanActivityProcessedData;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Validation\ValidationException;
-use App\Core\Arr;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Services\MedicalEvents\Fhir;
 use App\Models\Employee\Employee;
-use App\Enums\CarePlanActivityKind;
 use InvalidArgumentException;
-use Illuminate\Support\Str;
 use Throwable;
 
 class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRepository
@@ -124,112 +120,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         });
     }
 
-    public function saveForm(array $data, CarePlan $plan, ?int $localId = null): CarePlanActivity
-    {
-        return $this->storageTransaction(function () use ($data, $plan, $localId): CarePlanActivity {
-            if ($localId !== null) {
-                $record = CarePlanActivity::whereKey($localId)->lockForUpdate()->firstOrFail();
-                if (Repository::carePlan()->hasPendingSubmission($record)) {
-                    throw ValidationException::withMessages(['submission' => __('care-plan.submission_pending')]);
-                }
-            }
-
-            $data = Arr::toCamelCase($data);
-            if (isset($data['kind'])) {
-                $data['kind'] = CarePlanActivityKind::fromInput($data['kind'])->value;
-            }
-            $original = $localId === null ? [] : $this->getResource($localId);
-            if ((isset($original['detail']['scheduledTiming']) || isset($original['detail']['scheduledString'])) && empty($data['scheduledPeriodStart']) && empty($data['scheduledPeriodEnd'])) {
-                unset($data['scheduledPeriodStart'], $data['scheduledPeriodEnd']);
-            }
-            $data['uuid'] = $data['uuid'] ?? $original['id'] ?? Str::uuid()->toString();
-            if (isset($data['authorId'])) {
-                $data['author'] = Employee::whereKey($data['authorId'])->value('uuid');
-                if ($data['author'] === data_get($original, 'author.0.identifier.value')) {
-                    unset($data['author']);
-                }
-            }
-            foreach (['productReference', 'program'] as $field) {
-                if (is_string($data[$field] ?? null) && $data[$field] === data_get($original, 'detail.'.$field.'.identifier.value')) {
-                    $data[$field] = $original['detail'][$field];
-                }
-            }
-            foreach (['reasonCode', 'goal'] as $field) {
-                $value = $data[$field] ?? null;
-                if (is_array($value) && array_is_list($value)) {
-                    foreach ($value as $index => $item) {
-                        if (is_string($item) && $item === data_get($original, 'detail.'.$field.'.'.$index.'.coding.0.code')) {
-                            $value[$index] = $original['detail'][$field][$index];
-                        }
-                    }
-                    $data[$field] = $value;
-                }
-                $code = is_array($value) && array_is_list($value) ? ($value[0] ?? null) : $value;
-                if (is_string($value) && $code !== '' && $code === data_get($original, 'detail.'.$field.'.0.coding.0.code')) {
-                    unset($data[$field]);
-                } elseif (is_string($value) && $code !== '' && count($original['detail'][$field] ?? []) > 1) {
-                    $system = $field === 'goal' ? 'eHealth/care_plan_activity_goals' : 'eHealth/ICD10_AM/condition_codes';
-                    $concept = \App\Services\MedicalEvents\FhirResource::make()->coding($system, $code)->toCodeableConcept();
-                    $data[$field] = [$concept, ...array_slice($original['detail'][$field], 1)];
-                }
-            }
-            if (is_string($data['productCodeableConcept'] ?? null) && $data['productCodeableConcept'] === data_get($original, 'detail.productCodeableConcept.coding.0.code')) {
-                unset($data['productCodeableConcept']);
-            }
-            if (is_string($data['statusReason'] ?? null)) {
-                if ($data['statusReason'] === data_get($original, 'detail.statusReason.coding.0.code')) {
-                    unset($data['statusReason']);
-                } else {
-                    throw new InvalidArgumentException('A status reason requires a complete CodeableConcept.');
-                }
-            }
-            if (isset($data['scheduledPeriodStart']) || array_key_exists('scheduledPeriodEnd', $data)) {
-                $existingPeriod = data_get($original, 'detail.scheduledPeriod', []);
-                $planPeriod = app(CarePlanRepository::class)->getResource($plan)['period'];
-                foreach (['start', 'end'] as $boundary) {
-                    $field = 'scheduledPeriod'.ucfirst($boundary);
-                    if (!array_key_exists($field, $data)) {
-                        continue;
-                    }
-                    $date = $data[$field];
-                    $existing = $existingPeriod[$boundary] ?? null;
-                    if ($date === null || $date === '') {
-                        $existingPeriod[$boundary] = null;
-                    } elseif ($existing !== null && \Carbon\CarbonImmutable::parse($existing)->setTimezone(config('app.timezone'))->toDateString() === \Carbon\CarbonImmutable::parse($date)->toDateString()) {
-                        $existingPeriod[$boundary] = $existing;
-                    } else {
-                        $parsed = \Carbon\CarbonImmutable::parse($date, config('app.timezone'));
-                        $instant = ($boundary === 'end' ? $parsed->setTime(23, 59, 59) : $parsed->startOfDay())->utc();
-                        $bound = isset($planPeriod[$boundary]) ? \Carbon\CarbonImmutable::parse($planPeriod[$boundary]) : null;
-                        if ($bound && (($boundary === 'start' && $instant->lessThan($bound)) || ($boundary === 'end' && $instant->greaterThan($bound)))) {
-                            if ($parsed->toDateString() !== $bound->setTimezone(config('app.timezone'))->toDateString()) {
-                                throw new InvalidArgumentException('Activity schedule exceeds its Care Plan period.');
-                            }
-                            $instant = $bound;
-                        }
-                        $existingPeriod[$boundary] = $instant->utc()->toIso8601ZuluString();
-                    }
-                }
-                $data['scheduledPeriod'] = $existingPeriod;
-            }
-            foreach (['goal', 'reasonReference'] as $field) {
-                if (array_key_exists($field, $data) && $data[$field] === null) {
-                    $data[$field] = [];
-                }
-            }
-            $options = ['resource' => $original, 'carePlanUuid' => $plan->uuid];
-            if (!empty($data['productReferenceType'])) {
-                if (!in_array($data['productReferenceType'], ['service', 'service_group', 'medication', 'device_definition'], true)) {
-                    throw new InvalidArgumentException('Unsupported product reference type.');
-                }
-                $options['productType'] = $data['productReferenceType'];
-            }
-            $resource = Fhir::carePlanActivity()->toFhir($data, $options);
-
-            return $this->presentForUi($this->storeResource($resource, $plan, $localId));
-        });
-    }
-
     public function presentForUi(CarePlanActivity $activity): CarePlanActivity
     {
         if ($activity->detailsSyncedAt === null) {
@@ -267,107 +157,11 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $activity;
     }
 
-    /** Only drafts can be reconstructed locally; registered activities require a full remote import. */
-    public function legacyDraftResource(CarePlanActivity $activity, CarePlan $plan): array
-    {
-        $activity->loadMissing(['author', 'kindConcept.coding', 'quantityQuantity', 'dailyAmountQuantity', 'scheduledPeriod', 'productReferenceIdentifier.type.coding', 'productConcept.coding']);
-        $data = Arr::toCamelCase($activity->getAttributes());
-        $data['uuid'] = $activity->uuid ?? Str::uuid()->toString();
-        unset($data['remainingQuantity'], $data['remainingQuantityType'], $data['remainingQuantitySystem'], $data['remainingQuantityCode']);
-        $data['author'] = $activity->author?->uuid;
-        $data['kind'] = CarePlanActivityKind::fromInput($activity->resolvedKind())->value;
-        if (!$data['author']) {
-            throw new InvalidArgumentException('Draft activity author cannot be resolved.');
-        }
-        $data['reasonReference'] = $activity->reasonReference ?? [];
-        $data['goal'] = $activity->goal ?? [];
-        if ($activity->productReferenceIdentifier && $activity->productReferenceIdentifier->type->isNotEmpty()) {
-            $data['productReference'] = MedicalEventsRepository::identifier()->toReference($activity->productReferenceIdentifier);
-        } elseif ($activity->productReference && $data['kind'] === CarePlanActivityKind::SERVICE_REQUEST->value) {
-            throw new InvalidArgumentException('Untyped service product cannot distinguish a service from a service group.');
-        }
-        if ($activity->productConcept) {
-            $data['productCodeableConcept'] = MedicalEventsRepository::codeableConcept()->toResource($activity->productConcept);
-        }
-        foreach (['quantity' => 'quantityQuantity', 'dailyAmount' => 'dailyAmountQuantity'] as $field => $relation) {
-            if ($activity->{$relation}) {
-                $data[$field] = MedicalEventsRepository::quantity()->toResource($activity->{$relation});
-            }
-        }
-        if ($activity->scheduledPeriod) {
-            $data['scheduledPeriod'] = MedicalEventsRepository::period()->toResource($activity->scheduledPeriod);
-        } elseif ($activity->scheduledPeriodStart !== null) {
-            $data['scheduledPeriod'] = ['start' => \Carbon\CarbonImmutable::parse($activity->getRawOriginal('scheduled_period_start'), config('app.timezone'))->startOfDay()->utc()->toIso8601ZuluString()];
-            if ($activity->scheduledPeriodEnd !== null) {
-                $data['scheduledPeriod']['end'] = \Carbon\CarbonImmutable::parse($activity->getRawOriginal('scheduled_period_end'), config('app.timezone'))->setTime(23, 59, 59)->utc()->toIso8601ZuluString();
-            }
-        }
-        if ($activity->outcomeReference || $activity->outcomeCodeableConcept || $activity->statusReason) {
-            throw new InvalidArgumentException('Legacy outcome or status reason requires explicit reconciliation.');
-        }
-        unset($data['outcomeReference'], $data['outcomeCodeableConcept'], $data['statusReason']);
-
-        return Fhir::carePlanActivity()->toFhir($data, ['carePlanUuid' => $plan->uuid ?? 'preflight-plan']);
-    }
-
-    /** Store a complete activity; remainingQuantity is supplied by the source, never recalculated. */
-    public function storeResource(array $resource, CarePlan $plan, ?int $localId = null): CarePlanActivity
-    {
-        $detail = $resource['detail'] ?? [];
-        if (!isset($resource['id'], $detail['status']) || CarePlanActivityKind::tryFrom($detail['kind'] ?? '') === null || data_get($resource, 'carePlan.identifier.value') !== $plan->uuid) {
-            throw new InvalidArgumentException('A complete activity requires identity, kind, status and its owning Care Plan reference.');
-        }
-
-        return $this->storageTransaction(function () use ($resource, $detail, $plan, $localId): CarePlanActivity {
-            $query = CarePlanActivity::whereCarePlanId($plan->id)->lockForUpdate();
-            $activity = $localId === null ? $query->whereUuid($resource['id'])->first() : $query->findOrFail($localId);
-            if ($activity?->uuid !== null && $activity->uuid !== $resource['id']) {
-                throw new InvalidArgumentException('Cannot replace an existing activity identity.');
-            }
-            $activity ??= new CarePlanActivity();
-            $activity->carePlanId = $plan->id;
-            $authors = $resource['author'] ?? [];
-            $authorUuid = data_get($authors, '0.identifier.value');
-            $attributes = [
-                'uuid' => $resource['id'],
-                'kind' => $detail['kind'],
-                'status' => $detail['status'],
-                'description' => $detail['description'] ?? null,
-                'doNotPerform' => $detail['doNotPerform'] ?? false,
-                'authorId' => $authorUuid ? Employee::whereUuid($authorUuid)->whereLegalEntityId($plan->legalEntityId)->value('id') : null,
-                'remainingQuantityType' => $detail['remainingQuantityType'] ?? null,
-                'scheduledTiming' => $detail['scheduledTiming'] ?? null,
-                'scheduledString' => $detail['scheduledString'] ?? null,
-                'detailsSyncedAt' => now(),
-                'carePlanReferenceId' => $this->syncIdentifier($activity->exists ? $activity : null, $resource['carePlan'], 'carePlanReference')->id,
-            ];
-            foreach (['productCodeableConcept' => ['productConcept', 'productCodeableConceptId'], 'statusReason' => ['statusReasonConcept', 'statusReasonConceptId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = isset($detail[$field]) ? $this->syncCodeableConcept($activity->exists ? $activity : null, $detail[$field], $relation)?->id : null;
-            }
-            foreach (['productReference' => ['productReferenceIdentifier', 'productReferenceId'], 'location' => ['locationIdentifier', 'locationIdentifierId'], 'performer' => ['performerIdentifier', 'performerIdentifierId'], 'program' => ['programIdentifier', 'programIdentifierId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = isset($detail[$field]) ? $this->syncIdentifier($activity->exists ? $activity : null, $detail[$field], $relation)?->id : null;
-            }
-            foreach (['quantity' => ['quantityQuantity', 'quantityId'], 'dailyAmount' => ['dailyAmountQuantity', 'dailyAmountId'], 'remainingQuantity' => ['remainingQuantityQuantity', 'remainingQuantityId']] as $field => [$relation, $attribute]) {
-                $attributes[$attribute] = MedicalEventsRepository::quantity()->replaceComplete($activity->exists ? $activity->{$relation} : null, $detail[$field] ?? null)?->id;
-            }
-            $activity->forceFill($attributes)->save();
-            MedicalEventsRepository::period()->sync($activity, !empty($detail['scheduledPeriod']) ? $detail['scheduledPeriod'] + ['start' => null] : null, 'scheduledPeriod');
-            $this->syncPivot($activity, 'authorReferences', $this->syncIdentifiers($activity, $authors, 'authorReferences'));
-            $this->syncPivot($activity, 'reasonReferences', $this->syncIdentifiers($activity, $detail['reasonReference'] ?? [], 'reasonReferences'));
-            $this->syncPivot($activity, 'reasonConcepts', $this->syncCodeableConcepts($activity, $detail['reasonCode'] ?? [], 'reasonConcepts'));
-            $this->syncPivot($activity, 'goalConcepts', $this->syncCodeableConcepts($activity, $detail['goal'] ?? [], 'goalConcepts'));
-            $this->syncPivot($activity, 'outcomeReferences', $this->syncIdentifiers($activity, $resource['outcomeReference'] ?? [], 'outcomeReferences'));
-            $this->syncPivot($activity, 'outcomeConcepts', $this->syncCodeableConcepts($activity, $resource['outcomeCodeableConcept'] ?? [], 'outcomeConcepts'));
-
-            return $activity->unsetRelations();
-        });
-    }
-
     public function getResource(int|CarePlanActivity $id): array
     {
         $activity = $id instanceof CarePlanActivity ? $id->loadMissing(self::FHIR_RELATIONS) : CarePlanActivity::with(self::FHIR_RELATIONS)->findOrFail($id);
         if ($activity->detailsSyncedAt === null) {
-            throw new InvalidArgumentException('Activity must pass the FHIR backfill before use.');
+            throw new InvalidArgumentException('Activity must be synchronized with its details before use.');
         }
         $resource = [];
         $resource['id'] = $activity->uuid;
@@ -410,20 +204,31 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         return $activity ? $this->presentForUi($activity) : null;
     }
 
-    public function create(array $data): CarePlanActivity
+    /**
+     * Store the change of the activity eHealth has processed without returning its details.
+     *
+     * @param  CarePlanActivity  $activity
+     * @param  CarePlanActivityProcessedData  $data
+     * @return void
+     * @throws Throwable
+     */
+    public function storeProcessed(CarePlanActivity $activity, CarePlanActivityProcessedData $data): void
     {
-        $input = Arr::toCamelCase($data);
-        $plan = CarePlan::findOrFail($input['carePlanId']);
+        $this->storageTransaction(function () use ($activity, $data): void {
+            $activity->status = $data->status ?? $activity->status;
 
-        return $this->saveForm($input, $plan);
-    }
+            if ($data->statusReason !== null) {
+                $activity->statusReasonConcept()->associate(
+                    $this->syncCodeableConcept($activity, $data->statusReason, 'statusReasonConcept'),
+                );
+            }
 
-    public function update(CarePlanActivity $activity, array $data): bool
-    {
-        $plan = CarePlan::findOrFail($activity->carePlanId);
-        $this->saveForm($data, $plan, $activity->id);
+            $activity->save();
 
-        return true;
+            if ($data->outcomeConcepts !== []) {
+                $this->syncPivot($activity, 'outcomeConcepts', $this->syncCodeableConcepts($activity, $data->outcomeConcepts, 'outcomeConcepts'));
+            }
+        });
     }
 
     /**

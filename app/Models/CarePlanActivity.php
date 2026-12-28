@@ -16,6 +16,7 @@ use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Models\MedicalEvents\Sql\Period;
 use App\Models\MedicalEvents\Sql\Quantity;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use Carbon\CarbonImmutable;
 use Eloquence\Behaviours\HasCamelCasing;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
@@ -356,6 +357,16 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     public function plannedQuantity(): ?float
     {
         return $this->quantityQuantity?->value ?? $this->quantity;
+    }
+
+    /**
+     * Start and end of the activity in the application timezone, null when it is scheduled in another way.
+     *
+     * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
+     */
+    public function localPeriod(): array
+    {
+        return $this->scheduledPeriod?->toLocal() ?? ['start' => null, 'end' => null];
     }
 
     /**

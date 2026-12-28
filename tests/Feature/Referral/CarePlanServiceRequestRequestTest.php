@@ -18,7 +18,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Repositories\Repository;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\Dictionaries\ServiceDictionary;
@@ -143,10 +142,10 @@ class CarePlanServiceRequestRequestTest extends TestCase
     public function test_scheduled_period_of_the_activity_keeps_its_time_in_kyiv(): void
     {
         config(['app.timezone' => 'Europe/Kyiv']);
-        $activity = $this->activity();
-        $resource = Repository::carePlanActivity()->getResource($activity);
-        $resource['detail']['scheduledPeriod'] = ['start' => '2026-11-06T21:30:00Z', 'end' => '2026-11-20T21:59:59Z'];
-        Repository::carePlanActivity()->storeResource($resource, $this->carePlan, $activity->id);
+        $activity = $this->activity([
+            'scheduled_period_start' => '2026-11-06T21:30:00Z',
+            'scheduled_period_end' => '2026-11-20T21:59:59Z',
+        ]);
 
         $this->drawer()
             ->call('open', $activity->id)

@@ -12,6 +12,7 @@ use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\User;
+use App\Repositories\Repository;
 use App\Services\Dictionary\Collections\BasicDictionaryCollection;
 use App\Services\Dictionary\DictionaryManager;
 use App\Classes\eHealth\Api\CarePlan as CarePlanLifecycleService;
@@ -125,11 +126,12 @@ class CarePlanConfiguredPeriodTest extends TestCase
                 return 'signed-test-payload';
             });
         });
-        $uuid = $draft->uuid;
-        $this->mock(CarePlanLifecycleService::class, function ($mock) use ($person, $uuid): void {
+        $this->mock(CarePlanLifecycleService::class, function ($mock) use ($person, $draft): void {
             $mock->makePartial();
             $response = \Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-            $response->shouldReceive('validate')->once()->andReturn(['id' => $uuid, 'status' => 'active']);
+            $response->shouldReceive('validate')->once()->andReturnUsing(fn() => $this->carePlanDetails([
+                ...Repository::carePlan()->getResource($draft->id), 'status' => 'active',
+            ]));
             $response->shouldReceive('getStatusCode')->andReturn(201);
             $mock->shouldReceive('create')->once()->with($person->uuid, ['signed_data' => 'signed-test-payload', 'signed_data_encoding' => 'base64'])
                 ->andReturn($response);

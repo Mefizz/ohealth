@@ -24,7 +24,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Mockery;
-use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Support\ServiceRequestIndexFixture;
 use Tests\Concerns\StoresServiceRequests;
@@ -32,7 +32,7 @@ use Tests\TestCase;
 
 class ServiceRequestSubmissionTest extends TestCase
 {
-    use BuildsCarePlanResponses;
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use StoresServiceRequests;
@@ -179,7 +179,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $before = $this->serviceRequestResource($record);
         $link = $repository->beginSubmission($record, ['status' => 'recalled'], 'service_request:recall');
         try {
-            RemoteEHealthLinksProcessing::finishRequestSubmission($link, [
+            RemoteEHealthLinksProcessing::finishRecordSubmission($link, [
                 'status' => 'processed',
                 'result' => $this->serviceRequestDetails([...$before, 'id' => (string) Str::uuid(), 'status' => 'recalled']),
             ]);
@@ -235,7 +235,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $this->assertSame('active', $record->fresh()->status);
         $this->assertTrue($repository->hasPendingSubmission($record));
         $link = $record->ehealthLinks()->firstOrFail();
-        RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic confirmed rejection']]);
+        RemoteEHealthLinksProcessing::finishRecordSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic confirmed rejection']]);
         try {
             RemoteEHealthLinksProcessing::submitOperation($record, ['status' => 'recalled'], fn () => throw new \App\Exceptions\EHealth\EHealthResponseException(new \Illuminate\Http\Client\Response(new \GuzzleHttp\Psr7\Response(408))));
             $this->fail('A timeout must propagate and retain the pending receipt.');
@@ -250,10 +250,10 @@ class ServiceRequestSubmissionTest extends TestCase
     {
         [$repository, $record, $user, $person] = $this->context();
         $planResource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
-        $plan = app(\App\Repositories\CarePlanRepository::class)->storeResource($planResource, $person->id, legalEntity()->id);
+        $plan = $this->storeCarePlan($planResource, $person->id, legalEntity()->id);
         $activityResource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/activity.json')), true, flags: JSON_THROW_ON_ERROR);
         $activityResource['detail']['kind'] = 'service_request';
-        $activity = app(\App\Repositories\CarePlanActivityRepository::class)->storeResource($activityResource, $plan);
+        $activity = $this->storeCarePlanActivity($activityResource, $plan);
         $resource = $this->serviceRequestResource($record);
         $resource['basedOn'] = [$activityResource['carePlan'], ['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'activity']]], 'value' => $activity->uuid]]];
         $record = $this->storeServiceRequestResource($resource, $person->id);
@@ -281,7 +281,7 @@ class ServiceRequestSubmissionTest extends TestCase
     {
         [$repository, $record] = $this->context();
         $link = $repository->beginSubmission($record, ['status' => 'active', 'programProcessingStatus' => 'in_progress'], 'service_request:use', ['localStatus' => 'in_progress']);
-        RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'processed']);
+        RemoteEHealthLinksProcessing::finishRecordSubmission($link, ['status' => 'processed']);
         $actual = $this->serviceRequestResource($record->fresh());
         $this->assertSame('in_progress', $record->fresh()->status);
         $this->assertSame('active', $actual['status']);

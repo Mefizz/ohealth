@@ -17,12 +17,14 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class ClinicalFhirCompatibilityTest extends TestCase
 {
+    use CreatesFhirCarePlans;
     use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
     use StoresServiceRequests;
@@ -39,12 +41,12 @@ class ClinicalFhirCompatibilityTest extends TestCase
         $planResource = $this->fixture('CarePlan/plan.json');
         $planResource['id'] = $native['based_on'][0]['identifier']['value'];
         $planResource['period']['end'] = '2026-11-01T21:59:59.123456Z';
-        $plan = app(CarePlanRepository::class)->storeResource($planResource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($planResource, $person->id, $legalEntity->id);
         $activityResource = $this->fixture('CarePlan/activity.json');
         $activityResource['id'] = $native['based_on'][1]['identifier']['value'];
         $activityResource['carePlan']['identifier']['value'] = $plan->uuid;
         $activityResource['detail']['productReference']['identifier']['value'] = $native['medication_info']['medication_id'];
-        $activity = app(CarePlanActivityRepository::class)->storeResource($activityResource, $plan);
+        $activity = $this->storeCarePlanActivity($activityResource, $plan);
         $prescription = objectMapper()->map(new MedicationRequestDetails($native), MedicationRequestData::class);
         Repository::medicationRequest()->syncMany([$prescription], $person, MedicationRequestRequest::TYPE_REQUEST);
         $relations = ['references.type.coding', 'dosageInstructions', 'period', 'category.coding'];
@@ -55,7 +57,7 @@ class ClinicalFhirCompatibilityTest extends TestCase
         $serviceActivity['id'] = (string) Str::uuid();
         $serviceActivity['detail']['kind'] = 'service_request';
         $serviceActivity['detail']['productReference'] = $referralResource['code'];
-        app(CarePlanActivityRepository::class)->storeResource($serviceActivity, $plan);
+        $this->storeCarePlanActivity($serviceActivity, $plan);
         $referralResource['basedOn'] = [$activityResource['carePlan'], [
             'identifier' => ['value' => $serviceActivity['id'], 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'activity']]]],
         ]];
@@ -64,7 +66,7 @@ class ClinicalFhirCompatibilityTest extends TestCase
         // Reimporting any owner must not mutate another module's references or periods.
         Repository::medicationRequest()->syncMany([$prescription], $person, MedicationRequestRequest::TYPE_REQUEST);
         $this->storeServiceRequestResource($referralResource, $person->id);
-        app(CarePlanRepository::class)->storeResource($planResource, $person->id, $legalEntity->id);
+        $this->storeCarePlan($planResource, $person->id, $legalEntity->id);
         $this->assertSame(
             $this->clinicalValues($request),
             $this->clinicalValues(MedicationRequestRequest::with($relations)->findOrFail($request->id)),

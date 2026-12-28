@@ -169,7 +169,7 @@ class ReferralSignPayloadTest extends TestCase
         $resource = $this->serviceRequestResource($record);
         $this->assertSame('employee', data_get($resource, 'requesterEmployee.identifier.type.coding.0.code'));
         $link = $repository->beginSubmission($record, ['status' => 'active']);
-        RemoteEHealthLinksProcessing::finishRequestSubmission($link, ['status' => 'processed', 'result' => ['id' => $uuid, 'status' => 'active', 'request_number' => 'synthetic-referral']]);
+        RemoteEHealthLinksProcessing::finishRecordSubmission($link, ['status' => 'processed', 'result' => ['id' => $uuid, 'status' => 'active', 'request_number' => 'synthetic-referral']]);
         $this->assertSame($this->employee->id, $record->fresh()->employeeId);
         $this->assertSame($resource['requesterEmployee'], $this->serviceRequestResource($record->fresh())['requesterEmployee']);
     }

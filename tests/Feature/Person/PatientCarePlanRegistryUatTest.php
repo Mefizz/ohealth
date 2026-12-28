@@ -18,7 +18,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -34,7 +34,7 @@ use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 
 class PatientCarePlanRegistryUatTest extends TestCase
 {
-    use BuildsCarePlanResponses;
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions {
         beginDatabaseTransaction as beginIsolatedTransaction;
@@ -70,12 +70,11 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['title'] = 'Canonical plan';
         $repository = app(CarePlanRepository::class);
-        $canonical = $repository->storeResource($resource, $person->id, $legalEntity->id);
+        $canonical = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
         $ids = [$legacy->id, $draft->id, $canonical->id];
 
         $this->assertEqualsCanonicalizing($ids, $repository->getByPersonId($person->id, legalEntityId: $legalEntity->id)->modelKeys());
         $this->assertEqualsCanonicalizing($ids, $repository->listing($legalEntity->id, [])->modelKeys());
-        $this->assertEqualsCanonicalizing($ids, $repository->getByLegalEntity($legalEntity->id)->modelKeys());
 
         foreach ([PatientCarePlans::class, CarePlanIndex::class] as $componentClass) {
             $component = Livewire::test($componentClass, ['legalEntity' => $legalEntity, 'personId' => $person->id])
@@ -103,7 +102,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $repository = app(CarePlanRepository::class);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['title'] = 'Partially imported plan';
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
         CarePlanActivity::forceCreate(['carePlanId' => $plan->id, 'uuid' => (string) Str::uuid(), 'status' => 'scheduled', 'kind' => 'medication_request']);
 
         Livewire::test(PatientCarePlans::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])

@@ -23,14 +23,14 @@ use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class CarePlanRegistryQualityTest extends TestCase
 {
-    use BuildsCarePlanResponses;
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -52,9 +52,9 @@ class CarePlanRegistryQualityTest extends TestCase
             $resource['id'] = (string) Str::uuid();
             $resource['title'] = 'Full '.$status;
             $resource['status'] = $status;
-            $ids[] = $repository->storeResource($resource, $person->id, $legalEntity->id)->id;
+            $ids[] = $this->storeCarePlan($resource, $person->id, $legalEntity->id)->id;
         }
-        $partial = $repository->storeResource(array_replace($this->resource(), ['title' => 'Incomplete activity']), $person->id, $legalEntity->id);
+        $partial = $this->storeCarePlan(array_replace($this->resource(), ['title' => 'Incomplete activity']), $person->id, $legalEntity->id);
         CarePlanActivity::forceCreate(['carePlanId' => $partial->id, 'uuid' => (string) Str::uuid(), 'status' => 'scheduled', 'kind' => 'medication_request']);
         $legacy = CarePlan::forceCreate([
             'uuid' => (string) Str::uuid(), 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
@@ -89,7 +89,7 @@ class CarePlanRegistryQualityTest extends TestCase
                 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
                 'status' => 'draft', 'title' => 'Local draft draft',
             ]),
-            $repository->storeResource(array_replace($this->resource(), [
+            $this->storeCarePlan(array_replace($this->resource(), [
                 'status' => 'DRAFT', 'title' => 'Local draft DRAFT',
             ]), $person->id, $legalEntity->id),
         ];
@@ -137,7 +137,7 @@ class CarePlanRegistryQualityTest extends TestCase
         $resource = $this->resource();
         $resource['title'] = $resource['id'];
         $resource['requisition'] = '4321-8765-2109-6543';
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
         $displayTitles = array_column($repository->patientListing($person->id, ['completeness' => 'all'], $legalEntity->id), 'title');
         $expected = [
             __('care-plan.care_plan_with_number', ['number' => '1234-5678-9012-3456']),
@@ -245,7 +245,7 @@ class CarePlanRegistryQualityTest extends TestCase
     private function approvalContext(array $scopes): array
     {
         ['person' => $person, 'legalEntity' => $legalEntity, 'employee' => $employee] = $this->compositionFixture(scopes: $scopes);
-        $plan = Repository::carePlan()->storeResource($this->resource(), $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($this->resource(), $person->id, $legalEntity->id);
         $this->assertTrue(auth()->user()->can('care_plan:read'));
         $this->assertTrue(auth()->user()->can('view', $plan));
         $recipient = Identifier::create(['value' => $employee->uuid]);

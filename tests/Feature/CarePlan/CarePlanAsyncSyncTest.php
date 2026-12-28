@@ -28,7 +28,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use RuntimeException;
-use Tests\Concerns\BuildsCarePlanResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -36,7 +36,7 @@ use Illuminate\Database\Eloquent\Collection;
 
 class CarePlanAsyncSyncTest extends TestCase
 {
-    use BuildsCarePlanResponses;
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -260,7 +260,7 @@ class CarePlanAsyncSyncTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $repository = app(CarePlanRepository::class);
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
         $repository->syncSummaries($this->carePlanList([['id' => $plan->uuid, 'title' => 'Incomplete summary', 'status' => 'completed']]), $person->id, $legalEntity->id);
 
         $this->assertSame($resource['title'], $plan->fresh()->title);

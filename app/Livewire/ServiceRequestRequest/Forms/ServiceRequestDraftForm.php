@@ -11,9 +11,7 @@ use App\Livewire\ClinicalRequest\Forms\ClinicalRequestDraftForm;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Repositories\Repository;
 use App\Services\Dictionary\ServiceSearch;
-use Carbon\CarbonImmutable;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 
@@ -212,16 +210,8 @@ class ServiceRequestDraftForm extends ClinicalRequestDraftForm
             ->values()
             ->all();
 
-        $scheduledPeriod = data_get(Repository::carePlanActivity()->getResource($activity), 'detail.scheduledPeriod', []);
-
-        $this->fillPeriod(
-            isset($scheduledPeriod['start'])
-                ? CarbonImmutable::parse($scheduledPeriod['start'])->setTimezone(config('app.timezone'))
-                : null,
-            isset($scheduledPeriod['end'])
-                ? CarbonImmutable::parse($scheduledPeriod['end'])->setTimezone(config('app.timezone'))
-                : null,
-        );
+        $schedule = $activity->localPeriod();
+        $this->fillPeriod($schedule['start'], $schedule['end']);
     }
 
     /**

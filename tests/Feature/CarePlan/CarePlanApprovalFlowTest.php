@@ -24,7 +24,6 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\User;
 use App\Repositories\MedicalEvents\Repository;
-use App\Repositories\Repository as CoreRepository;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\Client\Response as HttpResponse;
@@ -561,7 +560,7 @@ class CarePlanApprovalFlowTest extends TestCase
         $plan = $this->plan(['terms_of_service' => 'INPATIENT', 'status' => CarePlanStatus::DRAFT->value]);
         $submission = RemoteEHealthLinksProcessing::startSubmission($plan, [
             'changes' => ['status' => 'new'],
-            'resource' => [...CoreRepository::carePlan()->getResource($plan), 'status' => 'draft'],
+            'resource' => ['id' => $plan->uuid, 'status' => 'draft'],
             'operationContext' => [],
         ]);
 

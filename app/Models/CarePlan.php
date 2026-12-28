@@ -465,15 +465,7 @@ class CarePlan extends Model implements SubmittedToEHealth
      */
     public function localPeriod(): array
     {
-        return array_map(
-            static fn(?string $moment): ?CarbonImmutable => $moment === null
-                ? null
-                : CarbonImmutable::parse($moment, 'UTC')->setTimezone(config('app.timezone')),
-            [
-                'start' => $this->effectivePeriod?->getRawOriginal('start'),
-                'end' => $this->effectivePeriod?->getRawOriginal('end'),
-            ],
-        );
+        return $this->effectivePeriod?->toLocal() ?? ['start' => null, 'end' => null];
     }
 
     /**

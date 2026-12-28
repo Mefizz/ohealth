@@ -159,8 +159,10 @@
                         $displayTitle = $plan->displayTitle();
 
                         $created = $plan->created_at?->format(config('app.date_format', 'd.m.Y')) ?? '-';
-                        $start = $plan->period_start?->format(config('app.date_format', 'd.m.Y')) ?? '-';
-                        $end = $plan->period_end?->format(config('app.date_format', 'd.m.Y')) ?? '-';
+                        ['start' => $start, 'end' => $end] = array_map(
+                            static fn ($moment) => $moment?->format(config('app.date_format', 'd.m.Y')) ?? '-',
+                            $plan->localPeriod(),
+                        );
 
                         $medRecordNo = $plan->encounterIdentifier?->value ?? $plan->encounter?->uuid ?? $plan->requisition ?? $plan->encounter_id ?? '-';
                     @endphp

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanCompletenessFilter;
 use App\Enums\CarePlanStatus;
+use App\Enums\CarePlanStatusFilter;
 use App\Enums\CarePlanTermsOfService;
 use App\Enums\JobStatus;
 use App\Models\Employee\Employee;
@@ -26,8 +28,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use App\Repositories\Repository;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 
 class CarePlan extends Model implements SubmittedToEHealth
@@ -132,9 +134,166 @@ class CarePlan extends Model implements SubmittedToEHealth
     #[Scope]
     protected function notExpired(Builder $query): Builder
     {
-        return $query->where(static fn (Builder $period): Builder => $period
-            ->whereNull('period_end')
-            ->orWhereDate('period_end', '>=', today()));
+        return $query
+            ->whereDoesntHave('effectivePeriod', static fn(Builder $period): Builder => $period->where('end', '<', today()->utc()))
+            ->where(static fn(Builder $legacy): Builder => $legacy
+                ->whereNull('period_end')
+                ->orWhereDate('period_end', '>=', today()));
+    }
+
+    /**
+     * Filter the care plans registered in eHealth for the patient in the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  int  $personId
+     * @param  int  $legalEntityId
+     * @return Builder
+     */
+    #[Scope]
+    protected function registeredFor(Builder $query, int $personId, int $legalEntityId): Builder
+    {
+        return $query->wherePersonId($personId)->whereLegalEntityId($legalEntityId)->whereNotNull('uuid');
+    }
+
+    /**
+     * Filter by the status chosen in the list: a status, the unfinished ones or any.
+     *
+     * @param  Builder  $query
+     * @param  string  $status  Value of CarePlanStatusFilter or CarePlanStatus
+     * @return Builder
+     */
+    #[Scope]
+    protected function filterByStatus(Builder $query, string $status): Builder
+    {
+        return match ($status) {
+            CarePlanStatusFilter::ALL->value => $query,
+            CarePlanStatusFilter::CURRENT->value => $query->whereIn(DB::raw('LOWER(status)'), [
+                CarePlanStatus::ACTIVE->value,
+                CarePlanStatus::PENDING->value,
+                CarePlanStatus::DRAFT->value,
+                CarePlanStatus::ON_HOLD->value,
+            ]),
+            default => $query->where(DB::raw('LOWER(status)'), CarePlanStatus::normalize($status)),
+        };
+    }
+
+    /**
+     * Filter by whether all the details of the care plan and its activities are stored. A draft is always complete,
+     * since it has no details in eHealth.
+     *
+     * @param  Builder  $query
+     * @param  string  $completeness  Value of CarePlanCompletenessFilter
+     * @return Builder
+     */
+    #[Scope]
+    protected function filterByCompleteness(Builder $query, string $completeness): Builder
+    {
+        return match (CarePlanCompletenessFilter::tryFrom($completeness)) {
+            CarePlanCompletenessFilter::COMPLETE => $query->where(static fn(Builder $complete): Builder => $complete
+                ->where(DB::raw('LOWER(status)'), CarePlanStatus::DRAFT->value)
+                ->orWhere(static fn(Builder $stored): Builder => $stored
+                    ->whereNotNull('details_synced_at')
+                    ->whereDoesntHave('activities', static fn(Builder $activity): Builder => $activity->whereNull('details_synced_at')))),
+            CarePlanCompletenessFilter::INCOMPLETE => $query
+                ->whereNot(DB::raw('LOWER(status)'), CarePlanStatus::DRAFT->value)
+                ->where(static fn(Builder $incomplete): Builder => $incomplete
+                    ->whereNull('details_synced_at')
+                    ->orWhereHas('activities', static fn(Builder $activity): Builder => $activity->whereNull('details_synced_at'))),
+            default => $query,
+        };
+    }
+
+    /**
+     * Filter by a part of the title, of the public number and of the number of the encounter. Empty values are skipped.
+     *
+     * @param  Builder  $query
+     * @param  string  $title
+     * @param  string  $encounterId
+     * @param  string  $requisition
+     * @return Builder
+     */
+    #[Scope]
+    protected function filterByText(Builder $query, string $title = '', string $encounterId = '', string $requisition = ''): Builder
+    {
+        return $query
+            ->when($title !== '', static fn(Builder $plans): Builder => $plans->whereLike('title', "%$title%"))
+            ->when($requisition !== '', static fn(Builder $plans): Builder => $plans->whereLike('requisition', "%$requisition%"))
+            ->when($encounterId !== '', static fn(Builder $plans): Builder => $plans
+                ->where(DB::raw('CAST(encounter_id AS TEXT)'), 'like', "%$encounterId%"));
+    }
+
+    /**
+     * Filter the care plans that start and end within the given dates of the application timezone. Empty dates are skipped.
+     *
+     * @param  Builder  $query
+     * @param  string  $startDate
+     * @param  string  $endDate
+     * @return Builder
+     */
+    #[Scope]
+    protected function filterByPeriod(Builder $query, string $startDate, string $endDate): Builder
+    {
+        return $query
+            ->when($startDate !== '', static fn(Builder $plans): Builder => $plans->whereRelation(
+                'effectivePeriod',
+                'start',
+                '>=',
+                CarbonImmutable::parse($startDate, config('app.timezone'))->startOfDay()->utc(),
+            ))
+            ->when($endDate !== '', static fn(Builder $plans): Builder => $plans->whereRelation(
+                'effectivePeriod',
+                'end',
+                '<=',
+                CarbonImmutable::parse($endDate, config('app.timezone'))->endOfDay()->utc(),
+            ));
+    }
+
+    /**
+     * Load the records shown in the lists of care plans.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function withListRelations(Builder $query): Builder
+    {
+        return $query->with([
+            'effectivePeriod',
+            'termsOfServiceConcept.coding',
+            'encounterIdentifier',
+            'encounter.episode',
+            'encounter.diagnoses.condition',
+            'author.party',
+            'activities',
+        ]);
+    }
+
+    /**
+     * Order for the lists: the complete care plans first, then by the status, from the active to the finished ones,
+     * and by the start, from the latest.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function orderedForList(Builder $query): Builder
+    {
+        return $query
+            ->orderByRaw("CASE
+                WHEN LOWER(care_plans.status) = 'draft' THEN 0
+                WHEN care_plans.details_synced_at IS NULL OR EXISTS (
+                    SELECT 1 FROM care_plan_activities
+                    WHERE care_plan_activities.care_plan_id = care_plans.id AND care_plan_activities.details_synced_at IS NULL
+                ) THEN 1 ELSE 0 END")
+            ->orderByRaw("CASE LOWER(care_plans.status) WHEN 'active' THEN 0 WHEN 'new' THEN 1 WHEN 'draft' THEN 2 WHEN 'on-hold' THEN 3
+                WHEN 'cancelled' THEN 5 WHEN 'canceled' THEN 5 WHEN 'completed' THEN 5 WHEN 'terminated' THEN 5
+                WHEN 'revoked' THEN 5 WHEN 'entered-in-error' THEN 5 ELSE 4 END")
+            ->orderByRaw(
+                'COALESCE((SELECT start FROM periods WHERE periodable_id = care_plans.id AND periodable_type = ? LIMIT 1), care_plans.created_at) DESC',
+                [$this->getMorphClass()],
+            )
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
     }
 
     /**
@@ -372,9 +531,14 @@ class CarePlan extends Model implements SubmittedToEHealth
         return $this->belongsTo(Encounter::class);
     }
 
+    /**
+     * UUID of the episode the care plan was created in.
+     *
+     * @return string|null
+     */
     public function episodeUuid(): ?string
     {
-        return Repository::carePlan()->episodeUuid($this);
+        return $this->encounter?->episode?->value;
     }
 
     public function activities(): HasMany
@@ -459,13 +623,15 @@ class CarePlan extends Model implements SubmittedToEHealth
     }
 
     /**
-     * Start and end of the care plan in the application timezone.
+     * Start and end of the care plan in the application timezone. A care plan stored before its period was kept
+     * as a related record has only the dates.
      *
      * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
      */
     public function localPeriod(): array
     {
-        return $this->effectivePeriod?->toLocal() ?? ['start' => null, 'end' => null];
+        return $this->effectivePeriod?->toLocal()
+            ?? ['start' => $this->periodStart?->toImmutable(), 'end' => $this->periodEnd?->toImmutable()];
     }
 
     /**
@@ -543,10 +709,12 @@ class CarePlan extends Model implements SubmittedToEHealth
 
     public function getCareProvisionConditionsAttribute(): ?string
     {
-        return match ($this->termsOfService) {
+        $code = $this->termsOfServiceCode();
+
+        return match ($code) {
             'OUTPATIENT' => __('care-plan.terms_outpatient'),
             'INPATIENT' => __('care-plan.terms_inpatient'),
-            default => $this->termsOfService,
+            default => $code,
         };
     }
 

@@ -125,14 +125,17 @@ class CarePlanAsyncSyncTest extends TestCase
     #[DataProvider('patientFailures')]
     public function test_index_continues_after_a_patient_failure_and_never_reports_full_success(bool $firstPatientFails): void
     {
-        ['person' => $person, 'legalEntity' => $legalEntity, 'user' => $user] = $this->compositionFixture(scopes: ['care_plan:read']);
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $patients = new Collection([$person]);
         for ($index = 0; $index < 2; $index++) {
             $patients->push(Person::create(['uuid' => (string) Str::uuid(), 'birth_date' => '2000-01-01', 'gender' => 'MALE']));
         }
-        $repository = Mockery::mock(CarePlanRepository::class)->makePartial();
-        $repository->shouldReceive('patientsForSync')->once()->with($legalEntity->id, $user)->andReturn($patients);
-        $this->instance(CarePlanRepository::class, $repository);
+        foreach ($patients as $patient) {
+            CarePlan::forceCreate([
+                'uuid' => (string) Str::uuid(), 'personId' => $patient->id, 'legalEntityId' => $legalEntity->id,
+                'status' => 'active', 'title' => 'Summary only',
+            ]);
+        }
         $lock = null;
         if ($firstPatientFails) {
             $api = Mockery::mock(CarePlanApi::class);

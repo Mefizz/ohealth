@@ -10,7 +10,6 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\Person\Person;
 use App\Services\MedicalEvents\PatientApprovalService;
-use App\Repositories\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -86,7 +85,7 @@ class PatientApprovalForm extends BaseForm
         $ids = array_values(array_unique($ids));
         $model = PatientApprovalService::RESOURCE_MODELS[$type];
         $query = $type === CarePlan::RESOURCE_TYPE
-            ? Repository::carePlan()->approvalQuery($person->id, (int) legalEntity()->id)
+            ? CarePlan::registeredFor($person->id, legalEntity()->id)
             : $model::query()->where('person_id', $person->id);
 
         if (

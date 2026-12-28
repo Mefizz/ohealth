@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\Person\Records;
 
 use App\Classes\eHealth\EHealth;
+use App\Enums\CarePlanCompletenessFilter;
 use App\Enums\JobStatus;
 use App\Enums\Person\AuthenticationMethod;
 use App\Enums\Status;
@@ -288,7 +289,10 @@ class PatientApproval extends Component
         }
 
         if ($this->carePlansOnly && $this->linkId === null && $this->approvalId === null) {
-            $this->targetCarePlanUuids = Repository::carePlan()->incompleteApprovalUuids($this->personId, (int) legalEntity()->id);
+            $this->targetCarePlanUuids = CarePlan::registeredFor($this->personId, legalEntity()->id)
+                ->filterByCompleteness(CarePlanCompletenessFilter::INCOMPLETE->value)
+                ->pluck('uuid')
+                ->all();
             if ($this->targetCarePlanUuids === []) {
                 Session::flash('info', __('care-plan.no_plans_need_access'));
 
@@ -637,7 +641,7 @@ class PatientApproval extends Component
         $type = $this->recordType();
 
         if ($this->carePlansOnly || $type === CarePlan::RESOURCE_TYPE) {
-            $query = Repository::carePlan()->approvalQuery($this->personId, (int) legalEntity()->id);
+            $query = CarePlan::registeredFor($this->personId, legalEntity()->id);
 
             return $this->carePlansOnly ? $query->whereIn('uuid', $this->targetCarePlanUuids) : $query;
         }

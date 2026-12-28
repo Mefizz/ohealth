@@ -10,7 +10,10 @@ use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
+use App\Models\Person\Person;
 use App\Repositories\Repository;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
@@ -32,18 +35,36 @@ trait SynchronizesCarePlans
         $repository = Repository::carePlan();
         $planApi = EHealth::carePlan();
         foreach ($carePlans as $summary) {
-            $patient = $repository->resolvePatientContext($personId, $patientUuid ?? data_get($summary, 'subject.identifier.value'));
+            $patient = $this->findSyncedPatient($personId, $patientUuid ?? data_get($summary, 'subject.identifier.value'));
             if ($token !== null) {
                 $planApi->withToken($token);
             }
             /** @var CarePlanDetails $details */
-            $details = $planApi->getDetails($patient['uuid'], $summary['id'])->validate();
+            $details = $planApi->getDetails($patient->uuid, $summary['id'])->validate();
             if ($details->get('id') !== $summary['id']) {
                 throw ValidationException::withMessages(['id' => 'Care Plan details do not match the requested resource.']);
             }
-            $activities = $this->fetchAllActivityResources($patient['uuid'], $summary['id'], token: $token);
-            $repository->syncWithActivities($details, $activities, $patient['id'], $legalEntityId);
+            $activities = $this->fetchAllActivityResources($patient->uuid, $summary['id'], token: $token);
+            $repository->syncWithActivities($details, $activities, $patient->id, $legalEntityId);
         }
+    }
+
+    /**
+     * Find the patient whose care plans are synchronized. The local ID and the eHealth UUID have to belong to the same
+     * patient when both are given.
+     *
+     * @param  int|null  $personId
+     * @param  string|null  $patientUuid
+     * @return Person
+     * @throws ModelNotFoundException
+     */
+    protected function findSyncedPatient(?int $personId, ?string $patientUuid): Person
+    {
+        return $personId === null
+            ? Person::whereNotNull('uuid')->whereUuid($patientUuid)->firstOrFail()
+            : Person::whereKey($personId)
+                ->when($patientUuid !== null, static fn(Builder $person): Builder => $person->whereUuid($patientUuid))
+                ->firstOrFail();
     }
 
     protected function synchronizePatient(string $patientUuid, int $personId, int $legalEntityId, array $query = []): void

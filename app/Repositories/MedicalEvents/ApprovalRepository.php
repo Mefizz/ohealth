@@ -17,13 +17,10 @@ use App\Models\LegalEntity;
 use App\Models\EhealthLink;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use App\Models\Person\Person;
-use App\Classes\eHealth\EHealth;
 use App\Models\Employee\Employee;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use App\Enums\Person\ApprovalStatus;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Database\Eloquent\Model;
@@ -34,10 +31,7 @@ use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Relations\AuthenticationMethod;
 use App\Repositories\Repository;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Models\MedicalEvents\Mongo\Approval as MongoApproval;
 use App\Exceptions\MedicalEvents\ApprovalVerificationException;
-use App\Exceptions\EHealth\EHealthValidationException;
-use Exception;
 
 /**
  * @property Approval $model
@@ -311,151 +305,38 @@ class ApprovalRepository extends BaseRepository
     }
 
     /**
-     * Fetch approvals from eHealth and sync them locally for a given polymorphic entity.
-     * Reconcile missing approvals only after every page of a successful response is
-     * validated, including a complete empty list. Failed/incomplete snapshots leave
-     * local access unchanged; pending jobs and recipient scoping remain protected.
+     * Store all the approvals eHealth has for the care plan and make the other stored ones inactive, except those
+     * eHealth is still processing. An approval of several records stays with the patient it belongs to.
      *
-     * - Prefers Get approvals filters (`granted_resource_type`, `granted_resources`) when patient uuid is known.
-     * - Still applies a client-side filter as a safety net if the API ignores filters.
-     * - Stores the full raw eHealth JSON in MongoDB (Mongo\Approval).
-     * - Extracts reason_id (FK → identifiers) from the reason object — never writes a raw string.
-     * - Extracts granted_to_id (FK → identifiers) from the granted_to identifier value.
-     *
-     * @see https://e-health-ua.atlassian.net/wiki/spaces/EH/pages/2115600961/Get+approvals
+     * @param  CarePlan  $carePlan
+     * @param  list<array>  $approvals  Validated approvals from every page of the list
+     * @return void
+     * @throws InvalidArgumentException  When an approval is stored for another patient
+     * @throws Throwable
      */
-    public function syncApprovals(Model $entity, string $resourceType, array $additionalFilters = [], ?string $token = null): void
+    public function saveCarePlanApprovals(CarePlan $carePlan, array $approvals): void
     {
-        if (empty($entity->uuid)) {
-            return;
-        }
+        $this->storageTransaction(function () use ($carePlan, $approvals): void {
+            $uuids = array_column($approvals, 'id');
+            $storedApprovals = Approval::whereIn('uuid', $uuids)->with('approvable')->get()->keyBy('uuid');
 
-        try {
-            $api = EHealth::approval();
-            if ($token !== null) {
-                $api->withToken($token);
-            }
-            $patientUuid = null;
+            foreach ($approvals as $data) {
+                $approval = $storedApprovals->get($data['id']);
+                $owner = $approval?->approvable instanceof Person ? $approval->approvable : $carePlan;
 
-            if (method_exists($entity, 'person') && $entity->person) {
-                $patientUuid = $entity->person->uuid;
-            } elseif (isset($entity->person_id)) {
-                $person = Person::find($entity->person_id);
-                $patientUuid = $person?->uuid;
+                if ($owner instanceof Person && $owner->id !== $carePlan->personId) {
+                    throw new InvalidArgumentException('The approval belongs to another patient.');
+                }
+
+                $this->sync($data, $owner, $approval);
             }
 
-            $filters = array_filter(array_merge([
-                'granted_resource_type' => $resourceType,
-                'granted_resources' => $entity->uuid,
-            ], $additionalFilters), static fn ($value) => $value !== null && $value !== '');
-
-            $data = [];
-            $page = 1;
-            do {
-                $query = $filters;
-                if ($page > 1) {
-                    $query['page'] = $page;
-                }
-                $response = $patientUuid
-                    ? $api->getPatientApprovals($patientUuid, $query)
-                    : $api->getMany($query);
-                $pageData = $response->validate();
-                $paging = $response->getPaging();
-                if ((int) ($paging['page_number'] ?? $paging['page'] ?? 0) !== $page) {
-                    throw ValidationException::withMessages(['paging' => 'Unexpected approval response page.']);
-                }
-                foreach ($pageData as $approvalData) {
-                    if ($patientUuid) {
-                        $matchesResource = collect($approvalData['granted_resources'] ?? [])->contains(
-                            fn (array $resource): bool => data_get($resource, 'identifier.type.coding.0.code') === $resourceType
-                                && data_get($resource, 'identifier.value') === $entity->uuid
-                        );
-                        if (!$matchesResource) {
-                            continue;
-                        }
-                    }
-                    $data[] = $approvalData;
-                }
-                $page++;
-            } while ($page <= (int) $paging['total_pages']);
-
-            $this->storageTransaction(function () use ($entity, $data, $additionalFilters, $patientUuid): void {
-                $syncedUuids = [];
-                foreach ($data as $approvalData) {
-                    $existing = Approval::whereUuid($approvalData['id'])->with('approvable')->first();
-                    if ($existing?->approvable instanceof Person && $existing->approvable->uuid !== $patientUuid) {
-                        throw ValidationException::withMessages(['approval' => __('care-plan.approval_result_unavailable')]);
-                    }
-                    // Persist full raw eHealth JSON to MongoDB
-                    try {
-                        MongoApproval::updateOrCreate(
-                            ['id' => $approvalData['id']],
-                            $approvalData
-                        );
-                    } catch (Throwable $e) {
-                        Log::warning('MedicalEvents\\ApprovalRepository Mongo sync failed: '.$e->getMessage());
-                    }
-
-                    $syncedUuids[] = $approvalData['id'];
-
-                    if ($existing?->approvable instanceof Person) {
-                        // A shared approval belongs to the patient; refreshing one granted resource must not reparent it.
-                        $this->sync($approvalData, $existing->approvable, $existing);
-
-                        continue;
-                    }
-
-                    // Resolve granted_to → Identifier FK
-                    $grantedToValue = $approvalData['granted_to']['identifier']['value'] ?? null;
-                    $grantedToCode = $approvalData['granted_to']['identifier']['type']['coding'][0]['code'] ?? 'legal_entity';
-
-                    // Resolve reason → Identifier FK (never a raw string)
-                    $reasonValue = $approvalData['reason']['value'] ?? null;
-
-                    // Resolve created_by → Identifier FK
-                    $createdByValue = $approvalData['created_by']['identifier']['value'] ?? null;
-
-                    Approval::updateOrCreate(
-                        ['uuid' => $approvalData['id']],
-                        [
-                            'approvable_type' => get_class($entity),
-                            'approvable_id' => $entity->id,
-                            'granted_to_id' => $this->resolveIdentifier($grantedToValue)?->id,
-                            'granted_to_type' => $grantedToCode,
-                            'reason_id' => $this->resolveIdentifier($reasonValue)?->id,
-                            'created_by_id' => $this->resolveIdentifier($createdByValue)?->id,
-                            'status' => ApprovalStatus::forStorage($approvalData['status'] ?? (!empty($approvalData['is_verified']) ? ApprovalStatus::ACTIVE->value : ApprovalStatus::PENDING->value)),
-                            'access_level' => $approvalData['access_level'] ?? 'read',
-                            'is_verified' => (bool) ($approvalData['is_verified'] ?? false),
-                            'expires_at' => $approvalData['expires_at'] ?? null,
-                        ]
-                    );
-                }
-
-                $inactiveQuery = Approval::where('approvable_type', get_class($entity))
-                    ->where('approvable_id', $entity->id)
-                    ->whereDoesntHave('ehealthLinks', fn ($links) => $links->whereHas('job', fn ($jobs) => $jobs->whereIn('status', ['PENDING', 'PROCESSING'])))
-                    ->whereNotIn('uuid', $syncedUuids);
-
-                if (isset($additionalFilters['granted_to.identifier.value'])) {
-                    $inactiveQuery->whereHas('grantedTo', static fn ($query) => $query
-                        ->whereValue($additionalFilters['granted_to.identifier.value']));
-                }
-
-                $inactiveQuery->update(['status' => ApprovalStatus::INACTIVE->value]);
-            });
-            $entity->unsetRelation('approvals');
-        } catch (EHealthValidationException $e) {
-            if ($entity instanceof CarePlan) {
-                throw $e;
-            }
-            Log::error('MedicalEvents\ApprovalRepository syncing failed: ' . $e->getFormattedMessage());
-        } catch (Exception $e) {
-            if ($entity instanceof CarePlan) {
-                throw $e;
-            }
-            Log::error('MedicalEvents\ApprovalRepository syncing failed: ' . $e->getMessage());
-        }
+            $carePlan->approvals()
+                ->whereNotIn('uuid', $uuids)
+                ->whereDoesntHave('ehealthLinks.job', static fn(Builder $job): Builder => $job
+                    ->whereIn('status', [JobStatus::PENDING->value, JobStatus::PROCESSING->value]))
+                ->update(['status' => ApprovalStatus::INACTIVE->value]);
+        });
     }
 
     /**
@@ -754,27 +635,6 @@ class ApprovalRepository extends BaseRepository
                 );
             }
         });
-    }
-
-    /**
-     * Get data that is related to the person.
-     *
-     * @param  string  $entityUuid  UUID of the entity ('person', 'encounter', 'procedure' etc) (optional)
-     * @param  Model|null  $approvableModel  Specific polymorphic parent model instance.
-     * @return array
-     */
-    public function get(Model $approvableModel, ?string $entityUuid = null): array
-    {
-        $query = $this->model::withAllRelations();
-
-        $approvableModelId = empty($entityUuid)
-            ? $approvableModel->id
-            : $approvableModel->where('uuid', $entityUuid)->first()?->id;
-
-        $query->where('approvable_type', get_class($approvableModel))
-            ->where('approvable_id', $approvableModelId);
-
-        return $query->get()->toArray();
     }
 
     /**

@@ -30,7 +30,7 @@ class CarePlanApprovalRepositoryResolutionTest extends TestCase
         $repo = Repository::approval();
 
         $this->assertInstanceOf(ApprovalRepository::class, $repo);
-        $this->assertTrue(method_exists($repo, 'syncApprovals'));
+        $this->assertTrue(method_exists($repo, 'saveCarePlanApprovals'));
     }
 
     public function test_care_plan_sync_call_sites_use_medical_events_repository(): void

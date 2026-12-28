@@ -7,6 +7,7 @@ namespace App\Jobs;
 use App\Core\EHealthJob;
 use App\Core\PatientEHealthJob;
 use App\Enums\CarePlanStatus;
+use App\Models\CarePlan;
 use App\Models\LegalEntity;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
 use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
@@ -17,7 +18,9 @@ use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Throwable;
@@ -185,12 +188,7 @@ class CarePlanFullSync extends PatientEHealthJob
                 $activities = $this->fetchAllActivityResources($patient->uuid, $this->resourceUuid, token: $this->token);
                 $plan = Repository::carePlan()->syncWithActivities($validatedData, $activities, $patient->id, $this->legalEntity->id);
                 if ((($this->batch()?->options ?? []) + $this->patientContext)['care_plan_approvals'] ?? false) {
-                    MedicalEventsRepository::approval()->syncApprovals(
-                        $plan,
-                        'care_plan',
-                        [],
-                        $this->token
-                    );
+                    $this->syncApprovals($plan);
                 }
             } catch (EHealthResponseException $exception) {
                 if ($exception->getCode() !== 403) {
@@ -206,6 +204,46 @@ class CarePlanFullSync extends PatientEHealthJob
             return;
         }
         $this->synchronizeResources($validatedData, $this->personId, $this->legalEntity->id, $this->patientUuid, $this->token);
+    }
+
+    /**
+     * Read every page of the approvals of the care plan, then store them. Nothing is stored unless all the pages are received.
+     *
+     * @param  CarePlan  $carePlan
+     * @return void
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     * @throws ValidationException
+     * @throws Throwable
+     */
+    protected function syncApprovals(CarePlan $carePlan): void
+    {
+        $approvals = [];
+        $page = 1;
+
+        do {
+            $response = EHealth::approval()->withToken($this->token)->getPatientApprovals($carePlan->person->uuid, [
+                'granted_resource_type' => CarePlan::RESOURCE_TYPE,
+                'granted_resources' => $carePlan->uuid,
+                'page' => $page,
+            ]);
+            $items = $response->validate();
+            $paging = $response->getPaging();
+
+            if ((int) ($paging['page_number'] ?? $paging['page']) !== $page) {
+                throw ValidationException::withMessages(['paging' => 'Unexpected page of the approvals.']);
+            }
+
+            array_push($approvals, ...array_filter(
+                $items,
+                static fn(array $approval): bool => collect($approval['granted_resources'] ?? [])->contains(
+                    static fn(array $resource): bool => data_get($resource, 'identifier.type.coding.0.code') === CarePlan::RESOURCE_TYPE
+                        && data_get($resource, 'identifier.value') === $carePlan->uuid,
+                ),
+            ));
+            $page++;
+        } while ($page <= (int) $paging['total_pages']);
+
+        MedicalEventsRepository::approval()->saveCarePlanApprovals($carePlan, $approvals);
     }
 
     private function isPatientRegistrySync(): bool

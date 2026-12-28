@@ -6,11 +6,20 @@ namespace App\Models\MedicalEvents\Sql\Medications;
 
 use App\Enums\Medication\RequestResourceType;
 use App\Enums\Medication\RequestSource;
+use App\Enums\Person\MedicationRequestStatus;
+use App\Models\CarePlanActivity;
+use App\Models\User;
+use App\Models\CarePlan;
+use App\Models\Employee\Employee;
+use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\MedicalEvents\Sql\Period;
+use App\Models\Person\Person;
 use Eloquence\Behaviours\HasCamelCasing;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -139,5 +148,158 @@ class MedicationRequestRequest extends Model
     public function priority(): BelongsTo
     {
         return $this->belongsTo(CodeableConcept::class, 'priority_id');
+    }
+
+    /**
+     * Employee who issues the request.
+     *
+     * @return BelongsTo
+     */
+    public function employee(): BelongsTo
+    {
+        return $this->belongsTo(Employee::class);
+    }
+
+    /**
+     * Patient the medication is prescribed to.
+     *
+     * @return BelongsTo
+     */
+    public function person(): BelongsTo
+    {
+        return $this->belongsTo(Person::class);
+    }
+
+    /**
+     * Filter the records of the patient.
+     *
+     * @param  Builder  $query
+     * @param  int  $personId
+     * @return Builder
+     */
+    #[Scope]
+    protected function forPerson(Builder $query, int $personId): Builder
+    {
+        return $query->wherePersonId($personId);
+    }
+
+    /**
+     * Filter the requests to issue a prescription, leaving out the issued prescriptions.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function onlyRequests(Builder $query): Builder
+    {
+        return $query->whereResourceType(self::TYPE_REQUEST);
+    }
+
+    /**
+     * Filter the records issued in the encounter.
+     *
+     * @param  Builder  $query
+     * @param  string  $encounterUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedInEncounter(Builder $query, string $encounterUuid): Builder
+    {
+        return $query->whereHas('context', static fn(Builder $identifier): Builder => $identifier->whereValue($encounterUuid));
+    }
+
+    /**
+     * Filter the records issued by the employees of the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereHas('employee', static fn(Builder $employee): Builder => $employee->whereLegalEntityId($legalEntity->id));
+    }
+
+    /**
+     * Filter the records the user can reject: the ones issued by the legal entity and the ones based on the activities
+     * of the care plans the user can change.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function manageableBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->where(static fn(Builder $manageable): Builder => $manageable
+            ->issuedByLegalEntity($legalEntity)
+            ->orWhereHas('basedOn', static fn(Builder $identifier): Builder => $identifier->whereIn(
+                'value',
+                CarePlanActivity::whereIn('care_plan_id', CarePlan::writableFor($user, $legalEntity)->select('id'))->selectRaw('uuid::text'),
+            )));
+    }
+
+    /**
+     * Whether eHealth does not inform patients about prescriptions of the medical program.
+     *
+     * @return bool
+     */
+    public function isNotificationDisabled(): bool
+    {
+        return (bool) data_get(
+            dictionary()->medicalPrograms()->firstWhere('id', $this->medicationProgramId),
+            'medical_program_settings.request_notification_disabled',
+            false,
+        );
+    }
+
+    /**
+     * Whether the request is a local draft eHealth does not have yet.
+     *
+     * @return bool
+     */
+    public function isDraft(): bool
+    {
+        return $this->resourceType === self::TYPE_REQUEST
+            && MedicationRequestStatus::resolve($this->status) === MedicationRequestStatus::DRAFT;
+    }
+
+    /**
+     * Whether eHealth has the request and waits for it to be signed.
+     *
+     * @return bool
+     */
+    public function isAwaitingSignature(): bool
+    {
+        return $this->resourceType === self::TYPE_REQUEST
+            && MedicationRequestStatus::resolve($this->status) === MedicationRequestStatus::NEW;
+    }
+
+    /**
+     * UUID of the prescription eHealth created once the request was signed, null when it is not signed.
+     *
+     * @return string|null
+     */
+    public function prescriptionUuid(): ?string
+    {
+        return $this->resourceType === self::TYPE_PRESCRIPTION ? $this->uuid : ($this->ehealthPayload['active_id'] ?? null);
+    }
+
+    /**
+     * Care plan activity of the legal entity the record is based on.
+     *
+     * @param  int  $legalEntityId
+     * @return CarePlanActivity|null
+     */
+    public function carePlanActivity(int $legalEntityId): ?CarePlanActivity
+    {
+        return CarePlanActivity::whereUuid($this->basedOn?->value)
+            ->whereHas('carePlan', fn(Builder $carePlan): Builder => $carePlan
+                ->wherePersonId($this->personId)
+                ->whereLegalEntityId($legalEntityId))
+            ->with('carePlan.person')
+            ->first();
     }
 }

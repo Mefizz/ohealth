@@ -4,78 +4,74 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
-use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
-use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
+use App\Classes\eHealth\Api\Patient\DeviceRequest as DeviceRequestApi;
 use App\Classes\eHealth\Api\Person as PersonApi;
-use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
-use GuzzleHttp\Psr7\Response;
-use Mockery;
-
+use App\Classes\eHealth\EHealthResponse;
+use App\Enums\CarePlanStatus;
 use App\Enums\Person\ApprovalStatus;
-use App\Livewire\CarePlan\CarePlanShow;
+use App\Enums\Person\DeviceRequestStatus;
+use App\Enums\ResourceType;
+use App\Enums\Status;
+use App\Enums\User\Role;
+use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
+use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanApprovals;
+use App\Livewire\CarePlan\CarePlanShow;
+use App\Livewire\DeviceRequestRequest\DeviceRequestRequestSubmission;
+use App\Livewire\Dictionary\ServiceCatalog;
+use App\Livewire\Person\Records\PatientApproval;
+use App\Livewire\ServiceRequestRequest\CarePlanServiceRequestRequest;
+use App\Livewire\ServiceRequestRequest\ServiceRequestRequestSubmission;
 use App\Models\CarePlan;
+use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Condition;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
+use App\Models\MedicalEvents\Sql\DiagnosticReport;
+use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\Permission;
 use App\Models\Person\Person;
+use App\Models\Relations\Party;
+use App\Models\Role as RoleModel;
 use App\Models\User;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
+use App\Services\Dictionary\DictionaryManager;
 use App\Services\MedicalEvents\PatientApprovalService;
-use App\Services\MedicalEvents\CarePlanApprovalService;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Bus\PendingBatch;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
-use Livewire\Livewire;
-use Tests\TestCase;
-use Tests\Concerns\MocksBasicDictionaries;
-use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\CreatesFhirCarePlans;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use App\Models\Relations\Party;
-use App\Enums\User\Role;
-use App\Enums\Status;
-use Illuminate\Support\Facades\Bus;
-use Illuminate\Bus\PendingBatch;
-use App\Models\MedicalEvents\Sql\DiagnosticReport;
-use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
-use Illuminate\Database\Eloquent\Model;
-use App\Services\MedicalEvents\MedicationRequestLifecycleService;
-use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use App\Repositories\CarePlanRepository;
-use App\Repositories\Repository;
-use App\Models\Role as RoleModel;
-use App\Models\Permission;
-use App\Livewire\Person\Records\PatientApproval;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
-use App\Models\MedicalEvents\Sql\Encounter;
-use App\Livewire\EncounterPackage\Forms\EncounterForm;
-use App\Contracts\SignatureProvider;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
-use App\Enums\JobStatus;
-use App\Models\MedicalEvents\Sql\Episode;
-use App\Repositories\CarePlanActivityRepository;
-use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
-use App\Livewire\Dictionary\ServiceCatalog;
-use App\Services\Dictionary\DictionaryManager;
-use App\Models\CarePlanActivity;
-use App\Services\MedicalEvents\CarePlanActivityEHealthGuard;
-use App\Services\MedicalEvents\EHealthJobResolver;
-use App\Classes\eHealth\Api\Patient\ServiceRequest;
-use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Enums\CarePlanStatus;
-use Livewire\Component;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use RuntimeException;
+use Illuminate\Support\Str;
+use Livewire\Livewire;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsDeviceRequestResponses;
+use Tests\Concerns\BuildsMedicationRequestResponses;
+use Tests\Concerns\BuildsServiceRequestResponses;
+use Tests\Concerns\CreatesFhirCarePlans;
+use Tests\Concerns\MocksBasicDictionaries;
+use Tests\TestCase;
 
 class CarePlanShowActionsTest extends TestCase
 {
+    use BuildsDeviceRequestResponses;
+    use BuildsServiceRequestResponses;
     use CreatesFhirCarePlans;
 
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
 
@@ -210,16 +206,16 @@ class CarePlanShowActionsTest extends TestCase
         Model::preventLazyLoading();
 
         try {
-            $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
-            $component->assertSuccessful();
-            $choices = array_column($component->get('availableReports'), null, 'uuid');
+            Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])->assertSuccessful();
+            $choices = Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $carePlan->id])
+                ->instance()->reasons[ResourceType::DIAGNOSTIC_REPORT->value];
 
             $this->assertCount(2, $choices);
-            $this->assertSame('Тестовий діагностичний звіт', $choices[$reports[0]->uuid]['name']);
-            $this->assertSame('TEST-FALLBACK', $choices[$reports[1]->uuid]['name']);
-            $this->assertSame('23.10.2026', $choices[$reports[0]->uuid]['date']);
+            $this->assertSame('Тестовий діагностичний звіт', $choices[$reports[0]->uuid]->name);
+            $this->assertSame('TEST-FALLBACK', $choices[$reports[1]->uuid]->name);
+            $this->assertSame('23.10.2026', $choices[$reports[0]->uuid]->date);
             $this->assertArrayNotHasKey($reports[2]->uuid, $choices);
-            $this->assertTrue($component->instance()->canChangePlanLifecycle);
+            $this->assertTrue($this->user->can('cancel', $carePlan));
         } finally {
             Model::preventAccessingMissingAttributes($wasPreventingMissingAttributes);
             Model::preventLazyLoading($wasPreventingLazyLoading);
@@ -235,112 +231,11 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan]);
 
         $this->assertTrue($component->instance()->canRequestPatientApproval);
-        $this->assertFalse($component->instance()->canChangePlanLifecycle);
+        $this->assertFalse($this->user->can('cancel', $carePlan));
         $component
             ->assertSee(__('care-plan.activate_plan_patient_approval'))
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
-    }
-
-    public function test_unknown_activity_renders_error_in_the_action_response_without_event_or_signature(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $message = __('care-plan.document_context_unavailable');
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan]);
-        $component->call('openSignatureModal', 'cancel_activity', PHP_INT_MAX)
-            ->assertSet('showSignatureModal', false)
-            ->assertSee($message)
-            ->assertNotDispatched('flashMessage');
-        $this->assertNull(session('error'));
-        $this->assertFalse(session()->has('success'));
-    }
-
-    public function test_post_sign_refresh_failure_keeps_the_accepted_signature_success(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $request = MedicationRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'status' => 'new',
-        ]);
-        $service = Mockery::mock(MedicationRequestLifecycleService::class);
-        $service->shouldReceive('signPrescription')->once()->andReturn([
-            'success_message' => 'Prescription accepted', 'warning_message' => 'Existing quantity warning',
-        ]);
-        $this->instance(MedicationRequestLifecycleService::class, $service);
-
-        Livewire::test(CarePlanRefreshFailureHarness::class, ['carePlan' => $plan])
-            ->call('prepareSignedRequest', $request->uuid)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSee('Prescription accepted')->assertSee('Existing quantity warning')
-            ->assertSee(__('care-plan.eprescription_signed_refresh_pending'))
-            ->assertDontSee('Помилка при підписанні рецепту')
-            ->assertSet('showSignatureModal', false)->assertSet('ePrescriptionRequestIdToSign', null);
-    }
-
-    public function test_prescription_sync_keeps_signed_requests_and_prescription_states_separate(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'uuid' => (string) Str::uuid(), 'kind' => 'medication_request', 'status' => 'draft',
-        ]);
-        $basedOn = Identifier::create(['value' => $activity->uuid]);
-        $records = collect(range(1, 3))->map(fn ($i) => MedicationRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'based_on_id' => $basedOn->id,
-            'status' => 'new', 'request_number' => 'SYNC-'.$i,
-        ]));
-        $records[1]->fill(['resource_type' => MedicationRequestRequest::TYPE_PRESCRIPTION,
-            'source' => MedicationRequestRequest::SOURCE_EHEALTH, 'status' => 'active'])->save();
-        $activeId = (string) Str::uuid();
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $response = static fn (array $data) => new EHealthResponse(new Response(200, [], json_encode(['data' => $data])));
-        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response([
-            ['id' => $activeId, 'request_number' => 'SYNC-1', 'status' => 'ACTIVE'],
-            ['id' => $records[1]->uuid, 'status' => 'COMPLETED'],
-        ]));
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response([
-            ['id' => $records[0]->uuid, 'status' => 'REJECTED'],
-            ['id' => $records[2]->uuid, 'status' => 'REJECTED'],
-        ]));
-        $this->instance(MedicationRequestApi::class, $api);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->call('syncEPrescriptions');
-
-        $this->assertSame('signed', $records[0]->fresh()->status);
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, MedicationRequestRequest::whereUuid($activeId)->firstOrFail()->resourceType);
-        $this->assertSame($activeId, $records[0]->fresh()->ehealthPayload['active_id']);
-        $this->assertSame('completed', $records[1]->fresh()->status);
-        $this->assertSame('rejected', $records[2]->fresh()->status);
-        $this->assertSame($this->person->id, $records[0]->fresh()->personId);
-    }
-
-    public function test_referral_without_based_on_shows_a_local_error_and_preserves_draft(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $draft = ServiceRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'employee_id' => $this->employee->id,
-            'person_id' => $this->person->id, 'status' => 'new', 'service_id' => '37003-00',
-        ]);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openSignatureModal', 'sign_servicerequest', null, $draft->uuid)
-            ->set('form.knedp', 'knedp-1')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.document_context_unavailable'))
-            ->assertNotDispatched('flashMessage');
-        $this->assertSame('new', $draft->fresh()->status);
-        $this->assertNull($draft->fresh()->basedOnId);
-        $this->assertFalse(session()->has('success'));
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_referral_sync_checks_ownership_for_the_requested_resource_kind(): void
@@ -360,16 +255,50 @@ class CarePlanShowActionsTest extends TestCase
             'uuid' => $uuid, 'employee_id' => $this->employee->id,
             'person_id' => $otherPerson->id, 'status' => 'new', 'device_id' => (string) Str::uuid(),
         ]);
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('syncReferralFromRemote');
-        $this->instance(ReferralRequestLifecycleService::class, $lifecycle);
+        $this->mock(DeviceRequestApi::class)->shouldNotReceive('getById');
 
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('syncReferralFromEHealth', $uuid, 'device_request')
-            ->assertSee(__('care-plan.document_context_unavailable'))
+        Livewire::test(DeviceRequestRequestSubmission::class, ['personId' => $plan->personId])
+            ->call('sync', $uuid)
+            ->assertSee(__('referrals.messages.action_unavailable'))
             ->assertNotDispatched('flashMessage');
         $this->assertSame('new', $device->fresh()->status);
         $this->assertSame($otherPerson->id, $device->fresh()->personId);
+    }
+
+    public function test_device_request_is_updated_from_ehealth_and_starts_its_activity(): void
+    {
+        $this->actingAs($this->user);
+        $plan = $this->makeSignedNewPlan();
+        $this->grantCarePlanWriteApproval($plan, $this->employee);
+        $activity = $this->createFhirCarePlanActivity([
+            'uuid' => (string) Str::uuid(), 'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
+            'status' => 'scheduled', 'kind' => 'device_request', 'product_reference' => (string) Str::uuid(),
+        ]);
+        $device = DeviceRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'employee_id' => $this->employee->id, 'person_id' => $this->person->id,
+            'status' => 'new', 'device_id' => (string) Str::uuid(), 'quantity' => 1,
+            'based_on_id' => Identifier::create(['value' => $activity->uuid])->id,
+        ]);
+        $response = $this->deviceRequestResponse([
+            'id' => $device->uuid, 'requisition' => '0000-AAAA-BBBB-CCCC',
+            'subject' => $this->deviceReference('patient', $this->person->uuid),
+            'requester' => $this->deviceReference('employee', $this->employee->uuid),
+            'based_on' => [
+                $this->deviceReference('care_plan', $plan->uuid),
+                $this->deviceReference('activity', $activity->uuid),
+            ],
+        ]);
+        $this->mock(DeviceRequestApi::class)->shouldReceive('getById')->once()
+            ->with($this->person->uuid, $device->uuid)->andReturn($response);
+
+        Livewire::test(DeviceRequestRequestSubmission::class, ['personId' => $plan->personId])
+            ->call('sync', $device->uuid)
+            ->assertDispatched('device-request-updated')
+            ->assertSee(DeviceRequestStatus::ACTIVE->label());
+
+        $this->assertSame('active', $device->fresh()->status);
+        $this->assertSame('0000-AAAA-BBBB-CCCC', $device->fresh()->requestNumber);
+        $this->assertSame(CarePlanActivity::STATUS_IN_PROGRESS, $activity->fresh()->status);
     }
 
     public function test_empty_new_plan_with_approval_offers_cancel_but_not_complete(): void
@@ -382,11 +311,11 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
 
         $this->assertFalse($component->instance()->canRequestPatientApproval);
-        $this->assertTrue($component->instance()->canChangePlanLifecycle);
+        $this->assertTrue($this->user->can('cancel', $carePlan));
         $component
-            ->assertDontSeeHtml('wire:click="openMethodSelectionModal"')
-            ->assertSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
+            ->assertDontSeeHtml('$dispatch(\'request-care-plan-approval\')')
+            ->assertSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_cancelled_plan_hides_lifecycle_buttons_and_blocks_cancel(): void
@@ -400,118 +329,52 @@ class CarePlanShowActionsTest extends TestCase
         $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
 
         $this->assertTrue($component->instance()->isTerminalCarePlan);
-        $this->assertFalse($component->instance()->canChangePlanLifecycle);
+        $this->assertFalse($this->user->can('cancel', $carePlan));
         $this->assertFalse($component->instance()->canRequestPatientApproval);
         $component
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'))
-            ->assertDontSeeHtml('wire:click="openMethodSelectionModal"')
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')")
+            ->assertDontSeeHtml('$dispatch(\'request-care-plan-approval\')')
             ->assertSee(__('care-plan.status.cancelled'))
-            ->assertSee(__('forms.synchronise_with_eHealth'))
-            ->call('openSignatureModal', 'cancel')
-            ->assertSet('showSignatureModal', false)
-            ->assertNotDispatched('flashMessage');
+            ->assertSee(__('forms.synchronise_with_eHealth'));
     }
 
     public function test_show_page_offers_ehealth_sync_next_to_new_activity_actions(): void
     {
         $this->actingAs($this->user);
+        $carePlan = $this->makeSignedNewPlan();
+        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
 
-        Livewire::test(CarePlanShow::class, ['carePlan' => $this->makeSignedNewPlan()])
+        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan])
             ->assertSee(__('forms.synchronise_with_eHealth'))
             ->assertSee(__('care-plan.new_prescription'));
     }
 
-    public function test_cancel_modal_shows_the_required_status_reason_select(): void
+    public function test_page_is_closed_once_the_user_loses_the_access(): void
+    {
+        $this->withoutVite();
+        $this->actingAs($this->user);
+        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $this->makeSignedNewPlan()])->assertOk();
+
+        $this->user->syncPermissions([]);
+        $this->user->syncRoles([]);
+
+        $component->call('checkPlanSubmissionStatus')->assertNotFound();
+    }
+
+    public function test_page_asks_the_approvals_to_request_the_access(): void
     {
         $this->actingAs($this->user);
 
-        $carePlan = $this->makeSignedNewPlan();
-        $this->grantApproval($carePlan, $this->employee, ApprovalStatus::ACTIVE->value);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openSignatureModal', 'cancel')
-            ->assertSet('showSignatureModal', true)
-            ->assertSet('actionType', 'cancel')
-            ->assertSee(__('care-plan.status_reason'), false)
-            ->assertSeeHtml('wire:model="statusReason"')
-            ->assertSeeHtml('id="statusReason"');
+        Livewire::test(CarePlanShow::class, ['carePlan' => $this->makeSignedNewPlan()])
+            ->assertSeeHtml('$dispatch(\'request-care-plan-approval\')')
+            ->assertSet('showActivationPrompt', true)
+            ->call('acceptPlanActivation')
+            ->assertSet('showActivationPrompt', false)
+            ->assertDispatched('request-care-plan-approval');
     }
 
-    public function test_inpatient_activate_skips_auth_method_modal_and_creates_approval_without_otp(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->makeSignedNewPlan();
-        app(CarePlanRepository::class)->update($carePlan, ['termsOfService' => 'INPATIENT']);
-
-        session()->put(config('ehealth.api.oauth.bearer_token'), 'synthetic-token');
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('getStatusCode')->andReturn(201);
-        $response->shouldReceive('getData', 'validate')->andReturn([
-            'id' => (string) Str::uuid(), 'is_verified' => true, 'status' => 'active',
-        ]);
-
-        $api = Mockery::mock(ApprovalApi::class);
-        $api->shouldReceive('withToken')->andReturnSelf();
-        $api->shouldReceive('createApproval')
-            ->once()
-            ->with(
-                $this->person->uuid,
-                Mockery::on(static fn (array $payload): bool => !array_key_exists('authorize_with', $payload))
-            )
-            ->andReturn($response);
-        $this->instance(ApprovalApi::class, $api);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openMethodSelectionModal')
-            ->assertSet('showMethodSelectionModal', false)
-            ->assertSet('showAuthModal', false)
-            ->assertSeeHtml('role="alert"')
-            ->assertNotDispatched('flashMessage');
-    }
-
-    public function test_outpatient_activate_opens_auth_method_modal(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->makeSignedNewPlan();
-        app(CarePlanRepository::class)->update($carePlan, ['termsOfService' => 'OUTPATIENT']);
-
-        $authResponse = Mockery::mock(EHealthResponse::class);
-        $authResponse->shouldReceive('getData', 'validate')->andReturn([
-            ['id' => (string) Str::uuid(), 'type' => 'OTP', 'phone_number' => '+380000000000'],
-        ]);
-
-        $personApi = Mockery::mock(PersonApi::class);
-        $personApi->shouldReceive('getAuthMethods')
-            ->andReturn($authResponse);
-        $this->instance(PersonApi::class, $personApi);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openMethodSelectionModal')
-            ->assertSet('showMethodSelectionModal', true)
-            ->assertSet('showAuthModal', false);
-    }
-
-    public function test_cancel_sign_without_kep_flashes_an_error_the_doctor_can_see(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->makeSignedNewPlan();
-        $this->grantApproval($carePlan, $this->employee, ApprovalStatus::ACTIVE->value);
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('openSignatureModal', 'cancel')
-            ->set('statusReason', 'typo')
-            ->call('sign')
-            ->assertSeeHtml('role="alert"')
-            ->assertNotDispatched('flashMessage')
-            ->assertSet('showSignatureModal', true);
-    }
-
-    public function test_plan_page_loads_multiple_prescriptions_with_strict_identifier_relations(): void
+    public function test_activity_page_loads_multiple_prescriptions_with_strict_identifier_relations(): void
     {
         $this->actingAs($this->user);
         $plan = $this->makeSignedNewPlan();
@@ -531,142 +394,11 @@ class CarePlanShowActionsTest extends TestCase
         Model::preventLazyLoading();
 
         try {
-            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->assertOk()
-                ->assertSet('activePrescriptions', static fn (array $rows): bool => count($rows) === 2);
+            Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])->assertOk()
+                ->assertSet('prescriptions', static fn (array $rows): bool => count($rows) === 2);
         } finally {
             Model::preventLazyLoading($previous);
         }
-    }
-
-    public static function approvalConfirmationMethods(): array
-    {
-        return [
-            'patient SMS' => [['type' => 'OTP', 'phone_number' => '+38093*****85'], true],
-            'patient documents' => [['type' => 'OFFLINE'], false],
-            'representative SMS' => [['type' => 'THIRD_PERSON', 'reference' => ['type' => 'OTP', 'phone_number' => '+38093*****85']], true],
-            'representative documents' => [['type' => 'THIRD_PERSON', 'reference' => ['type' => 'OFFLINE']], false],
-        ];
-    }
-
-    #[DataProvider('approvalConfirmationMethods')]
-    public function test_selected_approval_method_controls_the_request_and_confirmation(array $method, bool $requiresOtp): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $authId = (string) Str::uuid();
-        $approvalId = (string) Str::uuid();
-        session()->put(config('ehealth.api.oauth.bearer_token'), 'synthetic-token');
-        $authResponse = Mockery::mock(EHealthResponse::class);
-        $authResponse->shouldReceive('validate')->andReturn([$method + ['id' => $authId]]);
-        $this->mock(PersonApi::class)->shouldReceive('getAuthMethods')->once()->andReturn($authResponse);
-        $created = Mockery::mock(EHealthResponse::class);
-        $created->shouldReceive('successful')->andReturnTrue();
-        $created->shouldReceive('getStatusCode')->andReturn(201);
-        $created->shouldReceive('validate')->andReturn([
-            'id' => $approvalId, 'is_verified' => false, 'status' => 'new',
-            'expires_at' => now()->addYear()->toIso8601String(),
-            'authentication_method_current' => $method,
-        ]);
-        $verified = Mockery::mock(EHealthResponse::class);
-        $verified->shouldReceive('successful')->andReturnTrue();
-        $verified->shouldReceive('validate')->andReturn([]);
-        $api = $this->mock(ApprovalApi::class);
-        $api->shouldReceive('withToken')->andReturnSelf();
-        $api->shouldReceive('createApproval')->once()->with($this->person->uuid, Mockery::on(
-            fn (array $payload): bool => $payload['authorize_with'] === $authId
-        ))->andReturn($created);
-        $api->shouldReceive('verify')->once()->with($this->person->uuid, $approvalId, $requiresOtp ? ['code' => 1234] : [])->andReturn($verified);
-        $api->shouldNotReceive('resendSms');
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openMethodSelectionModal')
-            ->assertSee(__('care-plan.approval_request_with_method'))
-            ->assertDontSee(__('patients.change_phone_number'))
-            ->call('selectAuthMethod', $authId)
-            ->assertSet('showAuthModal', true)
-            ->assertSet('currentAuthMethod.type', $method['type']);
-        if ($requiresOtp) {
-            $component->assertSeeHtml('id="verificationCode"')
-                ->assertDontSeeHtml('wire:model="offlineAcknowledged"')
-                ->call('verify')->assertHasErrors('verificationCode')
-                ->set('verificationCode', '1234');
-        } else {
-            $component->assertDontSeeHtml('id="verificationCode"')
-                ->assertSeeHtml('wire:model="offlineAcknowledged"')
-                ->call('resendSms')
-                ->call('verify')->assertHasErrors('offlineAcknowledged')
-                ->assertSee(__('care-plan.approval_offline_acknowledgement_required'))
-                ->set('offlineAcknowledged', true);
-            if ($method['type'] === 'THIRD_PERSON') {
-                $component->assertSee(__('patients.leaflet.informed_representative'));
-            }
-        }
-        $component->call('verify')->assertHasNoErrors()->assertSet('showAuthModal', false);
-        $this->assertDatabaseHas('approvals', ['uuid' => $approvalId, 'is_verified' => true]);
-        $this->assertTrue(Repository::carePlan()->hasGrantedApproval($plan->fresh(), $this->employee->uuid));
-    }
-
-    public function test_invalid_method_does_not_create_an_approval(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn([['id' => (string) Str::uuid(), 'type' => 'OTP']]);
-        $this->mock(PersonApi::class)->shouldReceive('getAuthMethods')->once()->andReturn($response);
-        $this->mock(ApprovalApi::class)->shouldNotReceive('createApproval');
-        Bus::fake();
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openMethodSelectionModal')
-            ->call('selectAuthMethod', (string) Str::uuid())
-            ->assertHasErrors('selectedAuthMethodUuid')
-            ->assertSet('showMethodSelectionModal', true);
-
-        $this->assertDatabaseCount('approvals', 0);
-        Bus::assertNothingBatched();
-    }
-
-    public function test_denied_method_selection_has_no_api_database_or_queue_side_effects(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $this->user->revokePermissionTo('care_plan:write');
-        $this->user->unsetRelation('permissions');
-        $this->mock(PersonApi::class)->shouldNotReceive('getAuthMethods');
-        $this->mock(ApprovalApi::class)->shouldNotReceive('createApproval', 'verify');
-        Bus::fake();
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openMethodSelectionModal')->assertSet('showMethodSelectionModal', false)
-            ->call('selectAuthMethod', (string) Str::uuid())
-            ->assertSee(__('care-plan.approval_access_denied'))
-            ->call('verify')->assertSet('showAuthModal', false);
-
-        $this->assertDatabaseCount('approvals', 0);
-        Bus::assertNothingBatched();
-    }
-
-    public function test_resuming_a_remotely_verified_approval_reconciles_local_access(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $identifier = Identifier::create(['value' => $this->employee->uuid]);
-        $approval = Approval::create([
-            'uuid' => (string) Str::uuid(), 'approvable_type' => CarePlan::class, 'approvable_id' => $plan->id,
-            'granted_to_id' => $identifier->id, 'granted_to_type' => 'employee',
-            'access_level' => 'write', 'status' => 'NEW', 'is_verified' => false,
-        ]);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn(['id' => $approval->uuid, 'is_verified' => true, 'status' => 'active', 'expires_at' => now()->addYear()->toIso8601String()]);
-        $this->mock(ApprovalApi::class)->shouldReceive('getApprovalDetails')->once()
-            ->with($this->person->uuid, $approval->uuid)->andReturn($response);
-
-        Livewire::test(CarePlanApprovals::class, ['legalEntity' => $this->legalEntity, 'carePlan' => $plan])
-            ->call('verifyExistingApproval', $approval->uuid)->assertSet('showAuthModal', false);
-
-        $this->assertTrue($approval->fresh()->getAttribute('is_verified'));
-        $this->assertTrue(Repository::carePlan()->hasGrantedApproval($plan->fresh(), $this->employee->uuid));
     }
 
     public function test_existing_patient_approval_reuses_representative_sms_confirmation(): void
@@ -707,61 +439,6 @@ class CarePlanShowActionsTest extends TestCase
         ]);
     }
 
-    public function test_encounter_referral_signing_persists_for_the_encounter_patient_before_submission(): void
-    {
-        $this->actingAs($this->user);
-        Http::preventStrayRequests();
-        $encounter = new Encounter();
-        $encounter->setRawAttributes(['id' => 99, 'person_id' => $this->person->id, 'uuid' => (string) Str::uuid()]);
-        $encounter->exists = true;
-        $encounter->setRelation('episode', null);
-        $context = Identifier::create(['value' => $encounter->uuid]);
-        $request = ServiceRequestRequest::create([
-            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id, 'context_id' => $context->id, 'status' => 'draft',
-            'service_id' => (string) Str::uuid(),
-        ]);
-        $component = new BrowserUatReferralSigningHarness();
-        $component->encounter = $encounter;
-        $component->encounterReferralRequestIdToSign = $request->uuid;
-        $component->form = Mockery::mock(EncounterForm::class);
-        $component->form->shouldReceive('signingRules')->andReturn([]);
-        $component->form->shouldReceive('validate')->andReturn([
-            'password' => 'synthetic', 'knedp' => 'synthetic',
-            'keyContainer' => base64_encode('key-container'),
-        ]);
-        $lifecycle = $this->mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldReceive('resolveEncounterEmployeeContext')->andReturn([
-            'employee_uuid' => $this->employee->uuid, 'legal_entity_uuid' => $this->legalEntity->uuid,
-        ]);
-        $lifecycle->shouldReceive('buildSignDbData')->andReturn([
-            'uuid' => $request->uuid, 'service_id' => (string) Str::uuid(),
-            'started_at' => now()->addMinutes(30)->toIso8601String(),
-            'ended_at' => now()->addDay()->toIso8601String(),
-        ]);
-        $this->mock(SignatureProvider::class)->shouldReceive('signData')->once()->andReturn('synthetic-signature');
-        $repository = $this->mock(ServiceRequestRequestRepository::class);
-        $repository->shouldReceive('hasPendingSubmission')->once()->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))->andReturn(false);
-        $repository->shouldReceive('submissionState')->once()->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))->andReturn([
-            'id' => 1, 'status' => JobStatus::PENDING->value, 'error' => null,
-        ]);
-        $repository->shouldReceive('getResource')->once()
-            ->with(Mockery::on(static fn ($record): bool => $record->id === $request->id && $record->personId === $request->personId))
-            ->andReturn(['id' => $request->uuid]);
-        $repository->shouldReceive('storeResource')->once()
-            ->with(Mockery::type('array'), $this->person->id, $this->employee->id, null)->andReturn($request);
-        $previous = Model::preventsAccessingMissingAttributes();
-        Model::preventAccessingMissingAttributes();
-
-        try {
-            $component->signEncounterReferral();
-            $this->assertTrue($component->submitted, (string) session('error'));
-            Http::assertNothingSent();
-        } finally {
-            Model::preventAccessingMissingAttributes($previous);
-        }
-    }
-
     public function test_synced_plan_with_code_only_category_renders_under_strict_eloquent_guards(): void
     {
         $this->actingAs($this->user);
@@ -796,40 +473,65 @@ class CarePlanShowActionsTest extends TestCase
             'author_id' => $this->employee->id,
             'supporting_info' => ['episodes' => [['uuid' => $episode->uuid]]],
         ]);
-        $repository = app(CarePlanRepository::class);
-        $before = $repository->getResource($plan->id)['supportingInfo'];
-        $presented = $repository->findById($plan->id);
-        $this->assertSame('Контроль лікування', $presented->supportingInfo['episodes'][0]['name']);
-        $this->assertSame('26.10.2026', $presented->supportingInfo['episodes'][0]['date']);
-        $this->assertSame($before, $repository->getResource($plan->id)['supportingInfo']);
-        $foreign = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'FEMALE']);
-        $rows = $repository->resolveEpisodeLabels([['uuid' => $episode->uuid]], $foreign->id);
-        $this->assertSame($episode->uuid, $rows[0]['name']);
-        $this->assertSame('—', $rows[0]['date']);
+        $before = $this->storedCarePlanResource($plan->id)['supportingInfo'];
+        $this->actingAs($this->user);
+
+        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->assertSee('Контроль лікування');
+        $this->assertSame([['date' => '26.10.2026', 'name' => 'Контроль лікування']], $component->instance()->episodes);
+        $this->assertSame($before, $this->storedCarePlanResource($plan->id)['supportingInfo']);
+
+        $episode->update(['person_id' => Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'FEMALE'])->id]);
+        $this->assertSame(
+            [['date' => '-', 'name' => __('care-plan.reference_unavailable')]],
+            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->instance()->episodes,
+        );
     }
 
-    public function test_queued_plan_opens_auth_method_selection_only_after_confirmed_creation(): void
+    public function test_plan_details_render_local_references_and_status_reason_without_a_remote_read(): void
+    {
+        $this->actingAs($this->user);
+        $this->mock(CarePlanApi::class)->shouldNotReceive('getDetails');
+        $plan = $this->createFhirCarePlan([
+            'person_id' => $this->person->id, 'legal_entity_id' => $this->legalEntity->id, 'author_id' => $this->employee->id,
+            'title' => '<script>unsafe</script>', 'supporting_info' => ['episodes' => [['uuid' => (string) Str::uuid()]]],
+        ]);
+        $reason = CodeableConcept::create(['text' => 'Confirmed reason']);
+        $reason->coding()->create(['system' => 'eHealth/care_plan_cancel_reasons', 'code' => 'synthetic_reason']);
+        $plan->statusReasonConcept()->associate($reason);
+        $plan->fill(['status' => 'cancelled', 'requisition' => 'PLAN-1234'])->save();
+
+        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
+            ->assertSee('PLAN-1234')->assertSee('Confirmed reason')
+            ->assertSeeHtml('&lt;script&gt;unsafe')->assertDontSeeHtml('<script>unsafe');
+
+        $this->assertSame([__('care-plan.reference_unavailable')], $component->instance()->remoteDetails['supporting_info']);
+
+        $plan->supportingInfoReferences()->first()->update(['display_value' => 'Епізод з ЕСОЗ']);
+        $this->assertSame(
+            ['Епізод з ЕСОЗ'],
+            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->instance()->remoteDetails['supporting_info'],
+        );
+    }
+
+    public function test_queued_plan_offers_the_access_only_after_confirmed_creation(): void
     {
         $this->actingAs($this->user);
         $plan = $this->makeSignedNewPlan();
         $plan->update(['status' => 'draft']);
         $link = $plan->ehealthLinks()->create(['entity' => 'job', 'status' => 'PENDING']);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->andReturn([['id' => 'synthetic-method', 'type' => 'OTP', 'phone_number' => '+380000000000']]);
-        $this->mock(PersonApi::class)->shouldReceive('getAuthMethods')->once()->with($this->person->uuid)->andReturn($response);
         $planResponse = new EHealthResponse(new Response(200, [], '{"data":[]}'));
         $this->mock(CarePlanApi::class)->shouldReceive('getDetails')->andReturn($planResponse);
 
         $component = Livewire::withQueryParams(['activate' => 1])->test(CarePlanShow::class, ['carePlan' => $plan])
-            ->assertSet('activateAfterSubmission', true)->assertSet('showMethodSelectionModal', false);
+            ->assertSet('activateAfterSubmission', true)->assertSet('showActivationPrompt', false);
         $plan->update(['status' => 'new']);
         $link->update(['status' => 'PROCESSED']);
         $component->call('checkPlanSubmissionStatus')->assertSet('showActivationPrompt', true)
-            ->assertSet('showMethodSelectionModal', false)
+            ->assertNotDispatched('request-care-plan-approval')
             ->call('acceptPlanActivation')->assertSet('showActivationPrompt', false)
-            ->assertSet('showMethodSelectionModal', true)
+            ->assertDispatched('request-care-plan-approval')
             ->assertSet('activateAfterSubmission', false)
-            ->call('checkPlanSubmissionStatus');
+            ->call('checkPlanSubmissionStatus')->assertSet('showActivationPrompt', false);
     }
 
     public function test_activity_receipt_tracks_pending_and_confirmed_referral_number(): void
@@ -843,15 +545,45 @@ class CarePlanShowActionsTest extends TestCase
             'based_on_id' => $basedOn->id, 'status' => 'draft', 'service_id' => (string) Str::uuid(),
         ]);
         $link = $referral->ehealthLinks()->create(['entity' => 'job', 'status' => 'PENDING']);
-        $repository = app(CarePlanActivityRepository::class);
-        $this->assertSame('PENDING', $repository->submissionStates($activity)[$referral->uuid]['status']);
-        Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
-            ->assertOk()->assertSee('Очікується')->assertSeeHtml('wire:poll.3s="checkSubmissionStatus"');
+        $component = Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
+            ->assertOk()->assertSet("submissionStates.$referral->uuid.status", 'PENDING')->assertSee('Очікується')->assertSeeHtml('wire:poll.3s="checkSubmissionStatus"');
         $referral->update(['status' => 'active', 'request_number' => 'SYNTHETIC-REFERRAL']);
         $link->update(['status' => 'PROCESSED']);
-        $state = $repository->submissionStates($activity)[$referral->uuid];
-        $this->assertSame('PROCESSED', $state['status']);
-        $this->assertSame('SYNTHETIC-REFERRAL', $state['number']);
+        $component->call('checkSubmissionStatus')
+            ->assertSet("submissionStates.$referral->uuid.status", 'PROCESSED')
+            ->assertSet("submissionStates.$referral->uuid.number", 'SYNTHETIC-REFERRAL');
+    }
+
+    public function test_activity_page_names_the_stored_grounds_and_shows_the_local_dates_and_outcomes(): void
+    {
+        $this->actingAs($this->user);
+        $plan = $this->makeSignedNewPlan();
+        $concept = CodeableConcept::create(['text' => 'Назва діагнозу']);
+        $concept->coding()->create(['system' => 'eHealth/ICD10_AM/condition_codes', 'code' => 'SYNTHETIC']);
+        $conditionUuid = (string) Str::uuid();
+        $missingUuid = (string) Str::uuid();
+        Condition::create([
+            'uuid' => $conditionUuid, 'person_id' => $this->person->id, 'primary_source' => true,
+            'clinical_status' => 'active', 'verification_status' => 'confirmed', 'code_id' => $concept->id,
+            'context_id' => Identifier::create(['value' => (string) Str::uuid()])->id, 'onset_date' => now(),
+        ]);
+        $activity = $this->createFhirCarePlanActivity([
+            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
+            'scheduled_period_start' => '2026-11-10', 'scheduled_period_end' => '2026-11-20',
+            'reason_reference' => ["Condition/$conditionUuid", "Condition/$missingUuid", "Observation/$conditionUuid"],
+        ]);
+        $outcome = CodeableConcept::create(['text' => null]);
+        $outcome->coding()->create(['system' => 'eHealth/care_plan_activity_outcomes', 'code' => 'synthetic_outcome']);
+        $activity->outcomeConcepts()->attach($outcome->id, ['position' => 0]);
+
+        $component = Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
+            ->assertOk()
+            ->assertSee('10.11.2026')->assertSee('20.11.2026')->assertSee('synthetic_outcome');
+
+        $this->assertSame(
+            ['Назва діагнозу', "condition/$missingUuid", "observation/$conditionUuid"],
+            $component->instance()->reasonLabels,
+        );
     }
 
     public function test_activity_displays_service_name_from_cached_nested_catalog_without_an_api_lookup(): void
@@ -873,7 +605,7 @@ class CarePlanShowActionsTest extends TestCase
         Cache::put('dictionaries.service:fresh', true, now()->addDay());
 
         Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
-            ->assertOk()->assertSet('activityProductLabel', 'SYNTHETIC Українська назва послуги');
+            ->assertOk()->assertSet('productLabel', 'SYNTHETIC Українська назва послуги');
     }
 
     public function test_legacy_new_plan_opens_for_sync_without_enabling_mutations(): void
@@ -888,8 +620,8 @@ class CarePlanShowActionsTest extends TestCase
             ->assertSee(__('forms.synchronise_with_eHealth'))
             ->assertSee(__('care-plan.full_sync_required'))
             ->assertDontSeeHtml('wire:click="initActivityForm')
-            ->assertDontSee(__('care-plan.cancel_care_plan'))
-            ->assertDontSee(__('care-plan.complete_care_plan'));
+            ->assertDontSeeHtml("\$dispatch('cancel-care-plan')")
+            ->assertDontSeeHtml("\$dispatch('complete-care-plan')");
     }
 
     public function test_service_catalog_filters_categories_and_resets_for_another_selection(): void
@@ -911,120 +643,6 @@ class CarePlanShowActionsTest extends TestCase
             });
     }
 
-    public function test_service_selection_saves_minutes_and_keeps_group_reference_type(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $laboratoryId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, $laboratoryId);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->set('showServiceSearchDrawer', true)
-            ->assertSeeLivewire(ServiceCatalog::class)
-            ->dispatch('care-plan-service-selected', service: ['id' => $laboratoryId, 'name' => 'Untrusted label'])
-            ->assertSet('selectedProduct.name', 'Аналіз; вітамін B12')
-            ->set('activityForm.quantity', '45')->set('activityForm.quantity_code', 'MINUTE')
-            ->call('saveActivity')->assertHasNoErrors();
-
-        $activity = app(CarePlanActivityRepository::class)->findOwned(
-            $plan->id,
-            CarePlanActivity::whereCarePlanId($plan->id)->value('id')
-        );
-        $resource = app(CarePlanActivityRepository::class)->getResource($activity);
-        $this->assertEquals(45, $resource['detail']['quantity']['value']);
-        $this->assertSame('SERVICE_UNIT', $resource['detail']['quantity']['system']);
-        $this->assertSame('MINUTE', $resource['detail']['quantity']['code']);
-
-        $component->call('editActivity', $activity->id)
-            ->assertSet('selectedProduct.name', 'Аналіз; вітамін B12')
-            ->assertSet('activityForm.quantity_code', 'MINUTE')
-            ->assertSet('activityForm.quantity_system', 'SERVICE_UNIT');
-
-        $component->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])
-            ->assertSet('activityForm.product_reference_type', 'service_group')
-            ->assertSet('activityForm.quantity_code', 'PIECE')
-            ->set('activityForm.quantity_code', 'INVALID')->call('saveActivity')
-            ->assertHasErrors('activityForm.quantity_code')
-            ->set('activityForm.quantity_code', 'PIECE')->call('saveActivity')->assertHasNoErrors();
-        $groupActivity = CarePlanActivity::whereCarePlanId($plan->id)->orderByDesc('id')->firstOrFail();
-        $groupResource = app(CarePlanActivityRepository::class)->getResource($groupActivity);
-        $this->assertSame('service_group', data_get($groupResource, 'detail.productReference.identifier.type.coding.0.code'));
-    }
-
-    public function test_service_activity_save_and_prepare_signature_keep_the_created_identity(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $serviceId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, $serviceId);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $serviceId])
-            ->call('saveActivity')->assertHasNoErrors();
-        $activityId = $component->get('activityForm.id');
-        $this->assertNotNull($activityId);
-        $activity = CarePlanActivity::findOrFail($activityId);
-        $uuid = $activity->uuid;
-
-        $component->set('activityForm.description', 'Updated before signing')
-            ->call('saveActivityAndSign')->assertHasNoErrors()
-            ->assertSet('activityForm.id', $activityId)
-            ->set('showSignatureModal', false)
-            ->set('activityForm.description', 'Updated after closing KEP')
-            ->call('saveActivity')->assertHasNoErrors()
-            ->assertSet('activityForm.id', $activityId);
-        $this->assertSame(1, CarePlanActivity::whereCarePlanId($plan->id)->count());
-        $this->assertSame($uuid, $activity->fresh()->uuid);
-        $this->assertSame('Updated after closing KEP', app(CarePlanActivityRepository::class)->getResource($activityId)['detail']['description']);
-
-        $component->call('initActivityForm', 'service_request')->assertSet('activityForm.id', null)
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $serviceId])
-            ->call('saveActivity')->assertHasNoErrors();
-        $this->assertNotSame($activityId, $component->get('activityForm.id'));
-        $this->assertSame(2, CarePlanActivity::whereCarePlanId($plan->id)->count());
-    }
-
-    public function test_active_plan_without_write_approval_cannot_open_status_actions(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $plan->update(['status' => 'active']);
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('openSignatureModal', 'cancel')->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.lifecycle_access_required'));
-    }
-
-    public function test_final_activities_enable_finalization_but_cancel_requires_the_author(): void
-    {
-        $this->actingAs($this->user);
-        $plan = $this->makeSignedNewPlan();
-        $plan->update(['status' => 'active']);
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'service_request', 'status' => 'completed',
-        ]);
-        $api = Mockery::mock(CarePlanApi::class);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData', 'validate')->andReturn([]);
-        $api->shouldReceive('getDetails')->andReturn($response);
-        $this->instance(CarePlanApi::class, $api);
-
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan]);
-        $this->assertTrue($component->instance()->canCancelPlan);
-        $this->assertTrue($component->instance()->canCompletePlan);
-        $plan->authorReference->update(['value' => (string) Str::uuid()]);
-        $component->call('openSignatureModal', 'cancel')->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.lifecycle_access_required'));
-    }
-
     private function cacheServicePickerCatalog(string $groupId, string $laboratoryId, bool $requestAllowed = true): void
     {
         $this->mockBasicDictionaries(['SERVICE_CATEGORY' => [
@@ -1043,88 +661,29 @@ class CarePlanShowActionsTest extends TestCase
             ],
         ]], now()->addDay());
         Cache::put('dictionaries.service:fresh', true, now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY, [], now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true, now()->addDay());
     }
 
-    public function test_group_referral_requires_a_category_and_keeps_the_activity_group(): void
+    #[DataProvider('referralPages')]
+    public function test_referral_pages_show_the_care_plan_service_request_drawer(string $page): void
     {
         $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, (string) Str::uuid());
         $plan = $this->makeSignedNewPlan();
         $this->grantCarePlanWriteApproval($plan, $this->employee);
         $activity = $this->createFhirCarePlanActivity([
             'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
             'kind' => 'service_request', 'status' => 'scheduled',
-            'product_reference' => $groupId, 'product_reference_type' => 'service_group',
-            'quantity' => 3, 'quantity_system' => 'SERVICE_UNIT', 'quantity_code' => 'PIECE',
+            'product_reference' => (string) Str::uuid(), 'quantity' => 3,
         ]);
-        $this->mock(CarePlanActivityEHealthGuard::class)
-            ->shouldReceive('assertRegisteredInEHealth')->once()->andReturnNull();
-
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initReferralForm', $activity->id)
-            ->assertSet('showReferralDrawer', true)->assertSet('referralServiceType', 'service_group')
-            ->assertSet('referralForm.code', $groupId)->assertSet('referralForm.category', '')
-            ->assertSeeHtml('wire:model="referralForm.category"')
-            ->set('referralForm.category', 'invented')->call('validateReferral')
-            ->assertHasErrors('referralForm.category');
-    }
-
-    #[DataProvider('referralPages')]
-    public function test_referral_pages_save_the_same_local_draft_without_ehealth_and_then_prepare_signing(string $page): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, (string) Str::uuid());
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'service_request', 'status' => 'scheduled', 'program' => (string) Str::uuid(),
-            'product_reference' => $groupId, 'product_type' => 'service_group',
-            'quantity' => 3, 'quantity_system' => 'SERVICE_UNIT', 'quantity_code' => 'PIECE',
-        ]);
-        $this->mock(CarePlanActivityEHealthGuard::class)
-            ->shouldReceive('assertRegisteredInEHealth')->once()->andReturnNull();
-        $lifecycle = Mockery::mock(ReferralRequestLifecycleService::class, [
-            app(EHealthJobResolver::class),
-        ])->makePartial();
-        $this->instance(ReferralRequestLifecycleService::class, $lifecycle);
-        $api = $this->mock(ServiceRequest::class);
-        $api->shouldNotReceive('createSigned');
         $parameters = ['carePlan' => $plan];
         if ($page !== CarePlanShow::class) {
             $parameters['activity'] = $activity;
         }
-        $component = Livewire::test($page, $parameters)->call('initReferralForm', $activity->id)
-            ->assertSeeHtml('wire:click="saveReferralDraft"')
-            ->set('referralForm.category', 'laboratory_procedure')
-            ->call('saveReferralDraft')->assertHasNoErrors()->assertSet('showSignatureModal', false)
-            ->assertSee(__('referrals.draft_saved'));
-        $uuid = $component->get('referralRequestIdToSign');
-        $component->set('referralForm.note', 'Local edit')->call('saveReferralDraft')->assertHasNoErrors()
-            ->assertSet('referralRequestIdToSign', $uuid)->assertSet('showSignatureModal', false);
-        $api->shouldNotHaveReceived('prequalify');
-        $lifecycle->shouldNotHaveReceived('trySyncDraftFromEHealth');
-        $record = ServiceRequestRequest::whereUuid($uuid)->sole();
-        $this->assertSame('draft', $record->status);
-        $this->assertSame('Local edit', $record->note);
-        $this->assertSame(1, ServiceRequestRequest::wherePersonId($this->person->id)->count());
 
-        $lifecycle->shouldReceive('trySyncDraftFromEHealth')->twice()->andReturnFalse();
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->andReturn(['status' => 'VALID']);
-        $api->shouldReceive('prequalify')->once()->andReturn($response);
-        $component->call('validateReferral')->assertHasNoErrors()->assertSet('showSignatureModal', true)
-            ->assertSet('referralRequestIdToSign', $uuid);
-
-        MedicalEventsRepository::serviceRequest()->beginSubmission($record, ['status' => 'active']);
-        $component->set('showSignatureModal', false)->set('referralForm.note', 'Must not overwrite pending');
-        foreach (['saveReferralDraft', 'validateReferral'] as $action) {
-            $component->call($action)->assertHasErrors('submission')->assertSet('showSignatureModal', false)
-                ->assertSet('showReferralDrawer', true)->assertSee(__('care-plan.submission_pending'));
-        }
-        $this->assertSame('Local edit', $record->fresh()->note);
+        Livewire::test($page, $parameters)
+            ->assertSeeLivewire(CarePlanServiceRequestRequest::class)
+            ->assertSeeLivewire(ServiceRequestRequestSubmission::class);
     }
 
     public static function referralPages(): array
@@ -1135,31 +694,13 @@ class CarePlanShowActionsTest extends TestCase
         ];
     }
 
-    public function test_local_referral_save_is_denied_without_current_patient_access(): void
+    public function test_referral_drawer_is_not_shown_without_current_patient_access(): void
     {
         $this->actingAs($this->user);
         $plan = $this->makeSignedNewPlan();
-        $lifecycle = $this->mock(ReferralRequestLifecycleService::class);
-        $lifecycle->shouldNotReceive('createCarePlanDraft');
-        Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('saveReferralDraft')->assertSet('showSignatureModal', false)
-            ->assertSee(__('care-plan.policy.manage_activities_denied'));
-        $this->assertDatabaseCount('service_request_requests', 0);
-    }
-
-    public function test_group_not_allowed_for_requests_cannot_be_prescribed(): void
-    {
-        $this->actingAs($this->user);
-        $groupId = (string) Str::uuid();
-        $this->cacheServicePickerCatalog($groupId, (string) Str::uuid(), requestAllowed: false);
-        $plan = $this->makeSignedNewPlan();
-        $this->grantCarePlanWriteApproval($plan, $this->employee);
 
         Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])
-            ->assertSet('activityForm.product_reference', '')
-            ->assertSee(__('care-plan.service_selection_unavailable'));
+            ->assertDontSeeLivewire(CarePlanServiceRequestRequest::class);
     }
 
     public function test_group_no_longer_allowed_for_requests_cannot_be_referred(): void
@@ -1170,17 +711,18 @@ class CarePlanShowActionsTest extends TestCase
         $this->cacheServicePickerCatalog($groupId, $laboratoryId);
         $plan = $this->makeSignedNewPlan();
         $this->grantCarePlanWriteApproval($plan, $this->employee);
-        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectCarePlanServiceFromCatalog', ['id' => $groupId])->call('saveActivity')
+        Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $plan->id])
+            ->dispatch('create-care-plan-service-activity')
+            ->dispatch('care-plan-service-selected', service: ['id' => $groupId])
+            ->call('save')
             ->assertHasNoErrors();
         $activity = CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail();
         $activity->update(['status' => 'scheduled']);
         $this->cacheServicePickerCatalog($groupId, $laboratoryId, requestAllowed: false);
         $this->app->forgetInstance(DictionaryManager::class);
-        $this->mock(CarePlanActivityEHealthGuard::class)
-            ->shouldReceive('assertRegisteredInEHealth')->once()->andReturnNull();
-        $component->call('initReferralForm', $activity->id)->assertSet('showReferralDrawer', false)
+        Livewire::test(CarePlanServiceRequestRequest::class, ['carePlanId' => $plan->id])
+            ->call('open', $activity->id)
+            ->assertSet('showDrawer', false)
             ->assertSee(__('care-plan.service_group_referral_not_allowed'));
     }
 
@@ -1225,9 +767,6 @@ class CarePlanShowActionsTest extends TestCase
         if ($hasScope) {
             $this->grantMedicalEventAbilities($this->user, ['approval:cancel']);
         }
-        $this->mock(CarePlanApprovalService::class)->makePartial()
-            ->shouldReceive('skipsPatientOtp')->andReturn(true);
-        $this->mock(PatientApprovalService::class)->shouldNotReceive('cancel');
         $this->mock(PersonApi::class)->shouldNotReceive('getAuthMethods');
         $this->mock(ApprovalApi::class)->shouldNotReceive('cancelApproval', 'createApproval', 'verify');
 
@@ -1249,70 +788,22 @@ class CarePlanShowActionsTest extends TestCase
         $approval->update(['created_by_id' => $approval->grantedToId]);
         $approvalUuid = $approval->uuid;
         $this->grantMedicalEventAbilities($this->user, ['approval:cancel']);
-        $response = new EHealthResponse(new Response(200, [], '{"data":[]}'));
-        $this->mock(PersonApi::class)->shouldReceive('getAuthMethods')->andReturn($response);
-        $service = $this->mock(CarePlanApprovalService::class)->makePartial();
-        $service->shouldReceive('skipsPatientOtp')->andReturn(false);
-        $service->shouldReceive('syncForCarePlan')->andReturnNull();
-        $this->mock(PatientApprovalService::class)->shouldReceive('cancel')->once()
-            ->with(Mockery::on(fn (Approval $candidate): bool => $candidate->is($approval)))->andReturnNull();
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('validate')->andReturn(['id' => $approvalUuid]);
+        $response->shouldReceive('getStatusCode')->andReturn(201);
+        $this->mock(PersonApi::class)->shouldNotReceive('getAuthMethods');
+        $this->mock(ApprovalApi::class)->shouldReceive('cancelApproval')->once()
+            ->with($this->person->uuid, $approvalUuid)->andReturn($response);
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $this->legalEntity, 'carePlan' => $plan->fresh()])
             ->assertSet('isReadOnly', true)->assertSeeHtml('wire:click="cancelApproval')
             ->call('cancelApproval', $approvalUuid)->assertSee(__('care-plan.approval_cancelled'))
-            ->call('cancelApproval', (string) Str::uuid())->assertSee(__('care-plan.approval_cancel_error'));
-        $plan->approvals()->whereUuid($approvalUuid)->update(['status' => ApprovalStatus::PENDING->value]);
+            ->call('cancelApproval', (string) Str::uuid())->assertSee(__('approval.messages.cancel_forbidden'));
+        $plan->approvals()->whereUuid($approvalUuid)->update(['status' => ApprovalStatus::PENDING->value, 'is_verified' => false, 'expires_at' => null]);
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $this->legalEntity, 'carePlan' => $plan->fresh()])
             ->assertSeeHtml('wire:click="cancelApproval')
             ->assertDontSee(__('care-plan.no_approvals_found'))
             ->assertDontSeeHtml('wire:click="recreateApproval')
-            ->assertDontSeeHtml('wire:click="verifyExistingApproval')
+            ->assertDontSeeHtml('wire:click="resumeApproval')
             ->call('createApproval')->assertSee(__('care-plan.cannot_grant_terminal', ['status' => CarePlanStatus::labelFor($plan->status)]));
-    }
-}
-
-class BrowserUatReferralSigningHarness extends Component
-{
-    use ManagesEncounterReferrals;
-
-    public Encounter $encounter;
-    public EncounterForm $form;
-    public bool $submitted = false;
-
-    protected function resolveEncounterModelForStandalone(): ?Encounter
-    {
-        return $this->encounter;
-    }
-
-    protected function submitClinicalOperation(CarePlan|CarePlanActivity|ServiceRequestRequest $record, array $changes, callable $send, ?string $requiredScope = null): ?array
-    {
-        $this->submitted = true;
-
-        return null;
-    }
-}
-
-class CarePlanRefreshFailureHarness extends CarePlanShow
-{
-    public bool $failRefresh = false;
-
-    public function prepareSignedRequest(string $requestUuid): void
-    {
-        $this->ePrescriptionRequestIdToSign = $requestUuid;
-        $this->actionType = 'sign_eprescription';
-    }
-
-    protected function signEPrescription(array $signingData): void
-    {
-        $this->failRefresh = true;
-        parent::signEPrescription($signingData);
-    }
-
-    protected function refreshCarePlan(): void
-    {
-        if ($this->failRefresh) {
-            throw new RuntimeException('Synthetic local page refresh failure');
-        }
-
-        parent::refreshCarePlan();
     }
 }

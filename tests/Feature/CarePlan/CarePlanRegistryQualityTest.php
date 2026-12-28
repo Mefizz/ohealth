@@ -7,7 +7,6 @@ namespace Tests\Feature\CarePlan;
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Person\ApprovalStatus;
-use App\Exceptions\EHealth\EHealthJobTimeoutException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Livewire\CarePlan\CarePlanApprovals;
 use App\Livewire\CarePlan\CarePlanIndex;
@@ -17,20 +16,21 @@ use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Repositories\Repository;
-use App\Services\MedicalEvents\CarePlanApprovalService;
-use App\Services\MedicalEvents\EHealthJobResolver;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class CarePlanRegistryQualityTest extends TestCase
 {
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -45,25 +45,24 @@ class CarePlanRegistryQualityTest extends TestCase
     public function test_both_lists_prioritize_complete_active_plans_and_allow_incomplete_records_to_be_found(): void
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
-        $repository = Repository::carePlan();
         $ids = [];
         foreach (['active', 'new', 'draft', 'on-hold', 'terminated'] as $status) {
             $resource = $this->resource();
             $resource['id'] = (string) Str::uuid();
             $resource['title'] = 'Full '.$status;
             $resource['status'] = $status;
-            $ids[] = $repository->storeResource($resource, $person->id, $legalEntity->id)->id;
+            $ids[] = $this->storeCarePlan($resource, $person->id, $legalEntity->id)->id;
         }
-        $partial = $repository->storeResource(array_replace($this->resource(), ['title' => 'Incomplete activity']), $person->id, $legalEntity->id);
+        $partial = $this->storeCarePlan(array_replace($this->resource(), ['title' => 'Incomplete activity']), $person->id, $legalEntity->id);
         CarePlanActivity::forceCreate(['carePlanId' => $partial->id, 'uuid' => (string) Str::uuid(), 'status' => 'scheduled', 'kind' => 'medication_request']);
         $legacy = CarePlan::forceCreate([
             'uuid' => (string) Str::uuid(), 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
             'status' => 'active', 'title' => 'Summary only', 'created_at' => now()->addDay(),
         ]);
-        $this->assertSame($ids, $repository->listing($legalEntity->id, ['completeness' => 'complete'])->modelKeys());
-        $all = $repository->getByPersonId($person->id, legalEntityId: $legalEntity->id)->modelKeys();
+        $this->assertSame($ids, CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('complete')->orderedForList()->get()->modelKeys());
+        $all = CarePlan::wherePersonId($person->id)->orderedForList()->get()->modelKeys();
         $this->assertSame($ids, array_slice($all, 0, count($ids)));
-        $this->assertEqualsCanonicalizing([$partial->id, $legacy->id], $repository->listing($legalEntity->id, ['completeness' => 'incomplete'])->modelKeys());
+        $this->assertEqualsCanonicalizing([$partial->id, $legacy->id], CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('incomplete')->get()->modelKeys());
 
         foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
@@ -83,13 +82,12 @@ class CarePlanRegistryQualityTest extends TestCase
     public function test_local_drafts_never_appear_as_requiring_remote_details_in_either_list(): void
     {
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
-        $repository = Repository::carePlan();
         $drafts = [
             CarePlan::forceCreate([
                 'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
                 'status' => 'draft', 'title' => 'Local draft draft',
             ]),
-            $repository->storeResource(array_replace($this->resource(), [
+            $this->storeCarePlan(array_replace($this->resource(), [
                 'status' => 'DRAFT', 'title' => 'Local draft DRAFT',
             ]), $person->id, $legalEntity->id),
         ];
@@ -101,8 +99,8 @@ class CarePlanRegistryQualityTest extends TestCase
             'personId' => $person->id, 'legalEntityId' => $legalEntity->id,
             'uuid' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Needs remote details',
         ]);
-        $this->assertEqualsCanonicalizing(array_map(static fn (CarePlan $plan): int => $plan->id, $drafts), $repository->listing($legalEntity->id, ['completeness' => 'complete'])->modelKeys());
-        $this->assertSame([$incomplete->id], $repository->listing($legalEntity->id, ['completeness' => 'incomplete'])->modelKeys());
+        $this->assertEqualsCanonicalizing(array_map(static fn (CarePlan $plan): int => $plan->id, $drafts), CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('complete')->orderedForList()->get()->modelKeys());
+        $this->assertSame([$incomplete->id], CarePlan::whereLegalEntityId($legalEntity->id)->filterByCompleteness('incomplete')->get()->modelKeys());
         foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
                 ->assertSee('Local draft draft')->assertSee('Local draft DRAFT')->assertDontSee('Needs remote details')
@@ -117,9 +115,9 @@ class CarePlanRegistryQualityTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $repository = Repository::carePlan();
         $summary = ['id' => (string) Str::uuid(), 'title' => 'Short title', 'status' => 'active', 'requisition' => '1111'];
-        $repository->storeSummaries([$summary], $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([$summary]), $person->id, $legalEntity->id);
         $summary['status'] = 'terminated';
-        $repository->storeSummaries([$summary], $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([$summary]), $person->id, $legalEntity->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->count());
         $plan = CarePlan::whereUuid($summary['id'])->firstOrFail();
         $this->assertSame('terminated', $plan->status);
@@ -131,14 +129,14 @@ class CarePlanRegistryQualityTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $repository = Repository::carePlan();
         $uuid = (string) Str::uuid();
-        $repository->storeSummaries([
+        $repository->syncSummaries($this->carePlanList([
             ['id' => $uuid, 'title' => $uuid, 'status' => 'active', 'requisition' => '1234-5678-9012-3456'],
-        ], $person->id, $legalEntity->id);
+        ]), $person->id, $legalEntity->id);
         $resource = $this->resource();
         $resource['title'] = $resource['id'];
         $resource['requisition'] = '4321-8765-2109-6543';
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
-        $displayTitles = array_column($repository->patientListing($person->id, ['completeness' => 'all'], $legalEntity->id), 'title');
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+        $displayTitles = CarePlan::wherePersonId($person->id)->get()->map(static fn(CarePlan $carePlan): string => $carePlan->displayTitle())->all();
         $expected = [
             __('care-plan.care_plan_with_number', ['number' => '1234-5678-9012-3456']),
             __('care-plan.care_plan_with_number', ['number' => '4321-8765-2109-6543']),
@@ -148,30 +146,57 @@ class CarePlanRegistryQualityTest extends TestCase
             Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
                 ->set('filterCompleteness', 'all')->assertSee($expected[0])->assertSee($expected[1]);
         }
-        $this->assertSame($resource['id'], $repository->getResource($plan)['title']);
+        $this->assertSame($resource['id'], $this->storedCarePlanResource($plan)['title']);
         $this->assertSame($uuid, CarePlan::whereUuid($uuid)->firstOrFail()->title);
         $this->assertSame(__('care-plan.care_plan'), (new CarePlan(['title' => $uuid]))->displayTitle());
         $this->assertSame('Clinical title', (new CarePlan(['title' => 'Clinical title']))->displayTitle());
         Http::assertNothingSent();
     }
 
-    #[DataProvider('cancellationResponses')]
-    public function test_recipient_can_revoke_without_care_plan_write_permission_and_sees_confirmed_result(int $statusCode): void
+    public function test_period_is_shown_and_filtered_by_the_local_dates_in_both_lists(): void
+    {
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
+        $resource = $this->resource();
+        $resource['title'] = 'Local midnight';
+        $resource['period'] = ['start' => '2026-11-09T22:00:00Z', 'end' => '2026-12-31T21:59:59Z'];
+        $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+
+        foreach ([CarePlanIndex::class, PatientCarePlans::class] as $component) {
+            Livewire::test($component, ['legalEntity' => $legalEntity, 'personId' => $person->id])
+                ->assertSee('10.11.2026')->assertSee('31.12.2026')->assertDontSee('09.11.2026')
+                ->set('filterStartDateRange', '10.11.2026')->set('filterEndDateRange', '31.12.2026')->call('search')
+                ->assertSee('Local midnight')
+                ->set('filterStartDateRange', '11.11.2026')->call('search')
+                ->assertDontSee('Local midnight');
+        }
+    }
+
+    public function test_only_care_plans_whose_period_has_not_ended_accept_requests(): void
+    {
+        $this->travelTo('2026-11-10 12:00:00');
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
+        $accepts = function (?string $end) use ($person, $legalEntity): bool {
+            $resource = array_replace($this->resource(), ['id' => (string) Str::uuid(), 'status' => 'active']);
+            $resource['period'] = ['start' => '2026-10-01T10:00:00Z', 'end' => $end];
+            $carePlan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+
+            return CarePlan::whereKey($carePlan->id)->openForRequests()->exists();
+        };
+
+        $this->assertTrue($accepts(null));
+        $this->assertTrue($accepts('2026-11-10T21:59:59Z'));
+        $this->assertFalse($accepts('2026-11-09T21:59:59Z'));
+    }
+
+    public function test_recipient_can_revoke_without_care_plan_write_permission_and_sees_confirmed_result(): void
     {
         [$plan, $approval, $legalEntity] = $this->approvalContext(['care_plan:read', 'approval:cancel']);
         $api = Mockery::mock(ApprovalApi::class);
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($statusCode === 201
-            ? ['id' => $approval->uuid, 'is_verified' => true]
-            : ['links' => [['href' => '/api/jobs/test-cancel']]]);
-        $response->shouldReceive('status')->once()->andReturn($statusCode);
+        $response->shouldReceive('validate')->once()->andReturn(['id' => $approval->uuid, 'is_verified' => true]);
+        $response->shouldReceive('getStatusCode')->once()->andReturn(201);
         $api->shouldReceive('cancelApproval')->once()->with($plan->person->uuid, $approval->uuid)->andReturn($response);
         $this->instance(ApprovalApi::class, $api);
-        if ($statusCode === 202) {
-            $resolver = Mockery::mock(EHealthJobResolver::class);
-            $resolver->shouldReceive('resolve')->once()->andReturn(['status' => 'processed']);
-            $this->instance(EHealthJobResolver::class, $resolver);
-        }
 
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $legalEntity, 'carePlan' => $plan])
             ->assertSee(__('care-plan.revoke_approval'))
@@ -180,11 +205,6 @@ class CarePlanRegistryQualityTest extends TestCase
         $this->assertSame(ApprovalStatus::TERMINATED->value, $approval->fresh()->status);
         $this->assertTrue($approval->fresh()->getAttribute('is_verified'));
         $this->assertFalse($approval->fresh()->expiresAt->isFuture());
-    }
-
-    public static function cancellationResponses(): array
-    {
-        return ['synchronous' => [201], 'asynchronous' => [202]];
     }
 
     public function test_previously_expired_approval_is_not_displayed_as_active(): void
@@ -228,21 +248,19 @@ class CarePlanRegistryQualityTest extends TestCase
     {
         [$plan, $approval, $legalEntity] = $this->approvalContext(['care_plan:read', 'approval:cancel']);
         $before = $approval->fresh()->getAttributes();
+        session()->put(config('ehealth.api.oauth.bearer_token'), 'synthetic-token');
+        Bus::fake();
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn(['links' => [['href' => '/api/jobs/test-cancel']]]);
-        $response->shouldReceive('status')->once()->andReturn(202);
-        $api = Mockery::mock(ApprovalApi::class);
-        $api->shouldReceive('cancelApproval')->once()->andReturn($response);
-        $this->instance(ApprovalApi::class, $api);
-        $resolver = Mockery::mock(EHealthJobResolver::class);
-        $resolver->shouldReceive('resolve')->once()->andThrow($pending
-            ? new EHealthJobTimeoutException('test-cancel', 1, 'pending')
-            : new EHealthValidationException(['error' => ['message' => 'Rejected cancellation']]));
-        $this->instance(EHealthJobResolver::class, $resolver);
+        $response->shouldReceive('validate')->andReturn(['links' => [['href' => '/api/jobs/test-cancel']]]);
+        $response->shouldReceive('getStatusCode')->andReturn(202);
+        $request = $this->mock(ApprovalApi::class)->shouldReceive('cancelApproval')->once();
+        $pending
+            ? $request->andReturn($response)
+            : $request->andThrow(new EHealthValidationException(['error' => ['message' => 'Rejected cancellation']]));
 
         Livewire::test(CarePlanApprovals::class, ['legalEntity' => $legalEntity, 'carePlan' => $plan])
             ->call('cancelApproval', $approval->uuid)
-            ->assertSee(__($pending ? 'care-plan.approval_cancel_unconfirmed' : 'care-plan.approval_cancel_error'))
+            ->assertSee($pending ? __('care-plan.approval_cancel_processing') : 'Rejected cancellation')
             ->assertDontSee(__('care-plan.approval_cancelled'))->assertNotDispatched('care-plan-approvals-changed');
         $this->assertSame($before, $approval->fresh()->getAttributes());
     }
@@ -260,7 +278,7 @@ class CarePlanRegistryQualityTest extends TestCase
     private function approvalContext(array $scopes): array
     {
         ['person' => $person, 'legalEntity' => $legalEntity, 'employee' => $employee] = $this->compositionFixture(scopes: $scopes);
-        $plan = Repository::carePlan()->storeResource($this->resource(), $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($this->resource(), $person->id, $legalEntity->id);
         $this->assertTrue(auth()->user()->can('care_plan:read'));
         $this->assertTrue(auth()->user()->can('view', $plan));
         $recipient = Identifier::create(['value' => $employee->uuid]);
@@ -271,10 +289,6 @@ class CarePlanRegistryQualityTest extends TestCase
             'granted_to_type' => 'employee',
             'status' => 'active', 'is_verified' => true, 'access_level' => 'write', 'expires_at' => now()->addDay(),
         ]);
-        $service = Mockery::mock(CarePlanApprovalService::class)->makePartial();
-        $service->shouldReceive('skipsPatientOtp')->andReturn(true);
-        $this->instance(CarePlanApprovalService::class, $service);
-
         return [$plan, $approval, $legalEntity];
     }
 }

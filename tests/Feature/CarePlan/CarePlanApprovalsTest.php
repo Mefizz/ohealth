@@ -10,7 +10,6 @@ use App\Models\Employee\Employee;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Models\Person\Person;
-use App\Services\MedicalEvents\CarePlanApprovalService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -22,6 +21,8 @@ class CarePlanApprovalsTest extends TestCase
     use \Tests\Concerns\CreatesFhirCarePlans;
 
     use DatabaseTransactions;
+
+    use \Tests\Feature\Composition\UsesCompositionDictionaries;
 
     protected function migrateDatabases()
     {
@@ -88,10 +89,6 @@ class CarePlanApprovalsTest extends TestCase
             'party_id' => $party->id,
         ]);
 
-        \Illuminate\Support\Facades\Cache::forever(\App\Services\Dictionary\Dictionaries\BasicDictionary::KEY, [
-            ['name' => 'POSITION', 'values' => [['code' => 'P8', 'description' => 'Лікар-педіатр']]],
-        ]);
-        \Illuminate\Support\Facades\Cache::forever(\App\Services\Dictionary\Dictionaries\BasicDictionary::KEY.':fresh', true);
         $employeeActive->update(['position' => 'P8']);
 
         // Employee belonging to other legal entity
@@ -136,7 +133,7 @@ class CarePlanApprovalsTest extends TestCase
         $authResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
         $authResponse->shouldReceive('getData', 'validate')->andReturn([
             [
-                'id' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                'uuid' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
                 'type' => 'OTP',
                 'phone_number' => '+380991112233'
             ]
@@ -162,11 +159,10 @@ class CarePlanApprovalsTest extends TestCase
             'carePlan' => $carePlan,
         ]);
 
-        $employees = $component->get('employees');
+        $employees = $component->instance()->employees;
 
         $this->assertCount(1, $employees);
-        $this->assertEquals($employeeActive->uuid, $employees[0]['uuid']);
-        $this->assertSame($employeeActive->fullName.' (Лікар-педіатр)', $employees[0]['label']);
+        $this->assertSame([$employeeActive->uuid => $employeeActive->fullName.' (Лікар-педіатр)'], $employees);
         $component->assertSee('Лікар-педіатр')->assertDontSee('(DOCTOR)')->assertDontSee('(Approvals)');
     }
 
@@ -241,7 +237,7 @@ class CarePlanApprovalsTest extends TestCase
         $authResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
         $authResponse->shouldReceive('getData', 'validate')->andReturn([
             [
-                'id' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                'uuid' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
                 'type' => 'OTP',
                 'phone_number' => '+380991112233'
             ]
@@ -301,7 +297,7 @@ class CarePlanApprovalsTest extends TestCase
             'legalEntity' => $activeLegalEntity,
             'carePlan' => $carePlan,
         ])
-            ->set('newApproval.employee_uuid', $employeeActive->uuid)
+            ->set('form.employeeUuid', $employeeActive->uuid)
             ->call('createApproval');
     }
 
@@ -380,11 +376,8 @@ class CarePlanApprovalsTest extends TestCase
         $this->actingAs($user);
 
         $this->assertTrue(\Illuminate\Support\Facades\Gate::forUser($user)->denies('view', $carePlan));
-        $this->assertSame(
-            'read',
-            app(\App\Services\MedicalEvents\CarePlanApprovalService::class)
-                ->resolveAccessLevel($carePlan, $activeLegalEntity)
-        );
+        $this->assertFalse($carePlan->isManagedBy($activeLegalEntity));
+        $this->assertTrue($carePlan->isManagedBy($otherLegalEntity));
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('approvalVisibility')]
@@ -464,11 +457,6 @@ class CarePlanApprovalsTest extends TestCase
             'is_verified' => $verified,
         ]);
 
-        $approvalService = Mockery::mock(CarePlanApprovalService::class)->makePartial();
-        $approvalService->shouldReceive('syncForCarePlan')->andReturnNull();
-        $approvalService->shouldReceive('skipsPatientOtp')->andReturn(true);
-        $this->instance(CarePlanApprovalService::class, $approvalService);
-
         $mockPatientApi = Mockery::mock(\App\Classes\eHealth\Api\Person::class);
         $this->instance(\App\Classes\eHealth\Api\Person::class, $mockPatientApi);
         $authResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
@@ -481,17 +469,16 @@ class CarePlanApprovalsTest extends TestCase
         $component = Livewire::test(\App\Livewire\CarePlan\CarePlanApprovals::class, [
             'legalEntity' => $legalEntity,
             'carePlan' => $carePlan->fresh(),
-        ])
-            ->assertSet('approvals.0.status', $status);
+        ]);
 
         if ($visible) {
             $component->assertSeeHtml('wire:click="cancelApproval')
                 ->assertDontSee(__('care-plan.no_approvals_found'));
             if ($awaiting) {
-                $component->assertSeeHtml('wire:click="verifyExistingApproval')
+                $component->assertSeeHtml('wire:click="resumeApproval')
                     ->assertSeeHtml('wire:click="recreateApproval');
             } else {
-                $component->assertDontSeeHtml('wire:click="verifyExistingApproval')
+                $component->assertDontSeeHtml('wire:click="resumeApproval')
                     ->assertDontSeeHtml('wire:click="recreateApproval');
             }
         } else {

@@ -5,73 +5,49 @@ declare(strict_types=1);
 namespace App\Livewire\Person\Records;
 
 use App\Classes\eHealth\EHealth as SubmissionApi;
-use App\Core\Arr;
-use App\Core\BaseForm as Form;
-use App\Enums\Person\ServiceRequestStatus;
+use App\Dto\ServiceRequest\RegistryRow;
+use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
-use App\Exceptions\Signature\SignatureException;
-use App\Livewire\Concerns\SubmitsClinicalOperations;
 use App\Jobs\ServiceRequestSync;
-use App\Models\Declaration;
-use App\Models\User;
-use App\Notifications\RemoteEHealthLinksNotification;
-use App\Models\MedicalEvents\Sql\Approval;
-use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
+use App\Models\Declaration;
+use App\Models\MedicalEvents\Sql\Approval;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
+use App\Models\User;
+use App\Notifications\RemoteEHealthLinksNotification;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use Illuminate\Contracts\View\View;
+use App\Traits\BatchLegalEntityQueries;
 use Illuminate\Bus\Batch;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
-use App\Traits\BatchLegalEntityQueries;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
-use Illuminate\Validation\ValidationException;
-use Livewire\WithFileUploads;
-use App\Enums\JobStatus;
-use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
+use Livewire\WithFileUploads;
 use Throwable;
 
 class PatientReferrals extends BasePatientComponent
 {
-    use SubmitsClinicalOperations;
     use BatchLegalEntityQueries;
-    use \App\Livewire\Concerns\ReadsClinicalSnapshots;
-
     use WithFileUploads;
-
-    public Form $form;
 
     #[Locked]
     public ?string $syncBatchId = null;
 
-    public bool $showReferralRedeemModal = false;
-
-    #[Locked]
-    public ?string $referralToRedeemId = null;
-
-    #[Locked]
-    public array $referralCompletionTypes = ['encounter', 'procedure', 'diagnostic_report'];
-
-    public string $referralCompletionType = 'encounter';
-
-    public string $referralCompletionUuid = '';
-
+    /**
+     * Completions eHealth has not confirmed yet, keyed by the eHealth ID of the service request.
+     *
+     * @var array<string, bool>
+     */
     #[Locked]
     public array $pendingCompletions = [];
-
-    public bool $showSignatureModal = false;
-
-    public ?string $actionType = null;
 
     /** @var list<array<string, mixed>> */
     public array $referrals = [];
@@ -88,15 +64,6 @@ class PatientReferrals extends BasePatientComponent
 
     public ?string $expandedUuid = null;
 
-    public ?string $requestIdToSign = null;
-
-    public string $requestKindToSign = 'service_request';
-
-    public string $referralExplanatoryLetter = '';
-    public string $referralStatusReason = '';
-    #[\Livewire\Attributes\Locked]
-    public array $referralStatusReasons = [];
-
     protected function initializeComponent(): void
     {
         $this->loadReferrals();
@@ -104,6 +71,13 @@ class PatientReferrals extends BasePatientComponent
             ->firstWhere('name', ServiceRequestSync::BATCH_NAME.'_'.$this->uuid)?->id;
     }
 
+    /**
+     * Load the service and device requests of the patient that meet the filters.
+     *
+     * @return void
+     */
+    #[On('service-request-updated')]
+    #[On('device-request-updated')]
     public function loadReferrals(): void
     {
         if ($this->personId === null) {
@@ -132,157 +106,66 @@ class PatientReferrals extends BasePatientComponent
             'ended_at_to' => $this->filterEndedAtTo !== '' ? $this->filterEndedAtTo : null,
         ];
 
-        $rows = array_merge(
-            MedicalEventsRepository::serviceRequest()->searchByPersonId($this->personId, $filters),
-            MedicalEventsRepository::deviceRequest()->searchByPersonId($this->personId, $filters),
-        );
-
-        usort(
-            $rows,
-            static function (array $left, array $right): int {
-                $leftDate = (string) ($left['startedAt'] ?? '');
-                $rightDate = (string) ($right['startedAt'] ?? '');
-
-                return [$rightDate, (int) ($right['id'] ?? 0)] <=> [$leftDate, (int) ($left['id'] ?? 0)];
-            }
-        );
-
-        $states = $rows === [] ? [] : MedicalEventsRepository::serviceRequest()->completionStates(array_column($rows, 'uuid'));
         $this->pendingCompletions = [];
-        foreach ($rows as &$row) {
-            $row['hasCompletion'] = isset($states[$row['uuid']]);
-            if (($states[$row['uuid']] ?? null) === JobStatus::PENDING->value) {
-                $this->pendingCompletions[$row['uuid']] = true;
+
+        $this->referrals = collect($this->serviceRequestRows($filters))
+            ->merge(MedicalEventsRepository::deviceRequest()->searchByPersonId($this->personId, $filters))
+            ->sortByDesc(static fn (array $row): array => [(string) ($row['startedAt'] ?? ''), (int) ($row['id'] ?? 0)])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Rows of the service requests of the patient that meet the filters. Follows the completions eHealth has not
+     * confirmed yet.
+     *
+     * @param  array<string, string|null>  $filters
+     * @return list<array<string, mixed>>
+     */
+    protected function serviceRequestRows(array $filters): array
+    {
+        $serviceRequests = ServiceRequestRequest::listedFor($this->patient(), Auth::user(), legalEntity())
+            ->matching($filters)
+            ->withRegistryDetails()
+            ->withSubmissionsBy(legalEntity(), 'service_request:complete')
+            ->get();
+
+        $activities = CarePlanActivity::whereIn('uuid', $this->referencedUuids($serviceRequests, 'basedOn'))
+            ->get(['id', 'uuid', 'care_plan_id'])
+            ->keyBy('uuid');
+        $encounterIds = Encounter::whereIn('uuid', $this->referencedUuids($serviceRequests, 'context'))->pluck('id', 'uuid');
+
+        return $serviceRequests->map(function (ServiceRequestRequest $serviceRequest) use ($activities, $encounterIds): array {
+            $completion = $serviceRequest->ehealthLinks->first();
+
+            if ($completion?->status === JobStatus::PENDING->value) {
+                $this->pendingCompletions[$serviceRequest->uuid] = true;
             }
-            $row['canComplete'] = $row['kind'] === 'service_request'
-                && !isset($this->pendingCompletions[$row['uuid']])
-                && ($row['canComplete'] ?? false);
-        }
-        unset($row);
-        $this->referrals = $rows;
+
+            $row = objectMapper()->map($serviceRequest, RegistryRow::class)->withBasis(
+                $activities->get($serviceRequest->basedOn?->value),
+                $encounterIds->get($serviceRequest->context?->value),
+            );
+
+            return [...(array) $row, 'hasCompletion' => $completion !== null];
+        })->all();
     }
 
-    #[Computed]
-    public function referralCompletionResources(): array
+    /**
+     * UUIDs of the records the service requests refer to.
+     *
+     * @param  Collection<int, ServiceRequestRequest>  $serviceRequests
+     * @param  string  $relation
+     * @return list<string>
+     */
+    protected function referencedUuids(Collection $serviceRequests, string $relation): array
     {
-        if ($this->referralToRedeemId === null || $this->personId === null) {
-            return [];
-        }
-        MedicalEventsRepository::serviceRequest()->completionForPerson($this->referralToRedeemId, $this->personId);
-
-        return MedicalEventsRepository::serviceRequest()->completionResources(
-            $this->patient(), $this->referralToRedeemId, $this->referralCompletionType
-        );
-    }
-
-    public function updatedReferralCompletionType(): void
-    {
-        unset($this->referralCompletionResources);
-        $this->referralCompletionUuid = $this->referralCompletionResources[0]['uuid'] ?? '';
-    }
-
-    public function openReferralRedeemModal(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($uuid, $this->personId);
-        if (!MedicalEventsRepository::serviceRequest()->canComplete($record)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-        if (MedicalEventsRepository::serviceRequest()->hasPendingSubmission($record)) {
-            Session::flash('info', __('care-plan.submission_pending'));
-
-            return;
-        }
-        $this->referralToRedeemId = $uuid;
-        $this->referralCompletionTypes = MedicalEventsRepository::serviceRequest()->completionTypes($record);
-        $this->referralCompletionType = $this->referralCompletionTypes[0];
-        foreach (['diagnostic_report', 'procedure', 'encounter'] as $type) {
-            if (MedicalEventsRepository::serviceRequest()->completionResources($this->patient(), $uuid, $type) !== []) {
-                $this->referralCompletionType = $type;
-                break;
-            }
-        }
-        $this->updatedReferralCompletionType();
-        $this->showReferralRedeemModal = true;
-    }
-
-    public function redeemReferral(ReferralRequestLifecycleService $service): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        if ($this->referralToRedeemId === null
-            || !in_array($this->referralCompletionUuid, array_column($this->referralCompletionResources, 'uuid'), true)) {
-            Session::flash('error', __('care-plan.referral_complete_emz_not_linked'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($this->referralToRedeemId, $this->personId);
-        if (!MedicalEventsRepository::serviceRequest()->canComplete($record)) {
-            Session::flash('error', __('referrals.messages.action_unavailable'));
-
-            return;
-        }
-        try {
-            $response = $service->completeReferral($record->uuid, $this->referralCompletionUuid, $this->referralCompletionType);
-            $this->showReferralRedeemModal = false;
-            Session::flash(($response['submissionPending'] ?? false) ? 'info' : 'success', __(
-                ($response['submissionPending'] ?? false) ? 'care-plan.submission_pending' : 'referrals.messages.complete_success'
-            ));
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getFormattedMessage());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-        } catch (Throwable $exception) {
-            Session::flash('error', __('referrals.messages.operation_failed'));
-        }
-        $this->loadReferrals();
-    }
-
-    public function checkPendingCompletions(): void
-    {
-        foreach (array_keys($this->pendingCompletions) as $uuid) {
-            $this->checkReferralCompletion($uuid);
-        }
-    }
-
-    public function checkReferralCompletion(string $uuid): void
-    {
-        if (Auth::user()->cannot('complete', ServiceRequestRequest::class)) {
-            $this->pendingCompletions = [];
-            Session::flash('error', __('referrals.messages.complete_forbidden'));
-
-            return;
-        }
-        $record = MedicalEventsRepository::serviceRequest()->completionForPerson($uuid, $this->personId);
-        if (!$record instanceof ServiceRequestRequest) {
-            return;
-        }
-        try {
-            $response = app(ReferralRequestLifecycleService::class)->checkCompletion($record);
-            if ($response['submissionPending']) {
-                return;
-            }
-            if ($response['status'] === 'completed') {
-                Session::flash('success', __('referrals.messages.complete_success'));
-            }
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getFormattedMessage());
-        } catch (Throwable $exception) {
-            unset($this->pendingCompletions[$uuid]);
-            Session::flash('error', __('referrals.messages.operation_failed'));
-
-            return;
-        }
-        $this->loadReferrals();
+        return $serviceRequests
+            ->map(static fn (ServiceRequestRequest $serviceRequest): ?string => $serviceRequest->{$relation}?->value)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
     }
 
     public function applyFilters(): void
@@ -292,11 +175,6 @@ class PatientReferrals extends BasePatientComponent
 
     public function sync(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
         if ($this->personId === null) {
             return;
         }
@@ -385,12 +263,6 @@ class PatientReferrals extends BasePatientComponent
 
     public function checkSyncStatus(): void
     {
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            $this->syncBatchId = null;
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
         if ($this->syncBatchId === null) {
             return;
         }
@@ -431,415 +303,8 @@ class PatientReferrals extends BasePatientComponent
         $this->expandedUuid = $this->expandedUuid === $uuid ? null : $uuid;
     }
 
-    public function openSign(string $uuid, string $kind): void
-    {
-        $record = $this->ownedReferral($uuid);
-        if ($record instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $uuid]);
-
-            return;
-        }
-        $this->requestIdToSign = $uuid;
-        $this->requestKindToSign = 'service_request';
-        $this->actionType = 'sign_referral';
-        $this->showSignatureModal = true;
-    }
-
-    public function sign(string $keyContainer = '', string $password = ''): void
-    {
-        $this->form->useSigningSecrets($keyContainer, $password);
-
-        if (in_array($this->actionType, ['sign_referral', 'sign_devicerequest'], true)) {
-            $this->signDraft();
-
-            return;
-        }
-
-        if ($this->actionType === 'recall_referral') {
-            $this->signRecallReferral();
-
-            return;
-        }
-
-        if ($this->actionType === 'cancel_referral') {
-            $this->signCancelReferral();
-        }
-    }
-
-    public function recallReferral(string $uuid, string $kind): void
-    {
-        $this->ownedReferral($uuid);
-        if ($kind !== 'service_request') {
-            Session::flash('error', __('care-plan.referral_recall_service_only'));
-
-            return;
-        }
-
-        $this->requestIdToSign = $uuid;
-        $this->requestKindToSign = 'service_request';
-        $this->referralExplanatoryLetter = '';
-        $this->loadReferralStatusReasons('recall');
-        $this->actionType = 'recall_referral';
-        $this->showSignatureModal = true;
-    }
-
-    public function cancelReferral(string $uuid, string $kind): void
-    {
-        $record = $this->ownedReferral($uuid);
-        if ($record instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests', ['legalEntity' => legalEntity(), 'person' => $this->patient()]);
-
-            return;
-        }
-        $this->requestIdToSign = $uuid;
-        $this->requestKindToSign = 'service_request';
-        $this->loadReferralStatusReasons('cancel');
-        $this->actionType = 'cancel_referral';
-        $this->showSignatureModal = true;
-    }
-
-    public function signRecallReferral(): void
-    {
-        if (empty($this->requestIdToSign)) {
-            Session::flash('error', 'Не вибрано направлення для відкликання');
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $letter = trim($this->referralExplanatoryLetter);
-        if ($letter === '') {
-            $this->addError('referralExplanatoryLetter', __('care-plan.referral_recall_letter_required'));
-
-            return;
-        }
-
-        try {
-            $validated = $this->form->validate($this->form->signingRules());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-
-            return;
-        }
-
-        $record = $this->ownedReferral((string) $this->requestIdToSign);
-        if (!$record instanceof ServiceRequestRequest) {
-            Session::flash('error', __('care-plan.referral_recall_service_only'));
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        try {
-            $this->validate(['referralStatusReason' => ['required', 'string']]);
-            $snapshot = $this->fetchServiceRequestSnapshot($this->uuid, $record->uuid);
-            $record = \App\Repositories\MedicalEvents\Repository::serviceRequest()->storeResource((new \App\Services\MedicalEvents\Mappers\ServiceRequestMapper())->normalize($snapshot), (int) $this->personId, $record->employeeId, $record->divisionId);
-            $payload = \App\Livewire\Referral\Forms\ServiceRequestForm::buildStatusContent($snapshot, $this->referralStatusReason, $letter, 'eHealth/service_request_recall_reasons');
-            $signedContent = signatureService()->signData(
-                Arr::toSnakeCase($payload),
-                $validated['knedp'],
-                $validated['keyContainer'],
-                $validated['password'],
-                Auth::user()->party->taxId
-            );
-
-            $finalResponse = $this->submitClinicalOperation($record, ['status' => 'recalled', 'statusReason' => $payload['status_reason'], 'explanatoryLetter' => $letter], fn () => SubmissionApi::serviceRequest()->recall($this->uuid, $record->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']), 'service_request:recall');
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $this->persistReferralStatusFromJob($finalResponse, $record, ServiceRequestStatus::RECALLED);
-            $this->showSignatureModal = false;
-            $this->actionType = null;
-            $this->requestIdToSign = null;
-            $this->referralExplanatoryLetter = '';
-            $this->loadReferrals();
-            Session::flash('success', __('care-plan.referral_recall_success'));
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getTranslatedMessage());
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing referral recall');
-            $this->showSignatureModal = false;
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to recall referral: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося відкликати направлення: '.$exception->getMessage());
-            $this->showSignatureModal = false;
-        }
-    }
-
-    public function signCancelReferral(): void
-    {
-        if (empty($this->requestIdToSign)) {
-            Session::flash('error', 'Не вибрано направлення для скасування');
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        try {
-            $validated = $this->form->validate($this->form->signingRules());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-
-            return;
-        }
-
-        $record = $this->ownedReferral((string) $this->requestIdToSign);
-        if ($record instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests', ['legalEntity' => legalEntity(), 'person' => $this->patient()]);
-
-            return;
-        }
-
-        try {
-            $this->validate(['referralStatusReason' => ['required', 'string'], 'referralExplanatoryLetter' => ['required', 'string']]);
-            $snapshot = $this->fetchServiceRequestSnapshot($this->uuid, $record->uuid);
-            $record = \App\Repositories\MedicalEvents\Repository::serviceRequest()->storeResource((new \App\Services\MedicalEvents\Mappers\ServiceRequestMapper())->normalize($snapshot), (int) $this->personId, $record->employeeId, $record->divisionId);
-            $payload = \App\Livewire\Referral\Forms\ServiceRequestForm::buildStatusContent($snapshot, $this->referralStatusReason, trim($this->referralExplanatoryLetter), 'eHealth/service_request_cancel_reasons');
-            $signedContent = signatureService()->signData(
-                Arr::toSnakeCase($payload),
-                $validated['knedp'],
-                $validated['keyContainer'],
-                $validated['password'],
-                Auth::user()->party->taxId
-            );
-
-            $finalResponse = $this->submitClinicalOperation($record, ['status' => 'entered-in-error', 'statusReason' => $payload['status_reason'], 'explanatoryLetter' => trim($this->referralExplanatoryLetter)], fn () => SubmissionApi::serviceRequest()->cancel($this->uuid, $record->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']), 'service_request:cancel');
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $this->persistReferralStatusFromJob($finalResponse, $record, ServiceRequestStatus::ENTERED_IN_ERROR);
-            $this->showSignatureModal = false;
-            $this->actionType = null;
-            $this->requestIdToSign = null;
-            $this->loadReferrals();
-            Session::flash('success', __('care-plan.referral_cancel_success'));
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getTranslatedMessage());
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing referral cancellation');
-            $this->showSignatureModal = false;
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to cancel referral: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося скасувати направлення: '.$exception->getMessage());
-            $this->showSignatureModal = false;
-        }
-    }
-
-    public function signDraft(): void
-    {
-        if (empty($this->requestIdToSign)) {
-            Session::flash('error', 'Не вибрано направлення для підписання');
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        $requestRecord = $this->ownedReferral((string) $this->requestIdToSign);
-        if ($requestRecord instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $this->patient(), 'draft' => $requestRecord->uuid]);
-
-            return;
-        }
-
-        try {
-            $validated = $this->form->validate($this->form->signingRules());
-            $lifecycle = app(ReferralRequestLifecycleService::class);
-
-            $activity = $requestRecord->basedOn?->value
-                ? CarePlanActivity::query()->where('uuid', $requestRecord->basedOn->value)->first()
-                : null;
-            $carePlan = $activity !== null
-                ? CarePlan::query()->with(['encounter.episode', 'person'])->find($activity->carePlanId)
-                : null;
-            $encounter = $requestRecord->context?->value
-                ? Encounter::query()->with('episode')->where('uuid', $requestRecord->context->value)->first()
-                : $carePlan?->encounter;
-
-            if ($carePlan === null && $encounter === null) {
-                throw new \RuntimeException('Не знайдено взаємодію або план лікування для направлення');
-            }
-
-            $context = $carePlan ?? $encounter;
-            $actingEmployeeId = $requestRecord->employeeId ?? Auth::user()?->activeDoctorEmployee()?->id;
-            $employeeContext = $context instanceof Encounter
-                ? $lifecycle->resolveEncounterEmployeeContext($context, $actingEmployeeId)
-                : $lifecycle->resolveEmployeeContext($carePlan, $activity, $actingEmployeeId);
-
-            $dbData = $lifecycle->buildSignDbData($requestRecord, $activity, $context, $employeeContext);
-
-            $uuids = [
-                'person_uuid' => $this->uuid,
-                'encounter_uuid' => $encounter?->uuid,
-                'episode_uuid' => $encounter?->episode?->value ?? null,
-                'employee_uuid' => $employeeContext['employee_uuid'],
-                'legal_entity_uuid' => $employeeContext['legal_entity_uuid'],
-            ];
-
-            $mapper = new ServiceRequestMapper();
-            $signPayload = $mapper->toCreateSignedContent(
-                $dbData,
-                $uuids,
-                $carePlan !== null ? (string) $carePlan->uuid : null,
-                $activity !== null ? (string) $activity->uuid : null
-            );
-
-            $signedContent = signatureService()->signData(
-                $signPayload,
-                $validated['knedp'],
-                $validated['keyContainer'],
-                $validated['password'],
-                Auth::user()->party->taxId
-            );
-
-            $resource = $mapper->toFhir($dbData, $uuids + ['carePlanUuid' => $carePlan?->uuid]);
-            $requestRecord = \App\Repositories\MedicalEvents\Repository::serviceRequest()->storeResource($resource, (int) $this->personId, $requestRecord->employeeId, $requestRecord->divisionId);
-            $finalResponse = $this->submitClinicalOperation($requestRecord, ['status' => 'active'], fn () => SubmissionApi::serviceRequest()->createSigned($this->uuid, ['signed_data' => $signedContent, 'signed_data_encoding' => 'base64']));
-            if ($finalResponse === null) {
-                return;
-            }
-
-            $dbData = $lifecycle->persistAfterSignedCreate(
-                $dbData,
-                $finalResponse,
-                'service_request',
-                (int) $this->personId
-            );
-
-            if ($activity !== null && $activity->status === 'scheduled') {
-                $activity->update(['status' => 'in-progress']);
-            }
-
-            $this->showSignatureModal = false;
-            $this->actionType = null;
-            $this->requestIdToSign = null;
-            $this->loadReferrals();
-            Session::flash(
-                'success',
-                'Електронне направлення успішно підписано (№ '.($dbData['request_number'] ?? $dbData['uuid']).').'
-            );
-        } catch (EHealthValidationException $exception) {
-            $exception->report();
-            Session::flash('error', $exception->getFormattedMessage());
-            $this->showSignatureModal = false;
-        } catch (SignatureException $exception) {
-            $exception->handle('Error when signing referral');
-            $this->showSignatureModal = false;
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to sign referral: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося підписати направлення: '.$exception->getMessage());
-            $this->showSignatureModal = false;
-        }
-    }
-
-    public function resendSms(string $uuid, string $kind): void
-    {
-        $record = $this->ownedReferral($uuid);
-        if ($record instanceof DeviceRequestRequest) {
-            $this->redirectRoute('persons.device-requests', ['legalEntity' => legalEntity(), 'person' => $this->patient()]);
-
-            return;
-        }
-
-        try {
-            $response = app(ReferralRequestLifecycleService::class)->resendSms($this->uuid, $uuid, $kind);
-
-            if ($response->successful()) {
-                Session::flash('success', __('care-plan.referral_sms_resent'));
-
-                return;
-            }
-
-            Session::flash('error', 'Не вдалося повторно надіслати СМС');
-        } catch (EHealthValidationException $exception) {
-            Session::flash('error', $exception->getTranslatedMessage());
-        } catch (EHealthResponseException $exception) {
-            if ($exception->response->status() === 403) {
-                Session::flash('warning', __('care-plan.referral_sms_forbidden'));
-
-                return;
-            }
-
-            Session::flash('error', 'Помилка надсилання СМС: '.$exception->getMessage());
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to resend SMS: '.$exception->getMessage());
-            Session::flash('error', 'Помилка надсилання СМС: '.$exception->getMessage());
-        }
-    }
-
-    public function loadReferralPrintoutForm(string $uuid): string
-    {
-        $record = $this->ownedReferral($uuid);
-
-        $activity = $record->basedOn?->value
-            ? CarePlanActivity::query()->where('uuid', $record->basedOn->value)->first()
-            : null;
-        $carePlan = $activity !== null ? CarePlan::query()->find($activity->carePlanId) : null;
-        $encounter = $record->context?->value
-            ? Encounter::query()->where('uuid', $record->context->value)->first()
-            : $carePlan?->encounter;
-
-        $context = $carePlan ?? $encounter;
-        if ($context === null) {
-            Session::flash('error', 'Не знайдено контекст для друку направлення.');
-
-            return '';
-        }
-
-        try {
-            return app(ReferralRequestLifecycleService::class)->buildPrintoutHtml($context, $uuid);
-        } catch (\Throwable $exception) {
-            Log::error('PatientReferrals: failed to load printout: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося завантажити друковану форму.');
-
-            return '';
-        }
-    }
-
     public function render(): View
     {
         return view('livewire.person.records.referrals');
-    }
-
-    /**
-     * @param  array<string, mixed>  $finalResponse
-     */
-    private function persistReferralStatusFromJob(
-        array $finalResponse,
-        ServiceRequestRequest|DeviceRequestRequest $record,
-        ServiceRequestStatus $fallback
-    ): void {
-        $result = $finalResponse['result'] ?? null;
-        $entity = is_array($result) ? ($result[0] ?? $result) : $finalResponse;
-        $raw = is_array($entity) ? ($entity['status'] ?? null) : null;
-        $resolved = is_string($raw) ? ServiceRequestStatus::resolve($raw) : null;
-
-        $record->update([
-            'status' => ($resolved ?? $fallback)->value,
-        ]);
-    }
-
-    private function ownedReferral(string $uuid): ServiceRequestRequest|DeviceRequestRequest
-    {
-        abort_unless($this->personId !== null, 404);
-
-        return app(\App\Services\MedicalEvents\MedicalRequestOwnership::class)
-            ->referralForPerson($uuid, $this->personId);
-    }
-
-    protected function loadReferralStatusReasons(string $operation): void
-    {
-        $this->referralStatusReason = '';
-        $this->referralExplanatoryLetter = '';
-        try {
-            $this->referralStatusReasons = dictionary()->basics()->byName('eHealth/service_request_'.$operation.'_reasons')->asCodeDescription()->all();
-        } catch (\Throwable $exception) {
-            $this->referralStatusReasons = [];
-            Log::warning('Referral status reasons could not be loaded', ['exceptionType' => $exception::class]);
-            Session::flash('error', __('Не вдалося завантажити довідник причин зміни направлення.'));
-        }
     }
 }

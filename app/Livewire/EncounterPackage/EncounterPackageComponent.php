@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\EncounterPackage;
 
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\ClinicalImpression\Status as ClinicalImpressionStatus;
@@ -59,6 +60,7 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Throwable;
@@ -213,17 +215,11 @@ class EncounterPackageComponent extends Component
     public array $availableReferrals = [];
 
     /**
-     * Whether the patient's referrals have already been loaded.
-     *
-     * @var bool
-     */
-    public bool $referralsLoaded = false;
-
-    /**
      * UUID of the referral picked for the encounter.
      *
      * @var string|null
      */
+    #[Locked]
     public ?string $selectedReferralUuid = null;
 
     /**
@@ -594,38 +590,16 @@ class EncounterPackageComponent extends Component
     }
 
     /**
-     * Load patient-scoped referral choices with human numbers and catalog permissions.
-     * The repository owns this mapping; the shared component only exposes the resulting UI state.
+     * Remember which of the referrals with the same number is picked. Referrals of other patients are ignored when the
+     * number is resolved.
+     *
+     * @param  string  $uuid
+     * @return void
      */
-    public function loadAvailableReferrals(): void
+    #[On('service-request-selected')]
+    public function selectReferral(string $uuid): void
     {
-        if ($this->referralsLoaded) {
-            return;
-        }
-
-        if (Auth::user()->cannot('search', ServiceRequestRequest::class)) {
-            Session::flash('error', __('service-requests.policy.search'));
-
-            return;
-        }
-
-        if ($this->personId === null) {
-            $this->referralsLoaded = true;
-
-            return;
-        }
-
-        $procedureCategories = array_keys($this->dictionaries['eHealth/procedure_categories'] ?? []);
-        $diagnosticReportCategories = array_keys($this->dictionaries['eHealth/diagnostic_report_categories'] ?? []);
-
-        $this->availableReferrals = MedicalEventsRepository::serviceRequest()
-            ->encounterOptions(
-                $this->personId,
-                $procedureCategories,
-                $diagnosticReportCategories,
-            );
-
-        $this->referralsLoaded = true;
+        $this->selectedReferralUuid = $uuid;
     }
 
     /**
@@ -669,32 +643,27 @@ class EncounterPackageComponent extends Component
             return $referralNumber;
         }
 
-        if ($this->selectedReferralUuid !== null) {
-            $selectedReferral = collect($this->availableReferrals)->firstWhere('id', $this->selectedReferralUuid);
-
-            if (($selectedReferral['requisition'] ?? null) === $referralNumber) {
-                return $this->selectedReferralUuid;
-            }
+        if ($this->personId === null) {
+            return null;
         }
 
-        $referral = collect($this->availableReferrals)->firstWhere('requisition', $referralNumber);
+        $uuids = ServiceRequestRequest::forPerson($this->personId)
+            ->whereRequestNumber($referralNumber)
+            ->latest('id')
+            ->pluck('uuid');
 
-        if ($referral !== null || $this->personId === null) {
-            return data_get($referral, 'id');
-        }
-
-        // A referral taken into work is no longer offered among the active ones, so it is found among the stored ones
-        return ServiceRequestRequest::wherePersonId($this->personId)->whereRequestNumber($referralNumber)->value('uuid');
+        return $uuids->contains($this->selectedReferralUuid) ? $this->selectedReferralUuid : $uuids->first();
     }
 
     /**
      * Replace the referral numbers of the encounter and its procedures with the referral IDs eHealth expects.
      *
      * @param  array  $validated
+     * @param  bool  $mustBeInWork  Whether the referral of the encounter must already be taken into work
      * @return void
      * @throws ValidationException
      */
-    protected function resolveAllReferrals(array &$validated): void
+    protected function resolveAllReferrals(array &$validated, bool $mustBeInWork = false): void
     {
         if (($validated['encounter']['referralType'] ?? '') === 'electronic' && !empty($validated['encounter']['referralNumber'])) {
             $originalNumber = $validated['encounter']['referralNumber'];
@@ -703,6 +672,12 @@ class EncounterPackageComponent extends Component
             if ($uuid === null) {
                 throw ValidationException::withMessages([
                     'form.encounter.referralNumber' => __('encounters.messages.referral_not_found'),
+                ]);
+            }
+
+            if ($mustBeInWork && !$this->isReferralInWork($uuid)) {
+                throw ValidationException::withMessages([
+                    'form.encounter.referralNumber' => __('encounters.messages.referral_selection_required'),
                 ]);
             }
 
@@ -725,6 +700,21 @@ class EncounterPackageComponent extends Component
 
             $validated['procedures'][$index]['basedOnIdentifier'] = $uuid;
         }
+    }
+
+    /**
+     * Whether the stored referral of the patient is taken into work.
+     *
+     * @param  string  $uuid
+     * @return bool
+     */
+    protected function isReferralInWork(string $uuid): bool
+    {
+        if ($this->personId === null) {
+            return false;
+        }
+
+        return ServiceRequestRequest::forPerson($this->personId)->whereUuid($uuid)->first()?->isInWork() ?? false;
     }
 
     /**
@@ -1035,12 +1025,12 @@ class EncounterPackageComponent extends Component
                     'page' => $page,
                 ]);
 
-                $items = [...$items, ...$response->validate()];
+                $items = [...$items, ...$response->validate()->all()];
                 $page++;
             } while ($response->isNotLast());
 
             $this->deviceRequests = collect($items)
-                ->map(function (array $request): ?array {
+                ->map(function (DeviceRequestDetails $request): ?array {
                     $deviceCode = data_get($request, 'code.coding.0.code');
                     $deviceCodeSystem = data_get($request, 'code.coding.0.system', 'eHealth/assistive_devices');
                     $deviceDefinitionId = data_get($request, 'code_reference.identifier.value');
@@ -1068,8 +1058,8 @@ class EncounterPackageComponent extends Component
                     $hasQuantityLimit = is_numeric($quantity);
 
                     return [
-                        'uuid' => data_get($request, 'uuid'),
-                        'requestNumber' => data_get($request, 'requisition') ?: data_get($request, 'uuid'),
+                        'uuid' => $request->get('id'),
+                        'requestNumber' => $request->get('requisition'),
                         'status' => data_get($request, 'status'),
                         'intent' => data_get($request, 'intent'),
                         'itemName' => $itemName ?: __('device-dispenses.medical_device'),
@@ -1083,7 +1073,12 @@ class EncounterPackageComponent extends Component
                         'quantityDetailsLoaded' => false,
                         'authoredOn' => data_get($request, 'authored_on'),
                         'programId' => data_get($request, 'program.identifier.value'),
-                        'carePlanUuid' => data_get($request, 'based_on.identifier.value'),
+                        'carePlanUuid' => data_get(
+                            collect($request->get('based_on'))->first(
+                                static fn(array $basis): bool => data_get($basis, 'identifier.type.coding.0.code') === 'care_plan',
+                            ),
+                            'identifier.value',
+                        ),
                         'dispenseValidTo' => data_get($request, 'dispense_valid_to'),
                     ];
                 })
@@ -1092,6 +1087,9 @@ class EncounterPackageComponent extends Component
                 ->toArray();
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while loading active Device Requests');
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Active device requests are not valid', ['errors' => $exception->errors()]);
+            Session::flash('error', __('device-requests.messages.invalid_response'));
         }
     }
 
@@ -1118,13 +1116,9 @@ class EncounterPackageComponent extends Component
         try {
             $request = EHealth::deviceRequest()
                 ->getById($this->patientUuid, $deviceRequestId)
-                ->getData();
+                ->validate();
 
-            $remainingQuantity = data_get(
-                $request,
-                'remaining_quantity.value',
-                $request['remaining_quantity'] ?? null,
-            );
+            $remainingQuantity = data_get($request, 'remaining_quantity.value');
 
             $quantityValue = data_get(
                 $request,
@@ -1140,7 +1134,7 @@ class EncounterPackageComponent extends Component
                 'remainingQuantity' => $hasQuantityLimit && is_numeric($remainingQuantity) ? (int) $remainingQuantity : null,
                 'quantityValue' => $quantityValue,
                 'quantityCode' => data_get($request, 'quantity.code') ?? ($cachedRequest['quantityCode'] ?? null),
-                'quantityDetailsLoaded' => !empty($request) && (!$hasQuantityLimit || is_numeric($remainingQuantity)),
+                'quantityDetailsLoaded' => !$hasQuantityLimit || is_numeric($remainingQuantity),
                 'hasQuantityLimit' => $hasQuantityLimit,
                 'authoredOn' => $authoredOn,
                 'authoredOnLocal' => $authoredOn
@@ -1156,6 +1150,11 @@ class EncounterPackageComponent extends Component
             return $details;
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while loading Device Request details');
+
+            return [];
+        } catch (ValidationException $exception) {
+            Log::channel('e_health_errors')->error('Device request is not valid', ['errors' => $exception->errors()]);
+            Session::flash('error', __('device-requests.messages.invalid_response'));
 
             return [];
         }

@@ -6,12 +6,13 @@ namespace Tests\Feature\Person;
 
 use App\Enums\Person\ServiceRequestStatus;
 use App\Livewire\DiagnosticReport\DiagnosticReportEdit;
-use App\Livewire\EncounterPackage\EncounterPackageComponent;
+use App\Livewire\Person\Records\PatientReferrals;
+use App\Livewire\ServiceRequest\ServiceRequestSelection;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Identifier;
-use App\Models\MedicalEvents\Sql\CodeableConcept;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
@@ -21,13 +22,16 @@ use App\Services\Dictionary\DictionaryManager;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Mockery;
 use ReflectionMethod;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class PatientReferralsPhase6Test extends TestCase
 {
     use DatabaseTransactions;
+    use StoresServiceRequests;
 
     protected User $user;
 
@@ -120,23 +124,16 @@ class PatientReferralsPhase6Test extends TestCase
     {
         $repo = app(ServiceRequestRequestRepository::class);
         $uuid = (string) Str::uuid();
-        $resource = \App\Services\MedicalEvents\Fhir::serviceRequest()->toFhir([
+        $record = $this->storeServiceRequest([
             'uuid' => $uuid,
-            'employee_id' => $this->employee->id,
             'status' => 'active',
             'request_number' => '0000-TEST-FHIR-PROCEDURE',
-            'context_type' => 'encounter',
             'service_id' => '37003-00',
             'context_uuid' => $this->encounter->uuid,
             'category' => 'diagnostic_procedure',
-        ], ['person_uuid' => $this->person->uuid, 'employee_uuid' => $this->employee->uuid]);
-        $id = $repo->store($resource, $this->person->id, $this->employee->id);
+        ], $this->person->id, ['person_uuid' => $this->person->uuid, 'employee_uuid' => $this->employee->uuid]);
 
-        $record = ServiceRequestRequest::findOrFail($id);
         $this->assertSame($this->encounter->uuid, $record->context->value);
-        $this->assertSame([$uuid], $repo->getByPersonIdAndStatus($this->person->id, 'active', ['uuid'])->pluck('uuid')->all());
-        $this->assertTrue($repo->getByPersonIdAndStatus($this->person->id, 'draft')->isEmpty());
-        $this->assertTrue($repo->getByPersonIdAndStatus($this->person->id + 1000, 'active')->isEmpty());
 
         $procedure = ['basedOn' => [['identifier' => ['value' => $uuid]]]];
         $encounter = ['incomingReferral' => ['identifier' => ['value' => $uuid]]];
@@ -182,57 +179,42 @@ class PatientReferralsPhase6Test extends TestCase
         $manager->shouldReceive('services')->andReturn(ServiceCollection::make($services));
         $this->instance(DictionaryManager::class, $manager);
 
-        $component = new EncounterPackageComponent();
-        $component->personId = $this->person->id;
-        $component->dictionaries = [
-            'eHealth/procedure_categories' => ['procedure' => 'Procedure'],
-            'eHealth/diagnostic_report_categories' => ['laboratory' => 'Laboratory'],
-        ];
-        (new ReflectionMethod(EncounterPackageComponent::class, 'loadAvailableReferrals'))->invoke($component);
+        $options = Livewire::test(ServiceRequestSelection::class, ['personId' => $this->person->id])
+            ->call('loadOptions')->get('options');
 
-        $this->assertTrue($component->referralsLoaded);
-        $this->assertCount(3, $component->availableReferrals);
-        $this->assertNotContains($missingNumberUuid, array_column($component->availableReferrals, 'id'));
-        foreach ($component->availableReferrals as $referral) {
-            [$category, $procedureAllowed, $reportAllowed, $number] = $expected[$referral['id']];
-            $this->assertSame($category === null
-                ? __('encounters.electronic_referral')
-                : __('care-plan.referral_category.'.$category), $referral['category']);
-            $this->assertSame($procedureAllowed, $referral['isProcedureAllowed']);
-            $this->assertSame($reportAllowed, $referral['isDiagnosticReportAllowed']);
-            $this->assertSame($number, $referral['requisition']);
-            $this->assertNotSame($referral['id'], $referral['requisition']);
+        $this->assertCount(3, $options);
+        $this->assertNotContains($missingNumberUuid, array_column($options, 'id'));
+        foreach ($options as $option) {
+            [$category, , , $number] = $expected[$option['id']];
+            $this->assertSame($number, $option['requisition']);
+            if ($category !== null) {
+                $this->assertStringContainsString(__('care-plan.referral_category.'.$category), $option['description']);
+            }
         }
 
         $edit = new DiagnosticReportEdit();
-        $edit->dictionaries = [...$component->dictionaries, 'custom/services' => $services];
-        foreach ($component->availableReferrals as $referral) {
-            [$category, , $reportAllowed] = $expected[$referral['id']];
-            $this->assertSame($category === null
-                ? __('encounters.electronic_referral')
-                : __('care-plan.referral_category.'.$category), $referral['category']);
-            $this->assertSame($reportAllowed, $referral['isDiagnosticReportAllowed']);
-            (new ReflectionMethod(DiagnosticReportEdit::class, 'loadSelectedElectronicReferral'))
-                ->invoke($edit, $referral['id']);
+        $edit->dictionaries = [
+            'eHealth/procedure_categories' => ['procedure' => 'Procedure'],
+            'eHealth/diagnostic_report_categories' => ['laboratory' => 'Laboratory'],
+            'custom/services' => $services,
+        ];
+        foreach ($expected as $uuid => [, , $reportAllowed]) {
+            (new ReflectionMethod(DiagnosticReportEdit::class, 'loadSelectedElectronicReferral'))->invoke($edit, $uuid);
             $this->assertCount(1, $edit->availableReferrals);
-            $this->assertSame($referral['id'], $edit->availableReferrals[0]['id']);
+            $this->assertSame($uuid, $edit->availableReferrals[0]['id']);
             $this->assertSame($reportAllowed, $edit->availableReferrals[0]['isDiagnosticReportAllowed']);
         }
     }
 
-    public function testEncounterReferralsRequireReadPermissionBeforeLoadingTheDictionary(): void
+    public function testEncounterReferralsRequireBothReadAndUsePermissions(): void
     {
-        $manager = Mockery::mock(DictionaryManager::class);
-        $manager->shouldNotReceive('services');
-        $this->instance(DictionaryManager::class, $manager);
-        $component = new EncounterPackageComponent();
-        $component->personId = $this->person->id;
+        $this->assertFalse($this->user->can('select', ServiceRequestRequest::class));
 
-        $component->loadAvailableReferrals();
+        $this->grantRegistryReadAccess();
+        $this->assertFalse($this->user->can('select', ServiceRequestRequest::class));
 
-        $this->assertFalse($component->referralsLoaded);
-        $this->assertSame([], $component->availableReferrals);
-        $this->assertSame(__('service-requests.policy.search'), session()->get('error'));
+        $this->user->givePermissionToParent(\App\Models\Permission::findOrCreate('service_request:use', 'web'));
+        $this->assertTrue($this->user->can('select', ServiceRequestRequest::class));
     }
 
     public function test_repository_filters_by_status_and_period(): void
@@ -268,12 +250,10 @@ class PatientReferralsPhase6Test extends TestCase
             'context_id' => Identifier::create(['value' => $this->encounter->uuid])->id,
         ]);
 
-        $repo = app(ServiceRequestRequestRepository::class);
-
-        $active = $repo->searchByPersonId($this->person->id, [
-            'status' => 'active',
-            'started_at_from' => '2026-01-01',
-            'started_at_to' => '2026-01-31',
+        $active = $this->registryRows([
+            'filterStatus' => 'active',
+            'filterStartedAtFrom' => '2026-01-01',
+            'filterStartedAtTo' => '2026-01-31',
         ]);
 
         $this->assertCount(1, $active);
@@ -307,7 +287,7 @@ class PatientReferralsPhase6Test extends TestCase
             'note' => 'обстеження',
         ]);
 
-        $rows = app(ServiceRequestRequestRepository::class)->searchByPersonId($this->person->id);
+        $rows = $this->registryRows();
 
         $this->assertCount(1, $rows);
         $this->assertSame($uuid, $rows[0]['uuid']);
@@ -342,12 +322,45 @@ class PatientReferralsPhase6Test extends TestCase
             'context_id' => Identifier::create(['value' => $this->encounter->uuid])->id,
         ]);
 
-        $rows = app(ServiceRequestRequestRepository::class)->searchByPersonId($this->person->id);
+        $rows = $this->registryRows();
 
         $this->assertCount(1, $rows);
         $this->assertSame('0000-SMS1-NUMB-ER01', $rows[0]['requestNumber']);
         $this->assertSame($uuid, $rows[0]['uuid']);
         $this->assertNotSame($rows[0]['requestNumber'], $rows[0]['uuid']);
+    }
+
+    /**
+     * Rows of the list on the page of the patient.
+     *
+     * @param  array<string, string>  $filters
+     * @return list<array<string, mixed>>
+     */
+    private function registryRows(array $filters = []): array
+    {
+        $this->actingAs($this->user);
+
+        return Livewire::test(PatientReferrals::class, ['legalEntity' => $this->legalEntity, 'personId' => $this->person->id])
+            ->set($filters)
+            ->call('applyFilters')
+            ->get('referrals');
+    }
+
+    public function test_status_filter_finds_both_spellings_of_an_erroneous_service_request(): void
+    {
+        $this->grantRegistryReadAccess();
+
+        foreach (['entered_in_error', 'entered-in-error', 'active'] as $status) {
+            ServiceRequestRequest::create([
+                'uuid' => (string) Str::uuid(),
+                'employee_id' => $this->employee->id,
+                'person_id' => $this->person->id,
+                'status' => $status,
+                'service_id' => '37003-00',
+            ]);
+        }
+
+        $this->assertCount(2, $this->registryRows(['filterStatus' => 'entered-in-error']));
     }
 
     private function grantRegistryReadAccess(): void

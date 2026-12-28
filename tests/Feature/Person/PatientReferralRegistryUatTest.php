@@ -5,8 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature\Person;
 
 use App\Livewire\Person\Records\PatientReferrals;
+use App\Livewire\ServiceRequest\ServiceRequestCancellation;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Coding;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
+use App\Models\MedicalEvents\Sql\Encounter;
+use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Repositories\MedicalEvents\DeviceRequestRequestRepository;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -40,10 +46,19 @@ class PatientReferralRegistryUatTest extends TestCase
 
     public function test_referral_encounter_links_use_the_required_route_parameter(): void
     {
-        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture();
-        $encounterId = 987654;
-        $this->mock(ServiceRequestRequestRepository::class)->shouldReceive('completionStates')->andReturn([])->getMock()->shouldReceive('searchByPersonId')->once()->andReturn([
-            ['uuid' => (string) Str::uuid(), 'id' => 123, 'kind' => 'service_request', 'encounterId' => $encounterId, 'basisLabel' => 'Test encounter', 'canSign' => true],
+        ['person' => $person, 'legalEntity' => $legalEntity, 'employee' => $employee] = $this->compositionFixture(
+            scopes: ['service_request:read', 'patient_summary:read'],
+        );
+        $encounter = Encounter::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'status' => 'finished',
+            'episode_id' => Identifier::create(['value' => (string) Str::uuid()])->id,
+            'class_id' => Coding::create(['code' => 'AMB', 'system' => 'eHealth/encounter_classes'])->id,
+            'type_id' => CodeableConcept::create()->id,
+        ]);
+        $encounterId = $encounter->id;
+        ServiceRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $person->id, 'employee_id' => $employee->id, 'status' => 'draft',
+            'service_id' => 'synthetic-service', 'context_id' => Identifier::create(['value' => $encounter->uuid])->id,
         ]);
         $this->mock(DeviceRequestRequestRepository::class)->shouldReceive('searchByPersonId')->once()->andReturn([]);
 
@@ -52,18 +67,19 @@ class PatientReferralRegistryUatTest extends TestCase
             ->assertSee(route('persons.encounters.edit', ['legalEntity' => $legalEntity, 'person' => $person->id, 'encounter' => $encounterId]), false);
     }
 
-    public function test_device_cancel_uses_the_device_module_even_with_a_service_kind_argument(): void
+    public function test_active_device_request_is_cancelled_only_in_the_device_registry(): void
     {
         ['person' => $person, 'legalEntity' => $legalEntity, 'employee' => $employee] = $this->compositionFixture();
-        $device = \App\Models\MedicalEvents\Sql\DeviceRequestRequest::create([
+        $device = DeviceRequestRequest::create([
             'uuid' => (string) Str::uuid(), 'personId' => $person->id, 'employeeId' => $employee->id, 'deviceId' => 'synthetic-device', 'quantity' => 1, 'status' => 'active',
         ]);
-        $this->mock(\App\Classes\eHealth\Api\Patient\ServiceRequest::class)->shouldNotReceive('cancel', 'getById');
-        $this->mock(\App\Classes\eHealth\Api\Patient\DeviceRequest::class)->shouldNotReceive('cancel');
+
         Livewire::test(PatientReferrals::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])
-            ->call('cancelReferral', $device->uuid, 'service_request')
-            ->assertRedirect(route('persons.device-requests', ['legalEntity' => $legalEntity, 'person' => $person]))
+            ->assertSeeHtml(route('persons.device-requests', ['legalEntity' => $legalEntity, 'person' => $person->id]))
+            ->assertDontSeeHtml("\$dispatch('cancel-service-request', { uuid: '{$device->uuid}' })");
+
+        Livewire::test(ServiceRequestCancellation::class, ['personId' => $person->id])
+            ->dispatch('cancel-service-request', uuid: $device->uuid)
             ->assertSet('showSignatureModal', false);
     }
-
 }

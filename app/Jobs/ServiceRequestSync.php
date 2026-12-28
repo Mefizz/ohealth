@@ -50,14 +50,20 @@ class ServiceRequestSync extends EHealthJob
         return CarbonImmutable::now()->addHour();
     }
 
+    /**
+     * Get the jobs importing the service requests of the page and the job reading the next page.
+     *
+     * @param  EHealthResponse  $response
+     * @param  int  $page
+     * @param  string  $status
+     * @return list<self>
+     * @throws ValidationException
+     */
     public static function pageJobs(EHealthResponse $response, int $page, string $status): array
     {
         $jobs = [];
-        foreach ($response->validate() as $resource) {
-            $uuid = $resource['id'] ?? ($resource['uuid'] ?? null);
-            if ($uuid !== null) {
-                $jobs[] = new self(resourceUuid: $uuid, status: $status);
-            }
+        foreach ($response->validate() as $serviceRequest) {
+            $jobs[] = new self(resourceUuid: $serviceRequest->get('id'), status: $status);
         }
         if ($response->isNotLast()) {
             $jobs[] = new self(page: $page + 1, status: $status);
@@ -109,7 +115,7 @@ class ServiceRequestSync extends EHealthJob
             return $api->getBySearchParams($person->uuid, $query);
         }
 
-        return $api->getById($person->uuid, $this->resourceUuid, preserveApiKeys: true);
+        return $api->getById($person->uuid, $this->resourceUuid);
     }
 
     protected function processResponse(?EHealthResponse $response): void
@@ -125,12 +131,11 @@ class ServiceRequestSync extends EHealthJob
 
             return;
         }
-        $resource = $response->validate();
-        $resource = $resource[0] ?? $resource;
-        if (($resource['id'] ?? ($resource['uuid'] ?? null)) !== $this->resourceUuid) {
+        $details = $response->validate();
+        if ($details->get('id') !== $this->resourceUuid) {
             throw ValidationException::withMessages(['resource' => __('referrals.messages.sync_failed')]);
         }
-        Repository::serviceRequest()->importPatientResource($resource, $this->person());
+        Repository::serviceRequest()->importPatientResource($details, $this->person());
     }
 
     protected function getAdditionalMiddleware(): array

@@ -30,14 +30,14 @@ class CarePlanApprovalRepositoryResolutionTest extends TestCase
         $repo = Repository::approval();
 
         $this->assertInstanceOf(ApprovalRepository::class, $repo);
-        $this->assertTrue(method_exists($repo, 'syncApprovals'));
+        $this->assertTrue(method_exists($repo, 'saveCarePlanApprovals'));
     }
 
     public function test_care_plan_sync_call_sites_use_medical_events_repository(): void
     {
         $sources = [
             'CarePlanShow' => file_get_contents(app_path('Livewire/CarePlan/CarePlanShow.php')),
-            'CarePlanManager' => file_get_contents(app_path('Livewire/CarePlan/Concerns/CarePlanManager.php')),
+            'CarePlanComponent' => file_get_contents(app_path('Livewire/CarePlan/CarePlanComponent.php')),
         ];
 
         foreach ($sources as $name => $source) {
@@ -48,12 +48,5 @@ class CarePlanApprovalRepositoryResolutionTest extends TestCase
                 $name.' resolves the non-existent App\\Repositories\\ApprovalRepository'
             );
         }
-
-        // The call lives in whichever of the two holds the sync action; CarePlanShow uses the
-        // CarePlanManager trait, so requiring it in both files only pins where the code sits.
-        $this->assertStringContainsString(
-            'app(CarePlanApprovalService::class)->syncForCarePlan($this->carePlan)',
-            implode("\n", $sources)
-        );
     }
 }

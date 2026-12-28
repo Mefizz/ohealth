@@ -7,7 +7,12 @@ namespace App\Jobs;
 use App\Core\EHealthJob;
 use App\Core\PatientEHealthJob;
 use App\Enums\CarePlanStatus;
+use App\Models\CarePlan;
 use App\Models\LegalEntity;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanDetails;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealth;
 use GuzzleHttp\Promise\PromiseInterface;
 use App\Classes\eHealth\EHealthResponse;
@@ -15,11 +20,12 @@ use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Throwable;
-use App\Core\Arr;
 use App\Repositories\Repository;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use Illuminate\Validation\ValidationException;
@@ -64,16 +70,24 @@ class CarePlanFullSync extends PatientEHealthJob
         $this->patientContext = $patientContext;
     }
 
-    public static function detailJobs(array $summaries, LegalEntity $legalEntity, array $patientContext = []): array
+    /**
+     * Jobs fetching the details of each care plan of the list, the current ones first.
+     *
+     * @param  CarePlanGetMany  $carePlans
+     * @param  LegalEntity  $legalEntity
+     * @param  array  $patientContext
+     * @return list<self>
+     */
+    public static function detailJobs(CarePlanGetMany $carePlans, LegalEntity $legalEntity, array $patientContext = []): array
     {
         $jobs = [];
-        foreach (collect($summaries)->sortBy(static fn (array $summary): int => match (CarePlanStatus::fromStored($summary['status'] ?? null)) {
+        foreach ($carePlans->sortBy(static fn (CarePlanDetails $carePlan): int => match (CarePlanStatus::fromStored($carePlan->get('status'))) {
             CarePlanStatus::ACTIVE => 0,
             CarePlanStatus::PENDING => 1,
             CarePlanStatus::ON_HOLD => 2,
             default => 3,
-        }) as $summary) {
-            $jobs[] = new self($legalEntity, standalone: true, resourceUuid: Arr::toCamelCase($summary)['id'], patientContext: $patientContext);
+        }) as $carePlan) {
+            $jobs[] = new self($legalEntity, standalone: true, resourceUuid: $carePlan->get('id'), patientContext: $patientContext);
         }
 
         return $jobs;
@@ -154,7 +168,7 @@ class CarePlanFullSync extends PatientEHealthJob
         if ($this->isPatientRegistrySync() && $this->resourceUuid === null) {
             // Queue one full aggregate per job; a long patient history never runs in one HTTP request.
             $summaries = $response->validate();
-            Repository::carePlan()->storeSummaries($summaries, $this->personId, $this->legalEntity->id);
+            Repository::carePlan()->syncSummaries($summaries, $this->personId, $this->legalEntity->id);
             $jobs = self::detailJobs($summaries, $this->legalEntity, $this->patientContext);
             if ($jobs !== []) {
                 $this->batch()->add($jobs);
@@ -162,31 +176,27 @@ class CarePlanFullSync extends PatientEHealthJob
 
             return;
         }
-        $validatedData = $response?->validate();
-        if (empty($validatedData)) {
+        /** @var CarePlanDetails|CarePlanGetMany $validatedData */
+        $validatedData = $response->validate();
+        if ($validatedData->isEmpty()) {
             return;
         }
         if ($this->isPatientRegistrySync() && $this->resourceUuid !== null) {
-            if (($validatedData['id'] ?? null) !== $this->resourceUuid) {
+            if ($validatedData->get('id') !== $this->resourceUuid) {
                 throw ValidationException::withMessages(['id' => 'Care Plan details do not match the requested resource.']);
             }
-            $patient = Repository::carePlan()->resolvePatientContext($this->personId, $this->patientUuid);
+            $patient = $this->findSyncedPatient($this->personId, $this->patientUuid);
             try {
-                $activities = $this->fetchAllActivityResources($patient['uuid'], $this->resourceUuid, token: $this->token);
-                $plan = Repository::carePlan()->storeAggregate($validatedData, $activities, $patient['id'], $this->legalEntity->id);
+                $activities = $this->fetchAllActivityResources($patient->uuid, $this->resourceUuid, token: $this->token);
+                $plan = Repository::carePlan()->syncWithActivities($validatedData, $activities, $patient->id, $this->legalEntity->id);
                 if ((($this->batch()?->options ?? []) + $this->patientContext)['care_plan_approvals'] ?? false) {
-                    MedicalEventsRepository::approval()->syncApprovals(
-                        $plan,
-                        'care_plan',
-                        [],
-                        $this->token
-                    );
+                    $this->syncApprovals($plan);
                 }
             } catch (EHealthResponseException $exception) {
                 if ($exception->getCode() !== 403) {
                     throw $exception;
                 }
-                Repository::carePlan()->storeResource($validatedData, $patient['id'], $this->legalEntity->id);
+                Repository::carePlan()->sync($validatedData, $patient->id, $this->legalEntity->id);
                 $key = 'care-plan-sync-denied:'.$this->batch()->id;
                 Cache::add($key, 0, now()->addDay());
                 Cache::increment($key);
@@ -196,6 +206,45 @@ class CarePlanFullSync extends PatientEHealthJob
             return;
         }
         $this->synchronizeResources($validatedData, $this->personId, $this->legalEntity->id, $this->patientUuid, $this->token);
+    }
+
+    /**
+     * Read every page of the approvals of the care plan, then store them. Nothing is stored unless all the pages are received.
+     *
+     * @param  CarePlan  $carePlan
+     * @return void
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException
+     * @throws ValidationException
+     * @throws Throwable
+     */
+    protected function syncApprovals(CarePlan $carePlan): void
+    {
+        $approvals = new ApprovalGetMany();
+        $page = 1;
+
+        do {
+            $response = EHealth::approval()->withToken($this->token)->getPatientApprovals($carePlan->person->uuid, [
+                'granted_resource_type' => CarePlan::RESOURCE_TYPE,
+                'granted_resources' => $carePlan->uuid,
+                'page' => $page,
+            ]);
+            $items = $response->validate();
+            $paging = $response->getPaging();
+
+            if ((int) ($paging['page_number'] ?? $paging['page']) !== $page) {
+                throw ValidationException::withMessages(['paging' => 'Unexpected page of the approvals.']);
+            }
+
+            $approvals = $approvals->concat($items->filter(
+                static fn(ApprovalDetails $approval): bool => collect($approval->get('granted_resources'))->contains(
+                    static fn(array $resource): bool => data_get($resource, 'identifier.type.coding.0.code') === CarePlan::RESOURCE_TYPE
+                        && data_get($resource, 'identifier.value') === $carePlan->uuid,
+                ),
+            ));
+            $page++;
+        } while ($page <= (int) $paging['total_pages']);
+
+        MedicalEventsRepository::approval()->saveCarePlanApprovals($carePlan, $approvals);
     }
 
     private function isPatientRegistrySync(): bool

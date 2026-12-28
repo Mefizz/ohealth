@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Livewire\Attributes\Locked;
 use Throwable;
@@ -128,12 +129,11 @@ class DeviceDispenseView extends BasePatientComponent
         }
 
         try {
-            $request = EHealth::deviceRequest()
+            return EHealth::deviceRequest()
                 ->getById($this->uuid, $uuid)
-                ->getData();
-
-            return $request['requisition'] ?? null;
-        } catch (EHealthException|EHealthConnectionException $exception) {
+                ->validate()
+                ->get('requisition');
+        } catch (EHealthException|EHealthConnectionException|ValidationException $exception) {
             Log::warning('Unable to load saved Device Request number', [
                 'exceptionType' => $exception::class,
             ]);

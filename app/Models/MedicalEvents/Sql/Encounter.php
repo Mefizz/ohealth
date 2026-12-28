@@ -6,8 +6,11 @@ namespace App\Models\MedicalEvents\Sql;
 
 use App\Casts\EHealthTimestampCast;
 use App\Contracts\SubmittedToEHealth;
+use App\Enums\CarePlanTermsOfService;
+use App\Enums\Episode\Status as EpisodeStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Models\EhealthLink;
+use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\Preperson;
@@ -24,6 +27,11 @@ use Illuminate\Database\Eloquent\Relations\MorphOne;
 
 class Encounter extends Model implements SubmittedToEHealth
 {
+    /**
+     * Discharge disposition of a patient transferred to another legal entity.
+     */
+    protected const string TRANSFER_DISPOSITION = 'transfer_general';
+
     protected $fillable = [
         'uuid',
         'person_id',
@@ -171,6 +179,20 @@ class Encounter extends Model implements SubmittedToEHealth
         return $this->hasOne(EncounterHospitalization::class);
     }
 
+    /**
+     * UUID of the legal entity the patient is transferred to by the inpatient discharge,
+     * null when the encounter is not such a discharge.
+     *
+     * @return string|null
+     */
+    public function transferDestinationUuid(): ?string
+    {
+        $isTransfer = $this->class?->code === CarePlanTermsOfService::INPATIENT->value
+            && $this->hospitalization?->dischargeDisposition?->code === self::TRANSFER_DISPOSITION;
+
+        return $isTransfer ? $this->hospitalization->destination?->value : null;
+    }
+
     public function person(): BelongsTo
     {
         return $this->belongsTo(Person::class);
@@ -231,6 +253,20 @@ class Encounter extends Model implements SubmittedToEHealth
         return $patient instanceof Preperson
             ? $query->wherePrepersonId($patient->id)
             : $query->wherePersonId($patient->id);
+    }
+
+    /**
+     * Filter the finished encounters provided by the service request.
+     *
+     * @param  Builder  $query
+     * @param  string  $serviceRequestUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function providedBy(Builder $query, string $serviceRequestUuid): Builder
+    {
+        return $query->whereStatus(EncounterStatus::FINISHED)
+            ->whereHas('incomingReferral', static fn (Builder $identifier): Builder => $identifier->whereValue($serviceRequestUuid));
     }
 
     /**
@@ -323,6 +359,30 @@ class Encounter extends Model implements SubmittedToEHealth
     }
 
     /**
+     * Filter the finished encounters a care plan of the patient can be based on: the ones whose episode is managed by
+     * the current legal entity. The episode of a person or preperson merged into the patient also has to be active.
+     *
+     * @param  Builder  $query
+     * @param  Person  $patient
+     * @return Builder
+     */
+    #[Scope]
+    protected function basisForCarePlan(Builder $query, Person $patient): Builder
+    {
+        $episodeUuids = $patient->filterRecordsWithMerged(Episode::managedByLegalEntity())
+            ->where(
+                static fn (Builder $episode): Builder => $episode->where('person_id', $patient->id)
+                    ->orWhere('status', EpisodeStatus::ACTIVE)
+            )
+            ->pluck('uuid');
+
+        return $query->whereStatus(EncounterStatus::FINISHED)->whereHas(
+            'episode',
+            static fn (Builder $identifier): Builder => $identifier->whereIn('value', $episodeUuids)
+        );
+    }
+
+    /**
      * Filter the patient's encounters based on a referral issued under a care plan one of the user's employees has
      * an active read approval on.
      *
@@ -399,6 +459,26 @@ class Encounter extends Model implements SubmittedToEHealth
     {
         return $query->orderByRaw('COALESCE(ehealth_updated_at, updated_at) DESC')
             ->orderByDesc('id');
+    }
+
+    /**
+     * Filter the encounters performed by one of the user's employees in the legal entity.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function performedByUser(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        return $query->whereHas(
+            'performer',
+            static fn (Builder $identifier): Builder => $identifier->whereIn(
+                'value',
+                Employee::forUserInLegalEntity($user, $legalEntity)->pluck('uuid')
+            )
+        );
     }
 
     /**

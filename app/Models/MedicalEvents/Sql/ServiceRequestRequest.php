@@ -7,8 +7,11 @@ namespace App\Models\MedicalEvents\Sql;
 use App\Casts\UtcDateTimeCast;
 use App\Contracts\SubmittedToEHealth;
 use App\Enums\JobStatus;
+use App\Enums\Person\ServiceRequestProgramStatus;
 use App\Enums\Person\ServiceRequestStatus;
+use App\Enums\ResourceType;
 use App\Models\CarePlan;
+use App\Models\CarePlanActivity;
 use App\Models\Declaration;
 use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
@@ -24,6 +27,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\DB;
 
 class ServiceRequestRequest extends Model implements SubmittedToEHealth
 {
@@ -76,6 +80,7 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
     protected $casts = [
         'started_at' => UtcDateTimeCast::class,
         'ended_at' => UtcDateTimeCast::class,
+        'occurrence_date_time' => UtcDateTimeCast::class,
         'quantity' => 'decimal:10',
 
         'details_synced_at' => 'datetime',
@@ -89,7 +94,101 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
         return $query->wherePersonId($personId);
     }
 
-    /** Patient-wide grants and record-specific grounds for reading a local referral. */
+    /**
+     * Filter the service requests issued in the encounter.
+     *
+     * @param  Builder  $query
+     * @param  string  $encounterUuid
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedInEncounter(Builder $query, string $encounterUuid): Builder
+    {
+        return $query->whereHas('context', static fn (Builder $identifier) => $identifier->whereValue($encounterUuid));
+    }
+
+    /**
+     * Filter the numbered service requests an encounter can be provided by.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function offeredForEncounter(Builder $query): Builder
+    {
+        return $query
+            ->whereIn('status', [ServiceRequestStatus::ACTIVE->value, ServiceRequestStatus::IN_PROGRESS->value])
+            ->whereNotNull('request_number')
+            ->where('request_number', '!=', '');
+    }
+
+    /**
+     * Filter the service requests by the status and the bounds of the period they are valid in.
+     *
+     * @param  Builder  $query
+     * @param  array{
+     *     status?: string|null,
+     *     started_at_from?: string|null,
+     *     started_at_to?: string|null,
+     *     ended_at_from?: string|null,
+     *     ended_at_to?: string|null
+     * }  $filters
+     * @return Builder
+     */
+    #[Scope]
+    protected function matching(Builder $query, array $filters): Builder
+    {
+        return $query
+            ->when(
+                trim($filters['status'] ?? ''),
+                static fn (Builder $requests, string $status): Builder => $requests->whereIn(
+                    DB::raw('LOWER(status)'),
+                    [strtolower($status), str_replace('-', '_', strtolower($status))],
+                ),
+            )
+            ->when(
+                $filters['started_at_from'] ?? null,
+                static fn (Builder $requests, string $date): Builder => $requests->whereDate('started_at', '>=', $date),
+            )
+            ->when(
+                $filters['started_at_to'] ?? null,
+                static fn (Builder $requests, string $date): Builder => $requests->whereDate('started_at', '<=', $date),
+            )
+            ->when(
+                $filters['ended_at_from'] ?? null,
+                static fn (Builder $requests, string $date): Builder => $requests->whereDate('ended_at', '>=', $date),
+            )
+            ->when(
+                $filters['ended_at_to'] ?? null,
+                static fn (Builder $requests, string $date): Builder => $requests->whereDate('ended_at', '<=', $date),
+            );
+    }
+
+    /**
+     * Filter the service requests issued by the legal entity. The author is stored either as a local employee or only as
+     * the references returned by eHealth.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function issuedByLegalEntity(Builder $query, LegalEntity $legalEntity): Builder
+    {
+        return $query->where(static fn (Builder $issued) => $issued
+            ->whereHas('employee', static fn (Builder $employee) => $employee->whereLegalEntityId($legalEntity->id))
+            ->orWhereHas('requesterLegalEntity', static fn (Builder $identifier) => $identifier->whereValue($legalEntity->uuid)));
+    }
+
+    /**
+     * Filter the service requests of the patient readable for the user, on patient-wide grants and record-specific grounds.
+     *
+     * @param  Builder  $query
+     * @param  Person  $patient
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
     #[Scope]
     protected function readableFor(Builder $query, Person $patient, User $user, LegalEntity $legalEntity): Builder
     {
@@ -109,19 +208,170 @@ class ServiceRequestRequest extends Model implements SubmittedToEHealth
         });
     }
 
-    /** Only complete, unnumbered local drafts may be edited before submission starts. */
+    /**
+     * Filter the service requests of the patient listed for the user, none without the permission to view the list.
+     * The ones the user may edit as their author are marked as request_author.
+     *
+     * @param  Builder  $query
+     * @param  Person  $patient
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function listedFor(Builder $query, Person $patient, User $user, LegalEntity $legalEntity): Builder
+    {
+        if ($user->cannot('viewAny', self::class)) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->readableFor($patient, $user, $legalEntity)->when(
+            $user->can('updateAny', [self::class, $legalEntity]),
+            static fn (Builder $requests): Builder => $requests->withExists([
+                'employee as request_author' => static fn (Builder $employees): Builder => $employees->forUserInLegalEntity($user, $legalEntity),
+            ]),
+        );
+    }
+
+    /**
+     * Load everything shown in a row of a list, with an unfinished submission marked as submission_pending.
+     *
+     * @param  Builder  $query
+     * @return Builder
+     */
+    #[Scope]
+    protected function withRegistryDetails(Builder $query): Builder
+    {
+        return $query
+            ->with(['basedOn', 'context', 'category.coding', 'priority', 'programReference'])
+            ->withExists(['ehealthLinks as submission_pending' => static fn (Builder $links): Builder => $links->whereStatus(JobStatus::PENDING->value)]);
+    }
+
+    /**
+     * Load the submissions the legal entity made with the scope, the last one first.
+     *
+     * @param  Builder  $query
+     * @param  LegalEntity  $legalEntity
+     * @param  string  $requiredScope
+     * @return Builder
+     */
+    #[Scope]
+    protected function withSubmissionsBy(Builder $query, LegalEntity $legalEntity, string $requiredScope): Builder
+    {
+        return $query->with(['ehealthLinks' => static fn (MorphMany $links) => $links
+            ->submittedBy($legalEntity, $requiredScope)
+            ->latest('id')]);
+    }
+
+    /**
+     * Filter the service request the encounter was provided by.
+     *
+     * @param  Builder  $query
+     * @param  Encounter  $encounter
+     * @return Builder
+     */
+    #[Scope]
+    protected function incomingFor(Builder $query, Encounter $encounter): Builder
+    {
+        return $query->wherePersonId($encounter->getAttribute('person_id'))->whereUuid($encounter->incomingReferral?->value);
+    }
+
+    /**
+     * Whether the service request is a complete local draft that has not been submitted yet.
+     *
+     * @return bool
+     */
     public function isEditableRequest(): bool
     {
-        if (ServiceRequestStatus::resolve($this->status) !== ServiceRequestStatus::DRAFT
-            || filled($this->requestNumber) || $this->detailsSyncedAt === null) {
-            return false;
-        }
+        return ServiceRequestStatus::resolve($this->status) === ServiceRequestStatus::DRAFT
+            && blank($this->requestNumber)
+            && $this->detailsSyncedAt !== null
+            && !$this->isSubmissionPending();
+    }
 
-        if (array_key_exists('submission_pending', $this->getAttributes())) {
-            return !$this->submissionPending;
-        }
+    /**
+     * Whether eHealth has not processed the last submission of the service request yet.
+     * The value loaded with the list as submission_pending is used when there is one.
+     *
+     * @return bool
+     */
+    public function isSubmissionPending(): bool
+    {
+        return array_key_exists('submission_pending', $this->getAttributes())
+            ? (bool) $this->submissionPending
+            : $this->ehealthLinks()->whereStatus(JobStatus::PENDING->value)->exists();
+    }
 
-        return !$this->ehealthLinks()->whereStatus(JobStatus::PENDING->value)->exists();
+    /**
+     * Whether a legal entity has taken the service request into work, so it can be completed.
+     *
+     * @return bool
+     */
+    public function isInWork(): bool
+    {
+        return $this->status === ServiceRequestStatus::IN_PROGRESS->value
+            || ($this->status === ServiceRequestStatus::ACTIVE->value
+                && $this->programProcessingStatus === ServiceRequestProgramStatus::IN_PROGRESS->value);
+    }
+
+    /**
+     * Types of the medical records eHealth lets complete a service request of this category.
+     *
+     * @return list<string>
+     * @see https://e-health-ua.atlassian.net/wiki/spaces/EH/pages/17415995422 SERVICE_REQUEST_<CATEGORY>_COMPLETED_WITH_CODES
+     */
+    public function completionTypes(): array
+    {
+        return array_column(match ($this->category?->coding->firstWhere('system', 'eHealth/SNOMED/service_request_categories')?->code) {
+            'imaging', 'laboratory_procedure' => [ResourceType::DIAGNOSTIC_REPORT],
+            'counselling', 'hospitalization', 'transfer_of_care' => [ResourceType::ENCOUNTER],
+            'diagnostic_procedure' => [ResourceType::ENCOUNTER, ResourceType::DIAGNOSTIC_REPORT],
+            'surgical_procedure' => [ResourceType::ENCOUNTER, ResourceType::PROCEDURE],
+            default => [ResourceType::ENCOUNTER, ResourceType::PROCEDURE, ResourceType::DIAGNOSTIC_REPORT],
+        }, 'value');
+    }
+
+    /**
+     * Last submission of the service request the current legal entity made with the scope.
+     *
+     * @param  string  $requiredScope
+     * @return EhealthLink|null
+     */
+    public function latestSubmission(string $requiredScope): ?EhealthLink
+    {
+        return $this->ehealthLinks()->with('job')->submittedBy(legalEntity(), $requiredScope)->latest('id')->first();
+    }
+
+    /**
+     * Care plan activity of the legal entity the service request is based on.
+     *
+     * @param  int  $legalEntityId
+     * @return CarePlanActivity|null
+     */
+    public function carePlanActivity(int $legalEntityId): ?CarePlanActivity
+    {
+        $activityUuids = $this->basedOnReferences()
+            ->whereHas('type.coding', static fn (Builder $coding): Builder => $coding->whereIn('code', ['activity', 'care_plan_activity']))
+            ->pluck('value');
+
+        return CarePlanActivity::whereIn('uuid', $activityUuids)
+            ->whereHas('carePlan', fn (Builder $carePlan): Builder => $carePlan
+                ->wherePersonId($this->personId)
+                ->whereLegalEntityId($legalEntityId))
+            ->with('carePlan.person')
+            ->first();
+    }
+
+    /**
+     * Name of the author, who is stored either as a local employee or only as a reference returned by eHealth.
+     *
+     * @return string
+     */
+    public function requesterName(): string
+    {
+        $employee = $this->employee ?? Employee::whereUuid($this->requesterEmployee?->value)->with('party')->first();
+
+        return $employee?->party?->fullName ?? '—';
     }
 
     /** Detect another editor changing a field this form would overwrite. */

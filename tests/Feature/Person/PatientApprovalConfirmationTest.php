@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Person;
 
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
 use App\Enums\Person\AuthenticationMethod;
@@ -243,71 +244,6 @@ class PatientApprovalConfirmationTest extends TestCase
         $this->assertSame(__('approval.create.role_forbidden'), Session::get('error'));
     }
 
-    #[DataProvider('incompleteSnapshotPages')]
-    public function test_incomplete_snapshot_preserves_existing_approval(bool $failsOnSecondPage): void
-    {
-        $approval = $this->createApproval(['status' => 'active', 'is_verified' => true]);
-        $attributesBefore = $approval->fresh()->getAttributes();
-        $filters = ['granted_resource_type' => 'person', 'granted_resources' => $this->person->uuid];
-        $validator = fn(EHealthResponse $response): array => (new \ReflectionMethod(ApprovalApi::class, 'validateApprovalList'))
-            ->invoke($this->api, $response);
-        if ($failsOnSecondPage) {
-            $this->api->shouldReceive('getMany')->once()->with($filters)->andReturn(new EHealthResponse(
-                new Response(200, [], '{"data":[],"paging":{"page_number":1,"total_pages":2}}'),
-                $validator,
-            ));
-            $filters['page'] = 2;
-        }
-        $this->api->shouldReceive('getMany')->once()->with($filters)->andReturn(new EHealthResponse(
-            new Response(200, [], '{}'),
-            $validator,
-        ));
-
-        Repository::approval()->syncApprovals($this->person, 'person');
-
-        $this->assertSame($attributesBefore, $approval->fresh()->getAttributes());
-    }
-
-    public static function incompleteSnapshotPages(): array
-    {
-        return ['first page' => [false], 'later page' => [true]];
-    }
-
-    #[DataProvider('approvalPagingFields')]
-    public function test_complete_empty_snapshot_reconciles_after_all_pages(string $pageField): void
-    {
-        Schema::table('ehealth_links', function (Blueprint $table): void {
-            $table->unsignedBigInteger('ehealth_job_id')->nullable();
-        });
-        Schema::create('ehealth_jobs', function (Blueprint $table): void {
-            $table->id();
-            $table->string('status');
-        });
-        $approval = $this->createApproval(['status' => 'active', 'is_verified' => true]);
-        $filters = ['granted_resource_type' => 'person', 'granted_resources' => $this->person->uuid];
-        foreach ([1, 2] as $page) {
-            $query = $page === 1 ? $filters : $filters + ['page' => $page];
-            $response = new EHealthResponse(new Response(200, [], json_encode([
-                'data' => [], 'paging' => [$pageField => $page, 'total_pages' => 2],
-            ], JSON_THROW_ON_ERROR)), fn(EHealthResponse $response): array => (new \ReflectionMethod(ApprovalApi::class, 'validateApprovalList'))
-                ->invoke($this->api, $response));
-            $this->api->shouldReceive('getMany')->once()->with($query)->andReturnUsing(function () use ($approval, $response): EHealthResponse {
-                $this->assertSame('active', $approval->fresh()->status);
-
-                return $response;
-            });
-        }
-
-        Repository::approval()->syncApprovals($this->person, 'person');
-
-        $this->assertSame('inactive', $approval->fresh()->status);
-    }
-
-    public static function approvalPagingFields(): array
-    {
-        return ['runtime' => ['page_number'], 'documented' => ['page']];
-    }
-
     public function test_representative_leaflet_can_override_a_care_plan_form_without_person_data(): void
     {
         $form = new CarePlanForm(new class extends Component {}, 'form');
@@ -395,7 +331,7 @@ class PatientApprovalConfirmationTest extends TestCase
             ->with($this->person->uuid, $approval->uuid)
             ->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => $details]))));
         $this->mock(ApprovalRepository::class)->makePartial()->shouldReceive('sync')->once()->with(
-            $details,
+            Mockery::on(static fn(ApprovalDetails $data): bool => $data->all() === $details),
             $this->person,
             Mockery::on(fn(Approval $selected): bool => $selected->is($approval)),
         );
@@ -757,7 +693,7 @@ class PatientApprovalConfirmationTest extends TestCase
             ->with($this->person->uuid, $approval->uuid)
             ->andReturn(new EHealthResponse(new Response(200, [], json_encode(['data' => $details]))));
         $this->mock(ApprovalRepository::class)->makePartial()->shouldReceive('sync')->once()->with(
-            $details,
+            Mockery::on(static fn(ApprovalDetails $data): bool => $data->all() === $details),
             Mockery::on(fn(Person $person): bool => $person->is($this->person)),
             Mockery::on(fn(Approval $selected): bool => $selected->is($approval)),
         );

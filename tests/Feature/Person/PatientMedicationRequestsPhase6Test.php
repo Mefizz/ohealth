@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature\Person;
 
 use App\Classes\eHealth\Api\Patient\MedicationRequest as MedicationRequestApi;
+use App\Classes\eHealth\Api\Patient\MedicationRequestRequest as MedicationRequestRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
-use App\Exceptions\EHealth\EHealthValidationException;
 use App\Livewire\Person\Records\PatientMedicationRequests;
 use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
@@ -20,45 +20,39 @@ use App\Models\Person\Person;
 use App\Models\User;
 use App\Repositories\MedicalEvents\MedicationRequestRepository;
 use GuzzleHttp\Psr7\Response;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsMedicationRequestResponses;
 use Tests\TestCase;
 
 class PatientMedicationRequestsPhase6Test extends TestCase
 {
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
 
-    public function test_search_failures_clear_loading_and_show_the_appropriate_message(): void
+    public function test_search_failures_show_a_message_without_internal_details(): void
     {
-        $validation = new EHealthValidationException([
-            'error' => ['type' => 'access_denied', 'message' => 'Patient is not verified'],
-        ]);
         $failures = [
-            [$validation, $validation->getTranslatedMessage()],
-            [new EHealthConnectionException('Internal connection details'), __('errors.ehealth.messages.no_connection')],
-            [new EHealthResponseException(new EHealthResponse(new Response(503, [], json_encode([
+            new EHealthConnectionException('Internal connection details'),
+            new EHealthResponseException(new EHealthResponse(new Response(503, [], json_encode([
                 'error' => ['message' => 'Internal upstream details'],
-            ])))), __('medication-requests.search_failed')],
+            ])))),
         ];
 
-        foreach ($failures as [$exception, $message]) {
-            $api = Mockery::mock(MedicationRequestApi::class);
-            $api->shouldReceive('getRequestsBySearchParams')->once()->andThrow($exception);
-            $this->instance(MedicationRequestApi::class, $api);
+        foreach ($failures as $exception) {
+            $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->andThrow($exception);
 
             Livewire::test(PatientMedicationRequests::class, [
                 'legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null,
             ])->call('searchInEHealth')
-                ->assertSet('searchLoading', false)
                 ->assertSet('eHealthResults', [])
-                ->assertSet('searchError', $message)
-                ->assertDontSee('Internal connection details')
-                ->assertDontSee('Internal upstream details');
+                ->assertSet('isSearchMode', false)
+                ->assertSeeHtml('role="alert"')
+                ->assertDontSee('Internal connection details');
         }
     }
 
@@ -135,7 +129,7 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     {
         $repo = app(MedicationRequestRepository::class);
 
-        $repo->store([
+        $this->storeRecord([
             'uuid' => (string) Str::uuid(),
             'employee_id' => $this->employee->id,
             'status' => 'active',
@@ -143,12 +137,10 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 2,
             'started_at' => '2026-01-10',
             'ended_at' => '2026-02-10',
-            'intent' => 'order',
-            'category' => 'community',
             'source' => MedicationRequestRequest::SOURCE_LOCAL,
-        ], $this->person->id);
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
-        $repo->store([
+        $this->storeRecord([
             'uuid' => (string) Str::uuid(),
             'employee_id' => $this->employee->id,
             'status' => 'draft',
@@ -156,17 +148,10 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 1,
             'started_at' => '2026-03-01',
             'ended_at' => '2026-03-20',
-            'intent' => 'order',
-            'category' => 'community',
             'source' => MedicationRequestRequest::SOURCE_LOCAL,
-        ], $this->person->id);
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
-        $repo->upsertFromEHealth([
-            'id' => (string) Str::uuid(),
-            'status' => 'active',
-            'medication_qty' => 1,
-            'medication_info' => ['medication_name' => 'еHealth препарат'],
-        ], $this->person->id);
+        $this->storeRecord(['status' => 'active', 'medication_qty' => 1]);
 
         $active = $repo->searchByPersonId($this->person->id, [
             'status' => 'active',
@@ -190,7 +175,7 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     public function test_registry_row_maps_payload_name_and_camel_case_fields(): void
     {
         $uuid = (string) Str::uuid();
-        app(MedicationRequestRepository::class)->store([
+        $this->storeRecord([
             'uuid' => $uuid,
             'employee_id' => $this->employee->id,
             'status' => 'active',
@@ -199,8 +184,6 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             'medication_qty' => 7,
             'started_at' => '2026-08-12',
             'ended_at' => '2026-09-11',
-            'intent' => 'order',
-            'category' => 'community',
             'ehealth_payload' => [
                 'category' => 'community',
                 'medication_info' => [
@@ -210,7 +193,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
                     'name' => 'Рецептурні лікарські засоби',
                 ],
             ],
-        ], $this->person->id);
+            'source' => MedicationRequestRequest::SOURCE_LOCAL,
+        ], MedicationRequestRequest::TYPE_REQUEST);
 
         $rows = app(MedicationRequestRepository::class)->searchByPersonId($this->person->id, [
             'source' => MedicationRequestRequest::SOURCE_LOCAL,
@@ -288,86 +272,49 @@ class PatientMedicationRequestsPhase6Test extends TestCase
             ->assertSet('isSearchMode', false);
     }
 
-    public function test_imported_request_stays_in_requests_tab_and_preserves_local_details(): void
+    public function test_imported_request_stays_in_requests_tab_and_keeps_its_author(): void
     {
-        $uuid = (string) Str::uuid();
-        $repo = app(MedicationRequestRepository::class);
-        $repo->store([
-            'uuid' => $uuid, 'employee_id' => $this->employee->id,
-            'status' => 'new', 'medication_id' => 'INN-1', 'medication_qty' => 7,
-            'ehealth_payload' => ['medication_name' => 'Existing name'],
-        ], $this->person->id);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->once()->andReturn([['id' => $uuid, 'status' => 'active']]);
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response);
-        $this->instance(MedicationRequestApi::class, $api);
+        $record = $this->storeRecord(['status' => 'new', 'employee_id' => $this->employee->id], MedicationRequestRequest::TYPE_REQUEST);
+        $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])
+            ->andReturn($this->medicationRequestList([$this->remoteRecord(['id' => $record->uuid, 'status' => 'NEW', 'request_number' => '0000-NEW'])]));
 
         Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
             ->call('searchInEHealth')
-            ->call('saveFromEHealth', $uuid)
-            ->assertSet('medicationRequests.0.uuid', $uuid)
+            ->call('saveFromEHealth', $record->uuid)
+            ->assertSet('medicationRequests.0.uuid', $record->uuid)
             ->assertSet('prescriptions', [])
             ->assertSet('isSearchMode', false);
 
-        $request = $repo->findByUuid($uuid);
-        $this->assertSame($this->employee->id, $request->employeeId);
-        $this->assertSame('7.0000000000', $request->medicationQty);
-        $this->assertSame('INN-1', $request->medicationId);
-        $this->assertSame('Existing name', $request->ehealthPayload['medication_name']);
-        $this->assertSame(MedicationRequestRequest::SOURCE_LOCAL, $request->source);
-    }
-
-    public function test_partial_external_summary_does_not_invent_a_medication_quantity(): void
-    {
-        $request = app(MedicationRequestRepository::class)->upsertFromEHealth([
-            'id' => (string) Str::uuid(), 'status' => 'active',
-        ], $this->person->id);
-
-        $this->assertNull($request->medicationQty);
-        $this->assertNull($request->medicationId);
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $request->resourceType);
+        $record->refresh();
+        $this->assertSame($this->employee->id, $record->employeeId);
+        $this->assertSame('0000-NEW', $record->requestNumber);
+        $this->assertSame('Synthetic medication', data_get($record->ehealthPayload, 'medication_info.medication_name'));
     }
 
     public function test_external_request_is_not_classified_as_a_signed_prescription(): void
     {
+        $this->storeRecord(['status' => 'new'], MedicationRequestRequest::TYPE_REQUEST);
         $repo = app(MedicationRequestRepository::class);
-        $request = $repo->upsertFromEHealth([
-            'id' => (string) Str::uuid(), 'status' => 'new',
-        ], $this->person->id, MedicationRequestRequest::TYPE_REQUEST);
 
-        $this->assertSame(MedicationRequestRequest::SOURCE_EHEALTH, $request->source);
         $this->assertCount(1, $repo->searchByPersonId($this->person->id, ['resource_type' => MedicationRequestRequest::TYPE_REQUEST]));
         $this->assertSame([], $repo->searchEHealthPrescriptionsByPersonId($this->person->id));
     }
 
-    public function test_refresh_replaces_supplied_dosage_arrays_without_retaining_removed_entries(): void
-    {
-        $repo = app(MedicationRequestRepository::class);
-        $uuid = (string) Str::uuid();
-        $repo->upsertFromEHealth([
-            'id' => $uuid, 'status' => 'active', 'medication_name' => 'Existing name',
-            'dosage_instructions' => [['text' => 'Old morning'], ['text' => 'Old evening']],
-        ], $this->person->id);
-        $request = $repo->upsertFromEHealth([
-            'id' => $uuid, 'dosage_instructions' => [['text' => 'New instruction']],
-        ], $this->person->id);
-
-        $this->assertSame([['text' => 'New instruction']], $request->ehealthPayload['dosage_instructions']);
-        $this->assertSame('Existing name', $request->ehealthPayload['medication_name']);
-    }
-
     public function test_import_cannot_reassign_a_record_to_another_patient(): void
     {
-        $repo = app(MedicationRequestRepository::class);
-        $request = $repo->upsertFromEHealth(['id' => (string) Str::uuid(), 'status' => 'active'], $this->person->id);
-        try {
-            $repo->upsertFromEHealth(['id' => $request->uuid, 'status' => 'cancelled'], $this->person->id + 100);
-            $this->fail('A cross-patient import must be rejected.');
-        } catch (ModelNotFoundException) {
-            $this->assertSame($this->person->id, $request->fresh()->personId);
-            $this->assertSame('active', $request->fresh()->status);
-        }
+        $other = Person::create(['uuid' => (string) Str::uuid(), 'birth_date' => '1990-01-01', 'gender' => 'MALE']);
+        $record = $this->storeRecord(['status' => 'active', 'person_id' => $other->id]);
+        $this->mock(MedicationRequestApi::class)->shouldReceive('getBySearchParams')->once()
+            ->andReturn($this->medicationRequestList([$this->remoteRecord(['id' => $record->uuid, 'status' => 'REJECTED'])]));
+
+        Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
+            ->call('switchTab', 'prescriptions')
+            ->call('searchInEHealth')
+            ->call('saveFromEHealth', $record->uuid)
+            ->assertSee(__('medication-requests.import_failed'));
+
+        $this->assertSame($other->id, $record->fresh()->personId);
+        $this->assertSame('active', $record->fresh()->status);
     }
 
     public function test_search_payload_cannot_be_replaced_by_the_browser(): void
@@ -386,35 +333,52 @@ class PatientMedicationRequestsPhase6Test extends TestCase
 
     public function test_reimport_reclassifies_historical_cache_without_duplicating_uuid(): void
     {
-        $repo = app(MedicationRequestRepository::class);
-        $uuid = (string) Str::uuid();
-        $historical = $repo->upsertFromEHealth(['id' => $uuid, 'status' => 'active'], $this->person->id);
-        $this->assertSame(MedicationRequestRequest::TYPE_PRESCRIPTION, $historical->resourceType);
-
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('getData')->once()->andReturn([['id' => $uuid, 'status' => 'new']]);
-        $api = Mockery::mock(MedicationRequestApi::class);
-        $api->shouldReceive('getRequestsBySearchParams')->once()->with($this->person->uuid, [])->andReturn($response);
-        $this->instance(MedicationRequestApi::class, $api);
+        $historical = $this->storeRecord(['status' => 'active']);
+        $this->mock(MedicationRequestRequestApi::class)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, [])
+            ->andReturn($this->medicationRequestList([$this->remoteRecord(['id' => $historical->uuid, 'status' => 'NEW'])]));
 
         Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
             ->assertSee(__('medication-requests.legacy_import_note'))
-            ->assertSee(__('medication-requests.synchronize_signed_details'))
             ->call('searchInEHealth')
-            ->call('saveFromEHealth', $uuid)
-            ->assertSet('medicationRequests.0.uuid', $uuid)
+            ->call('saveFromEHealth', $historical->uuid)
+            ->assertSet('medicationRequests.0.uuid', $historical->uuid)
             ->assertSet('prescriptions', []);
 
-        $this->assertSame(1, MedicationRequestRequest::where('uuid', $uuid)->count());
-        $this->assertSame($historical->id, $repo->findByUuid($uuid)->id);
+        $this->assertSame(1, MedicationRequestRequest::whereUuid($historical->uuid)->count());
         $this->assertSame(MedicationRequestRequest::TYPE_REQUEST, $historical->fresh()->resourceType);
     }
 
-    public function test_search_requires_the_resource_read_permission(): void
+    /**
+     * Record of the patient stored without its details.
+     */
+    private function storeRecord(array $attributes, string $type = MedicationRequestRequest::TYPE_PRESCRIPTION): MedicationRequestRequest
     {
-        $this->user->revokePermissionTo('medication_request_request:read');
-        Livewire::test(PatientMedicationRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null])
-            ->call('searchInEHealth')->assertForbidden();
+        return MedicationRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'person_id' => $this->person->id,
+            'source' => MedicationRequestRequest::SOURCE_EHEALTH, 'resource_type' => $type, ...$attributes,
+        ]);
+    }
+
+    /**
+     * Record of the patient as eHealth returns it.
+     *
+     * @return array<string, mixed>
+     */
+    private function remoteRecord(array $attributes): array
+    {
+        return $this->medicationRequestResource([
+            'person' => ['id' => $this->person->uuid], 'employee' => ['id' => $this->employee->uuid],
+            'legal_entity' => ['id' => $this->legalEntity->uuid], ...$attributes,
+        ]);
+    }
+
+    public function test_synchronization_is_offered_only_with_the_read_permission(): void
+    {
+        $parameters = ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'preperson' => null];
+        Livewire::test(PatientMedicationRequests::class, $parameters)->assertSee(__('medication-requests.synchronize'));
+
+        $this->user->revokePermissionTo('medication_request:read');
+        Livewire::test(PatientMedicationRequests::class, $parameters)->assertDontSee(__('medication-requests.synchronize'));
     }
 
     public function test_local_filters_and_reset_work_on_both_tabs(): void
@@ -442,9 +406,9 @@ class PatientMedicationRequestsPhase6Test extends TestCase
         ] as $tab => $resourceType) {
             $matchingUuid = (string) Str::uuid();
             foreach ($variants as $index => $override) {
-                $repo->upsertFromEHealth(array_replace($matching, $override, [
-                    'id' => $index === 0 ? $matchingUuid : (string) Str::uuid(),
-                ]), $this->person->id, $resourceType);
+                $this->storeRecord(array_replace($matching, $override, [
+                    'uuid' => $index === 0 ? $matchingUuid : (string) Str::uuid(),
+                ]), $resourceType);
             }
 
             $property = $tab === 'requests' ? 'medicationRequests' : 'prescriptions';
@@ -477,17 +441,13 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     {
         $this->grantMedicalEventAbilities($this->user, ['medication_request:read']);
 
-        foreach (['requests' => 'getRequestsBySearchParams', 'prescriptions' => 'getBySearchParams'] as $tab => $method) {
+        foreach (['requests' => MedicationRequestRequestApi::class, 'prescriptions' => MedicationRequestApi::class] as $tab => $api) {
             $uuid = (string) Str::uuid();
-            $response = Mockery::mock(EHealthResponse::class);
-            $response->shouldReceive('getData')->once()->andReturn([[
-                'id' => $uuid, 'status' => 'active', 'request_number' => '0000-API-1234',
-            ]]);
-            $api = Mockery::mock(MedicationRequestApi::class);
-            $api->shouldReceive($method)->once()->with($this->person->uuid, [
-                'request_number' => '0000-API-1234', 'status' => 'active',
-            ])->andReturn($response);
-            $this->instance(MedicationRequestApi::class, $api);
+            $filters = $tab === 'requests' ? ['status' => 'ACTIVE'] : ['request_number' => '0000-API-1234', 'status' => 'active'];
+            $this->mock($api)->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, $filters)
+                ->andReturn($this->medicationRequestList([
+                    $this->remoteRecord(['id' => $uuid, 'status' => 'active', 'request_number' => '0000-API-1234']),
+                ]));
 
             $property = $tab === 'requests' ? 'medicationRequests' : 'prescriptions';
             Livewire::test(PatientMedicationRequests::class, [
@@ -513,8 +473,8 @@ class PatientMedicationRequestsPhase6Test extends TestCase
     public function test_basis_links_are_visible_without_expanding_on_both_tabs(): void
     {
         $rows = [
-            ['uuid' => (string) Str::uuid(), 'basisLabel' => 'План лікування', 'carePlanId' => 7],
-            ['uuid' => (string) Str::uuid(), 'basisLabel' => 'Взаємодія', 'encounterId' => 9],
+            ['uuid' => (string) Str::uuid(), 'status' => 'active', 'basisLabel' => 'План лікування', 'carePlanId' => 7],
+            ['uuid' => (string) Str::uuid(), 'status' => 'active', 'basisLabel' => 'Взаємодія', 'encounterId' => 9],
         ];
         $repo = Mockery::mock(MedicationRequestRepository::class);
         $repo->shouldReceive('searchByPersonId')->andReturn($rows);

@@ -4,25 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Services\MedicalEvents;
 
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
+use App\Livewire\ServiceRequest\ServiceRequestMemo;
+use ReflectionMethod;
 use Tests\TestCase;
 
 class ReferralPrintoutCode128Test extends TestCase
 {
-    public function test_build_code128_barcode_html_contains_image_and_requisition(): void
+    public function test_barcode_of_the_requisition_is_a_png_image(): void
     {
-        $service = app(ReferralRequestLifecycleService::class);
-        $html = $service->buildCode128BarcodeHtml('AB12-CD34-EF56-GH78');
+        $barcode = new ReflectionMethod(ServiceRequestMemo::class, 'barcode')
+            ->invoke(new ServiceRequestMemo(), 'AB12-CD34-EF56-GH78');
 
-        $this->assertStringContainsString('data:image/png;base64,', $html);
-        $this->assertStringContainsString('AB12-CD34-EF56-GH78', $html);
-        $this->assertStringContainsString('CODE128', $html);
-    }
-
-    public function test_empty_requisition_returns_empty_html(): void
-    {
-        $service = app(ReferralRequestLifecycleService::class);
-
-        $this->assertSame('', $service->buildCode128BarcodeHtml('   '));
+        $this->assertStringStartsWith("\x89PNG", base64_decode($barcode, true));
     }
 }

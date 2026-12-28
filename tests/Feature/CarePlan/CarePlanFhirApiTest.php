@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 use App\Classes\eHealth\Api\CarePlanActivity as ActivityApi;
@@ -15,100 +16,22 @@ use App\Exceptions\EHealth\EHealthResponseException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Mockery;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanActivityGetMany;
+use App\Classes\eHealth\Api\Responses\Collections\CarePlanGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Jobs\CarePlanFullSync;
 use App\Models\LegalEntity;
+use App\Models\Person\Person;
 
 class CarePlanFhirApiTest extends TestCase
 {
+    use BuildsCarePlanResponses;
+
     protected function setUp(): void
     {
         parent::setUp();
         config()->set('ehealth.api.domain', 'https://ehealth.invalid');
         Http::preventStrayRequests();
-    }
-
-    public function test_create_content_uses_the_endpoint_shape_and_excludes_server_fields(): void
-    {
-        $plan = $this->fixture('plan');
-        $plan['status'] = 'draft';
-        $plan['requisition'] = 'server-number';
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanForm::buildCreateContent($plan);
-
-        $this->assertSame('new', $actual['status']);
-        $this->assertSame('order', $actual['intent']);
-        $this->assertSame($plan['period']['start'], $actual['period']['start']);
-        $this->assertCount(2, $actual['supporting_info']);
-        $this->assertArrayNotHasKey('requisition', $actual);
-        $this->assertArrayNotHasKey('care_manager', $actual);
-    }
-
-    public function test_activity_create_keeps_false_and_fractional_numbers_but_not_remote_remainder(): void
-    {
-        $activity = $this->fixture('activity');
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-
-        $this->assertSame(1.2345, $actual['detail']['quantity']['value']);
-        $this->assertFalse($actual['detail']['do_not_perform']);
-        $this->assertArrayNotHasKey('remaining_quantity', $actual['detail']);
-        $this->assertArrayNotHasKey('remaining_quantity_type', $actual['detail']);
-        $this->assertCount(2, $actual['author']);
-        $this->assertSame('scheduled', $actual['detail']['status']);
-    }
-
-    public function test_device_activity_sign_content_uses_a_json_integer_without_changing_other_quantities(): void
-    {
-        $activity = $this->fixture('activity');
-        $activity['detail']['kind'] = 'device_request';
-        $activity['detail']['quantity'] = ['value' => 1.0, 'system' => 'device_unit', 'code' => 'piece'];
-        $activity['detail']['dailyAmount']['value'] = 0.5;
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-        $decoded = json_decode(json_encode($actual, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true, flags: JSON_THROW_ON_ERROR);
-
-        $this->assertSame(1, $decoded['detail']['quantity']['value']);
-        $this->assertSame(0.5, $decoded['detail']['daily_amount']['value']);
-        $this->assertSame(1.0, $activity['detail']['quantity']['value']);
-    }
-
-    public function test_device_activity_fractional_quantity_is_rejected_before_signing_instead_of_rounded(): void
-    {
-        $activity = $this->fixture('activity');
-        $activity['detail']['kind'] = 'device_request';
-        $activity['detail']['quantity']['value'] = 1.5;
-        try {
-            \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCreateContent($activity);
-            $this->fail('Fractional device quantities must not be truncated.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
-            $this->assertArrayHasKey('quantity.value', $exception->errors());
-        }
-    }
-
-    public function test_cancel_preserves_the_raw_snapshot_except_the_documented_changes(): void
-    {
-        $snapshot = Arr::toSnakeCase($this->fixture('activity'));
-        $snapshot['inserted_at'] = '2026-10-19T10:20:30.123Z';
-        $snapshot['remote_extension'] = ['false' => false, 'zero' => 0, 'empty' => []];
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_cancel_reasons', 'code' => 'TEST']]];
-        $actual = \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCancelContent($snapshot, $reason);
-        $this->assertSame($reason, $actual['detail']['status_reason']);
-        unset($actual['detail']['status_reason']);
-        $this->assertSame($snapshot, $actual);
-        $this->assertArrayNotHasKey('status_reason', $snapshot['detail']);
-
-        $plan = Arr::toSnakeCase($this->fixture('plan'));
-        $plan['activities'] = [$snapshot];
-        $actualPlan = \App\Livewire\CarePlan\Forms\CarePlanForm::buildCancelContent($plan, $reason);
-        unset($plan['activities']);
-        $plan['status_reason'] = $reason;
-        $this->assertSame($plan, $actualPlan);
-    }
-
-    public function test_complete_is_an_unsigned_action_body_without_snapshot_fields(): void
-    {
-        $reason = ['coding' => [['system' => 'eHealth/care_plan_activity_complete_reasons', 'code' => 'TEST']]];
-        $outcomes = [['coding' => [['system' => 'eHealth/care_plan_activity_outcomes', 'code' => 'TEST']]]];
-
-        $this->assertSame(['detail' => ['status_reason' => $reason], 'outcome_codeable_concept' => $outcomes], \App\Livewire\CarePlan\Forms\CarePlanActivityForm::buildCompleteContent($reason, $outcomes));
     }
 
     public function test_signed_content_is_submitted_unchanged_without_polling_the_job(): void
@@ -132,20 +55,21 @@ class CarePlanFhirApiTest extends TestCase
             $path = parse_url($request->url(), PHP_URL_PATH);
             if (str_ends_with($path, '/activities')) {
                 parse_str(parse_url($request->url(), PHP_URL_QUERY) ?? '', $query);
-                $id = (int) $query['page'] === 1 ? $fixture['id'] : $secondId;
+                $resource = array_replace($fixture, ['id' => (int) $query['page'] === 1 ? $fixture['id'] : $secondId]);
 
-                return Http::response(['data' => [['id' => $id]], 'paging' => ['total_pages' => 2]]);
+                return Http::response(['data' => [$this->activityResponseData($resource)], 'paging' => ['total_pages' => 2]]);
             }
             $resource = $fixture;
             $resource['id'] = basename($path);
 
-            return Http::response(['data' => Arr::toSnakeCase($resource)]);
+            return Http::response(['data' => $this->activityResponseData($resource)]);
         });
 
         $this->instance(ActivityApi::class, $this->fakeApi(ActivityApi::class));
         $actual = (new CarePlanFhirSynchronizationHarness())->fetchAllActivityResources('patient-test', $fixture['carePlan']['identifier']['value']);
 
-        $this->assertSame([$fixture['id'], $secondId], array_column($actual, 'id'));
+        $this->assertInstanceOf(CarePlanActivityGetMany::class, $actual);
+        $this->assertSame([$fixture['id'], $secondId], $actual->toBase()->pluck('id')->all());
         $this->assertSame(1.2345, $actual[1]['detail']['quantity']['value']);
         Http::assertSentCount(4);
     }
@@ -158,28 +82,19 @@ class CarePlanFhirApiTest extends TestCase
                 return Http::response(['error' => ['message' => 'Synthetic outage']], 503);
             }
             if (str_ends_with(parse_url($request->url(), PHP_URL_PATH), '/activities')) {
-                return Http::response(['data' => [['id' => $fixture['id']]], 'paging' => ['total_pages' => 2]]);
+                return Http::response(['data' => [$this->activityResponseData($fixture)], 'paging' => ['total_pages' => 2]]);
             }
 
-            return Http::response(['data' => Arr::toSnakeCase($fixture)]);
+            return Http::response(['data' => $this->activityResponseData($fixture)]);
         });
         $repository = Mockery::mock(CarePlanActivityRepository::class);
-        $repository->shouldNotReceive('storeResources');
+        $repository->shouldNotReceive('sync');
         $this->instance(CarePlanActivityRepository::class, $repository);
         $plan = new CarePlan(['uuid' => $fixture['carePlan']['identifier']['value']]);
         $this->expectException(EHealthResponseException::class);
 
         $this->instance(ActivityApi::class, $this->fakeApi(ActivityApi::class));
         (new CarePlanFhirSynchronizationHarness())->fetchAllActivityResources('patient-test', $plan->uuid);
-    }
-
-    public function test_cancel_fetch_failure_is_propagated_instead_of_rebuilding_a_local_payload(): void
-    {
-        Http::fake(['*' => Http::response(['error' => ['message' => 'Not found']], 404)]);
-        $this->expectException(EHealthResponseException::class);
-
-        $this->instance(ActivityApi::class, $this->fakeApi(ActivityApi::class));
-        (new CarePlanFhirSynchronizationHarness())->fetchActivityCancelSnapshot('patient-test', 'plan-test', 'activity-test');
     }
 
     private function fixture(string $name): array
@@ -189,12 +104,13 @@ class CarePlanFhirApiTest extends TestCase
 
     public function test_list_validation_returns_normalized_fields_without_discarding_metadata(): void
     {
-        Http::fake(['*' => Http::response(['data' => [Arr::toSnakeCase($this->fixture('activity'))]])]);
+        Http::fake(['*' => Http::response(['data' => [$this->activityResponseData($this->fixture('activity'))]])]);
 
         $items = $this->fakeApi(ActivityApi::class)->getSummary('patient-test', 'plan-test')->validate();
 
-        $this->assertArrayHasKey('doNotPerform', $items[0]['detail']);
-        $this->assertFalse($items[0]['detail']['doNotPerform']);
+        $this->assertInstanceOf(CarePlanActivityGetMany::class, $items);
+        $this->assertArrayHasKey('do_not_perform', $items[0]['detail']);
+        $this->assertFalse($items[0]['detail']['do_not_perform']);
         $this->assertCount(2, $items[0]['author']);
     }
 
@@ -205,35 +121,43 @@ class CarePlanFhirApiTest extends TestCase
             'identifier' => ['value' => '346aad58-6164-4e32-98b5-d178cbf850db'],
             'displayValue' => 'Synthetic clinic',
         ];
-        Http::fake(['*' => Http::response(['data' => [Arr::toSnakeCase($plan)]])]);
+        $plan['managingOrganization'] += $this->carePlanReference('legal_entity');
+        $plan['managingOrganization']['identifier'] += $this->carePlanReference('legal_entity')['identifier'];
+        Http::fake(['*' => Http::response(['data' => [$this->carePlanResponseData($plan)]])]);
 
         $items = $this->fakeApi(CarePlanApi::class)->getSummary('patient-test')->validate();
 
-        $this->assertSame($plan['managingOrganization'], $items[0]['managingOrganization']);
+        $this->assertInstanceOf(CarePlanGetMany::class, $items);
+        $this->assertEquals(Arr::toSnakeCase($plan['managingOrganization']), $items[0]['managing_organization']);
         $this->assertSame($plan['period'], $items[0]['period']);
     }
 
     public function test_sync_job_passes_its_patient_and_token_to_the_integration(): void
     {
         $plan = $this->fixture('plan');
-        $data = [['id' => $plan['id']]];
+        $data = $this->carePlanList([['id' => $plan['id']]]);
+        $planDetails = $this->carePlanDetails($plan);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn($data);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('queue-token')->andReturnSelf();
         $details = Mockery::mock(EHealthResponse::class);
-        $details->shouldReceive('validate')->once()->andReturn($plan);
+        $details->shouldReceive('validate')->once()->andReturn($planDetails);
         $api->shouldReceive('getDetails')->once()->with('patient-test', $plan['id'])->andReturn($details);
         $activities = Mockery::mock(ActivityApi::class);
         $activities->shouldReceive('withToken')->once()->with('queue-token')->andReturnSelf();
         $empty = Mockery::mock(EHealthResponse::class);
-        $empty->shouldReceive('validate')->once()->andReturn([]);
+        $empty->shouldReceive('validate')->once()->andReturn($this->activityList([]));
         $empty->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 1]);
         $activities->shouldReceive('getSummary')->once()->with('patient-test', $plan['id'], ['page' => 1])->andReturn($empty);
         $this->instance(ActivityApi::class, $activities);
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class);
-        $repository->shouldReceive('resolvePatientContext')->once()->andReturn(['id' => 1, 'uuid' => 'patient-test']);
-        $repository->shouldReceive('storeAggregate')->once()->with($plan, [], 1, 2);
+        $repository->shouldReceive('syncWithActivities')->once()->with(
+            $planDetails,
+            Mockery::on(static fn (CarePlanActivityGetMany $activities): bool => $activities->isEmpty()),
+            1,
+            2
+        );
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
         $this->instance(CarePlanApi::class, $api);
         $legalEntity = new LegalEntity();
@@ -247,6 +171,11 @@ class CarePlanFhirApiTest extends TestCase
                 $this->token = 'queue-token';
                 $this->processResponse($response);
             }
+
+            protected function findSyncedPatient(?int $personId, ?string $patientUuid): Person
+            {
+                return (new Person())->forceFill(['id' => $personId, 'uuid' => $patientUuid]);
+            }
         };
 
         $job->runResponse($response);
@@ -257,9 +186,10 @@ class CarePlanFhirApiTest extends TestCase
     {
         $ids = [$this->fixture('plan')['id'], '7a78997f-3b7b-4b7b-b1b1-40dd57ad982a'];
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn(array_map(static fn ($id): array => ['id' => $id], $ids));
+        $summaries = $this->carePlanList(array_map(static fn ($id): array => ['id' => $id], $ids));
+        $response->shouldReceive('validate')->once()->andReturn($summaries);
         $repository = Mockery::mock(\App\Repositories\CarePlanRepository::class);
-        $repository->shouldReceive('storeSummaries')->once()->with(array_map(static fn ($id): array => ['id' => $id], $ids), 1, 2);
+        $repository->shouldReceive('syncSummaries')->once()->with($summaries, 1, 2);
         $this->instance(\App\Repositories\CarePlanRepository::class, $repository);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldNotReceive('getDetails');
@@ -307,13 +237,17 @@ class CarePlanFhirApiTest extends TestCase
         $api = Mockery::mock(CarePlanApi::class)->makePartial();
         foreach ($ids as $index => $id) {
             $response = Mockery::mock(EHealthResponse::class);
-            $response->shouldReceive('validate')->once()->andReturn([['id' => $id]]);
+            $response->shouldReceive('validate')->once()->andReturn($this->carePlanList([['id' => $id]]));
             $response->shouldReceive('getPaging')->once()->andReturn(['total_pages' => 2]);
             $api->shouldReceive('getMany')->once()->with(['requisition' => 'TEST', 'page' => $index + 1])->andReturn($response);
         }
         $this->instance(CarePlanApi::class, $api);
         $harness = Mockery::mock(CarePlanFhirSynchronizationHarness::class)->makePartial();
-        $harness->shouldReceive('synchronizeResources')->once()->with([['id' => $ids[0]], ['id' => $ids[1]]], null, 1);
+        $harness->shouldReceive('synchronizeResources')->once()->with(
+            Mockery::on(static fn (CarePlanGetMany $carePlans): bool => $carePlans->toBase()->pluck('id')->all() === $ids),
+            null,
+            1
+        );
 
         $harness->synchronizeSearch(['requisition' => 'TEST'], 1);
     }
@@ -322,10 +256,6 @@ class CarePlanFhirApiTest extends TestCase
 
 class CarePlanFhirSynchronizationHarness
 {
-    use \App\Livewire\Concerns\ReadsClinicalSnapshots {
-        fetchActivityCancelSnapshot as public;
-    }
-
     use \App\Traits\SynchronizesCarePlans {
         synchronizeResources as public;
         synchronizeSearch as public;

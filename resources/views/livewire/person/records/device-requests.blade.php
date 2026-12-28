@@ -31,7 +31,7 @@
                 <div class="form-group group">
                     <select id="deviceRequestCode" wire:model="filters.parameters.code" class="input-select peer">
                         <option value="">{{ __('device-requests.labels.all') }}</option>
-                        @foreach ($deviceTypes as $code => $name)
+                        @foreach ($this->deviceTypes as $code => $name)
                             <option value="{{ $code }}">{{ $name }}</option>
                         @endforeach
                     </select>
@@ -43,7 +43,7 @@
                 <div class="form-group group">
                     <select id="deviceRequestProgram" wire:model="filters.parameters.program" class="input-select peer">
                         <option value="">{{ __('device-requests.labels.all') }}</option>
-                        @foreach ($programs as $program)
+                        @foreach ($this->programs as $program)
                             <option value="{{ $program['id'] }}">{{ $program['name'] }}</option>
                         @endforeach
                     </select>
@@ -58,7 +58,7 @@
             </div>
             <div class="mb-8 flex flex-wrap items-center justify-between gap-4">
                 <div class="flex flex-wrap gap-2">
-                    <x-buttons.search @click="selectedRecords = []" :disabled="!$canReadRequests" />
+                    <x-buttons.search @click="selectedRecords = []" />
                     <button
                         type="button"
                         class="button-primary-outline-red"
@@ -110,10 +110,10 @@
         <div class="space-y-4" wire:key="device-request-results-{{ md5(json_encode($filters).$page) }}">
             @forelse ($records as $record)
                 @php
-                    $requestId = $record['uuid'] ?? $record['id'];
-                    $deviceName = data_get($record, 'code_reference.display_value') ?? data_get($record, 'code.text') ?? data_get($record, 'code.coding.0.display') ?? ($deviceTypes[data_get($record, 'code.coding.0.code')] ?? data_get($record, 'code.coding.0.code', '-'));
+                    $requestId = $record['id'];
+                    $deviceName = data_get($record, 'code_reference.display_value') ?? data_get($record, 'code.text') ?? data_get($record, 'code.coding.0.display') ?? ($this->deviceTypes[data_get($record, 'code.coding.0.code')] ?? data_get($record, 'code.coding.0.code', '-'));
                     $status = \App\Enums\Person\DeviceRequestStatus::tryFrom($record['status']);
-                    $programName = data_get($record, 'program.display_value') ?? collect($programs)->firstWhere('id', data_get($record, 'program.identifier.value'))['name'] ?? '-';
+                    $programName = data_get($record, 'program.display_value') ?? collect($this->programs)->firstWhere('id', data_get($record, 'program.identifier.value'))['name'] ?? '-';
                 @endphp
                 <article class="record-inner-card" wire:key="device-request-{{ $requestId }}">
                     <div class="record-inner-header">
@@ -159,10 +159,10 @@
                                 class="dropdown-menu right-0 w-56"
                                 :id="$id('device-request-actions')"
                             >
-                                @if ($record['isDraft'] ?? false)
+                                @if ($status === \App\Enums\Person\DeviceRequestStatus::DRAFT)
                                     <a
                                         class="dropdown-item"
-                                        href="{{ route('persons.device-requests.create', [legalEntity(), 'person' => $personId, 'draft' => $requestId]) }}"
+                                        href="{{ route('persons.device-requests.edit', [legalEntity(), 'person' => $personId, 'deviceRequest' => $requestId]) }}"
                                     >
                                         @icon('edit', 'w-5 h-5 text-gray-500')
                                         {{ __('device-requests.labels.open_draft') }}
@@ -207,13 +207,7 @@
                     </div>
                 </article>
             @empty
-                @if ($canReadRequests)
-                    <x-nothing-found :description="null" />
-                @else
-                    <p class="text-sm text-gray-500 dark:text-gray-400">
-                        {{ __('device-requests.patient.read_access_required') }}
-                    </p>
-                @endif
+                <x-nothing-found :description="null" />
             @endforelse
         </div>
         @if ($totalPages > 1)

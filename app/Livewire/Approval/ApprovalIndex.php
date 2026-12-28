@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\Approval;
 
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\JobStatus;
@@ -190,7 +191,7 @@ class ApprovalIndex extends Component
                     ->validate();
             }
 
-            Repository::approval()->syncMany($patient, $approvals);
+            Repository::approval()->syncMany($patient, new ApprovalGetMany($approvals));
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while synchronizing approvals');
 
@@ -383,7 +384,7 @@ class ApprovalIndex extends Component
 
         try {
             return DB::transaction(function () use ($response, $patient, $approvalUuid): Approval {
-                Repository::approval()->syncMany($patient, [$response->validate()]);
+                Repository::approval()->syncMany($patient, new ApprovalGetMany([$response->validate()]));
 
                 $approval = Approval::query()->whereUuid($approvalUuid)->firstOrFail();
 
@@ -501,7 +502,7 @@ class ApprovalIndex extends Component
 
         try {
             $response = EHealth::approval()->getPatientApprovals($this->appliedFilters['patient_id'], $this->buildSearchParams());
-            $approvals = Arr::toCamelCase($response->validate());
+            $approvals = Arr::toCamelCase($response->validate()->toBase()->toArray());
             $total = $response->getPaging()['total_entries'];
         } catch (EHealthException|EHealthConnectionException $exception) {
             $exception->handle('Error while loading approvals');

@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace App\Traits;
 
+use App\Classes\eHealth\Api\Responses\Collections\ServiceRequestDetails;
 use App\Classes\eHealth\EHealth;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Employee\Employee;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
+use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Attributes\Locked;
 use Throwable;
@@ -64,15 +68,14 @@ trait SearchesElectronicReferrals
         $fallbackCategory = $hasProcedureCategories && !$hasDiagnosticReportCategories ? __('procedures.electronic_referral') : __('encounters.electronic_referral');
 
         $referrals = collect($serviceRequests)
-            ->map(static function (array $referral) use ($services, $hasProcedureCategories, $hasDiagnosticReportCategories, $procedureCategories, $diagnosticReportCategories, $fallbackCategory): array {
-                $serviceId = data_get($referral, 'code.identifier.value') ?? data_get($referral, 'code.coding.0.code');
-                $service = $services->firstWhere('id', $serviceId);
-                $category = data_get($referral, 'category.coding.0.code') ?? data_get($referral, 'category.0.coding.0.code');
+            ->map(static function (ServiceRequestDetails $referral) use ($services, $hasProcedureCategories, $hasDiagnosticReportCategories, $procedureCategories, $diagnosticReportCategories, $fallbackCategory): array {
+                $service = $services->firstWhere('id', data_get($referral, 'code.identifier.value'));
+                $category = data_get($referral, 'category.coding.0.code');
                 $remainingQuantity = data_get($referral, 'remaining_quantity.value');
 
                 $result = [
-                    'id' => $referral['id'] ?? '',
-                    'requisition' => $referral['requisition'] ?? '',
+                    'id' => $referral->get('id'),
+                    'requisition' => $referral->get('requisition'),
                     'category' => $category ? __('care-plan.referral_category.'.$category) : $fallbackCategory,
                     'service' => $service,
                     'isExhausted' => $remainingQuantity !== null && (float) $remainingQuantity <= 0,
@@ -88,7 +91,6 @@ trait SearchesElectronicReferrals
 
                 return $result;
             })
-            ->filter(static fn (array $referral): bool => $referral['id'] !== '' && $referral['requisition'] !== '')
             ->values()
             ->toArray();
 
@@ -99,7 +101,14 @@ trait SearchesElectronicReferrals
         return $referrals;
     }
 
-    protected function getSearchedElectronicReferral(string $uuid): ?array
+    /**
+     * Get the service request found by the search from eHealth, null when it was not found or is already stored.
+     *
+     * @param  string  $uuid
+     * @return ServiceRequestDetails|null
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException
+     */
+    protected function getSearchedElectronicReferral(string $uuid): ?ServiceRequestDetails
     {
         if (!isset($this->electronicReferralSearchResults[$uuid])) {
             return null;
@@ -116,14 +125,11 @@ trait SearchesElectronicReferrals
 
         // Search results contain display labels, not the complete clinical resource.
         $referral = EHealth::serviceRequest()
-            ->getById($this->patientUuid, $uuid, preserveApiKeys: true)
+            ->getById($this->patientUuid, $uuid)
             ->validate();
-        if (array_is_list($referral) && count($referral) === 1) {
-            $referral = $referral[0];
-        }
-        Validator::make($referral, [
+        Validator::make($referral->all(), [
             'id' => ['required', 'in:'.$uuid],
-            'subject.identifier.value' => ['sometimes', 'required', 'in:'.$this->patientUuid],
+            'subject.identifier.value' => ['required', 'in:'.$this->patientUuid],
         ])->validate();
 
         return $referral;
@@ -132,7 +138,10 @@ trait SearchesElectronicReferrals
     /**
      * Search active Service Requests by requisition.
      *
-     * @return array<int, array<string, mixed>>
+     * @param  string  $patientId
+     * @param  string  $search
+     * @return list<ServiceRequestDetails>
+     * @throws EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException
      */
     protected function searchActiveByRequisition(string $patientId, string $search): array
     {
@@ -156,13 +165,13 @@ trait SearchesElectronicReferrals
         } while ($response->isNotLast());
 
         return collect($serviceRequests)
-            ->filter(static function (array $serviceRequest) use ($search): bool {
-                $requisition = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) ($serviceRequest['requisition'] ?? '')) ?? '');
+            ->filter(static function (ServiceRequestDetails $serviceRequest) use ($search): bool {
+                $requisition = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $serviceRequest->get('requisition')) ?? '');
 
                 return $requisition !== '' && str_contains($requisition, $search);
             })
             ->values()
-            ->toArray();
+            ->all();
     }
 
     protected function storeElectronicReferralIfMissing(string $uuid, Employee $employee): void
@@ -180,6 +189,12 @@ trait SearchesElectronicReferrals
         MedicalEventsRepository::serviceRequest()->storeExternalIfMissing($referral, $employee, $this->personId);
     }
 
+    /**
+     * Store the service requests found by the search unless they are already stored.
+     *
+     * @param  list<array{referral: ServiceRequestDetails, employee: Employee}>  $referrals
+     * @return void
+     */
     protected function storeElectronicReferralsIfMissing(array $referrals): void
     {
         if ($this->personId === null || $referrals === []) {

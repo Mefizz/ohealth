@@ -10,7 +10,6 @@ use App\Exceptions\EHealth\EHealthResponseException;
 use App\Models\CarePlan;
 use App\Models\MedicalEvents\Sql\Approval as ApprovalModel;
 use App\Models\Person\Person as Patient;
-use App\Services\MedicalEvents\CarePlanApprovalService;
 use App\Services\MedicalEvents\PatientApprovalService;
 use GuzzleHttp\Psr7\Response;
 use Mockery;
@@ -22,17 +21,6 @@ use ReflectionMethod;
 
 class ApprovalResponseContractTest extends TestCase
 {
-    public function test_inpatient_confirmation_rejects_a_non_success_response(): void
-    {
-        $api = Mockery::mock(Approval::class);
-        $api->shouldReceive('verify')->once()->with('patient', 'approval', [])
-            ->andReturn(new EHealthResponse(new Response(403)));
-        $this->instance(Approval::class, $api);
-
-        $this->expectException(EHealthResponseException::class);
-        app(CarePlanApprovalService::class)->confirmWithoutOtp('patient', 'approval');
-    }
-
     public function test_cancellation_propagates_an_esoz_error_without_updating_the_approval(): void
     {
         $patient = new Patient();
@@ -112,10 +100,10 @@ class ApprovalResponseContractTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('completeApprovalPages')]
     public function test_complete_empty_approval_snapshots_are_accepted(array $paging): void
     {
-        $this->assertSame([], (new \ReflectionMethod(Approval::class, 'validateApprovalList'))->invoke(
+        $this->assertTrue((new \ReflectionMethod(Approval::class, 'validateApprovalList'))->invoke(
             new Approval(),
             new EHealthResponse(new Response(200, [], json_encode(['data' => [], 'paging' => $paging], JSON_THROW_ON_ERROR))),
-        ));
+        )->isEmpty());
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('verificationAcknowledgements')]
@@ -125,7 +113,7 @@ class ApprovalResponseContractTest extends TestCase
         $response = new EHealthResponse(new Response($status, [], $body));
         $method = new \ReflectionMethod(Approval::class, 'validateVerification');
 
-        $this->assertSame([], $method->invoke($api, $response));
+        $this->assertTrue($method->invoke($api, $response)->isEmpty());
     }
 
     public function test_verification_rejects_a_malformed_acknowledgement(): void
@@ -135,162 +123,6 @@ class ApprovalResponseContractTest extends TestCase
             new Approval(),
             new EHealthResponse(new Response(200, [], '{"data":"untrusted"}')),
         );
-    }
-
-    public function test_verification_does_not_grant_access_when_the_response_explicitly_denies_it(): void
-    {
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->once()->andReturnTrue();
-        $response->shouldReceive('validate')->once()->andReturn(['is_verified' => false]);
-        $api = Mockery::mock(Approval::class);
-        $api->shouldReceive('verify')->once()->with('patient', 'approval', ['code' => 1234])->andReturn($response);
-        $this->instance(Approval::class, $api);
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage(__('care-plan.approval_verify_error'));
-        app(CarePlanApprovalService::class)->verify('patient', 'approval', 1234);
-    }
-
-    public static function confirmationMethods(): array
-    {
-        return [
-            'patient SMS' => [['type' => 'OTP', 'number' => '+38093*****85'], true],
-            'patient documents' => [['type' => 'OFFLINE'], false],
-            'representative SMS' => [['type' => 'THIRD_PERSON', 'reference' => ['type' => 'OTP', 'phone_number' => '+38093*****85']], true],
-            'representative documents' => [['type' => 'THIRD_PERSON', 'reference' => ['type' => 'OFFLINE']], false],
-            'registry phone' => [['type' => 'OTP', 'phone_number' => '+38093*****85'], true],
-        ];
-    }
-
-    #[DataProvider('confirmationMethods')]
-    public function test_pending_approval_uses_the_actual_confirmation_method(array $method, bool $requiresOtp): void
-    {
-        $id = '11111111-1111-4111-8111-111111111111';
-        $validated = Approval::validateResourceData([
-            'id' => $id,
-            'is_verified' => false,
-            'authentication_method_current' => $method,
-        ]);
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn($validated);
-        $api = Mockery::mock(Approval::class);
-        $api->shouldReceive('getApprovalDetails')->once()->with('patient', $id)->andReturn($response);
-        $this->instance(Approval::class, $api);
-
-        $result = app(CarePlanApprovalService::class)->pendingConfirmation('patient', $id);
-
-        $this->assertTrue($result->requiresConfirmation());
-        $this->assertFalse($result->isGranted());
-        $this->assertSame($requiresOtp, $result->requiresOtp());
-        $this->assertSame($method, $validated['authentication_method_current']);
-        $this->assertSame($requiresOtp ? '+38093*****85' : null, AuthenticationMethod::confirmationPhone($result->authMethod));
-    }
-
-    public function test_care_plan_reuses_the_patient_approval_representative_sms_response(): void
-    {
-        $id = '11111111-1111-4111-8111-111111111111';
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn([
-            'id' => $id, 'is_verified' => false,
-            'authentication_method_current' => ['type' => 'THIRD_PERSON', 'number' => '+38093*****85'],
-        ]);
-        $this->mock(Approval::class)->shouldReceive('getApprovalDetails')->once()->with('patient', $id)->andReturn($response);
-        $this->mock(Person::class)->shouldNotReceive('getAuthMethods');
-
-        $result = app(CarePlanApprovalService::class)->pendingConfirmation('patient', $id);
-
-        $this->assertTrue($result->requiresOtp());
-        $this->assertSame('+38093*****85', AuthenticationMethod::confirmationPhone($result->authMethod));
-    }
-
-    public function test_representative_method_is_resolved_from_the_exact_registered_method(): void
-    {
-        $id = '11111111-1111-4111-8111-111111111111';
-        $authId = '22222222-2222-4222-8222-222222222222';
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn([
-            'id' => $id, 'is_verified' => false,
-            'authentication_method_current' => ['type' => 'THIRD_PERSON'],
-        ]);
-        $this->mock(Approval::class)->shouldReceive('getApprovalDetails')->once()->with('patient', $id)->andReturn($response);
-        $registry = Mockery::mock(EHealthResponse::class);
-        $registry->shouldReceive('validate')->andReturn([
-            ['id' => 'other-method', 'type' => 'OFFLINE'],
-            ['id' => $authId, 'type' => 'THIRD_PERSON', 'reference' => ['type' => 'OTP', 'phone_number' => '+38093*****85']],
-        ]);
-        $this->mock(Person::class)->shouldReceive('getAuthMethods')->once()->with('patient')->andReturn($registry);
-
-        $result = app(CarePlanApprovalService::class)->pendingConfirmation('patient', $id, $authId);
-
-        $this->assertTrue($result->requiresOtp());
-        $this->assertSame('+38093*****85', AuthenticationMethod::confirmationPhone($result->authMethod));
-    }
-
-    public function test_representative_without_reference_uses_the_representatives_registered_method(): void
-    {
-        $id = '11111111-1111-4111-8111-111111111111';
-        $authId = '22222222-2222-4222-8222-222222222222';
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn([
-            'id' => $id, 'is_verified' => false,
-            'authentication_method_current' => ['type' => 'THIRD_PERSON'],
-        ]);
-        $this->mock(Approval::class)->shouldReceive('getApprovalDetails')->once()->with('patient', $id)->andReturn($response);
-        $registry = Mockery::mock(EHealthResponse::class);
-        $registry->shouldReceive('validate')->andReturn([['id' => $authId, 'type' => 'THIRD_PERSON', 'value' => 'representative']]);
-        $representative = Mockery::mock(EHealthResponse::class);
-        $representative->shouldReceive('validate')->andReturn([['id' => 'representative-method', 'type' => 'OFFLINE']]);
-        $api = $this->mock(Person::class);
-        $api->shouldReceive('getAuthMethods')->once()->with('patient')->andReturn($registry);
-        $api->shouldReceive('getAuthMethods')->once()->with('representative')->andReturn($representative);
-
-        $result = app(CarePlanApprovalService::class)->pendingConfirmation('patient', $id, $authId);
-
-        $this->assertTrue($result->requiresConfirmation());
-        $this->assertFalse($result->requiresOtp());
-    }
-
-    public function test_pending_approval_without_current_method_resolves_offline_from_authorize_with(): void
-    {
-        $id = '11111111-1111-4111-8111-111111111111';
-        $authId = '33333333-3333-4333-8333-333333333333';
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn([
-            'id' => $id,
-            'is_verified' => false,
-        ]);
-        $this->mock(Approval::class)->shouldReceive('getApprovalDetails')->once()->with('patient', $id)->andReturn($response);
-        $registry = Mockery::mock(EHealthResponse::class);
-        $registry->shouldReceive('validate')->andReturn([
-            ['id' => $authId, 'type' => 'OFFLINE', 'alias' => 'Паспорт'],
-        ]);
-        $this->mock(Person::class)->shouldReceive('getAuthMethods')->once()->with('patient')->andReturn($registry);
-
-        $result = app(CarePlanApprovalService::class)->pendingConfirmation('patient', $id, $authId);
-
-        $this->assertTrue($result->requiresConfirmation());
-        $this->assertFalse($result->requiresOtp());
-        $this->assertSame(AuthenticationMethod::OFFLINE, AuthenticationMethod::confirmationMethod($result->authMethod));
-    }
-
-    public function test_unknown_representative_method_cannot_be_treated_as_document_confirmation(): void
-    {
-        $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('successful')->andReturnTrue();
-        $response->shouldReceive('validate')->andReturn([
-            'id' => '11111111-1111-4111-8111-111111111111',
-            'is_verified' => false,
-            'authentication_method_current' => ['type' => 'THIRD_PERSON'],
-        ]);
-        $this->mock(Approval::class)->shouldReceive('getApprovalDetails')->once()->andReturn($response);
-
-        $this->expectException(\RuntimeException::class);
-        app(CarePlanApprovalService::class)->pendingConfirmation('patient', '11111111-1111-4111-8111-111111111111');
     }
 
     public function test_person_validation_and_mapping_preserve_the_representative_confirmation_method(): void

@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api\Patient;
 
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationGetMany;
 use App\Classes\eHealth\EHealthRequest as Request;
 use App\Classes\eHealth\EHealthResponse;
+use App\Enums\ProgramQualificationStatus;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class PatientApiBase extends Request
@@ -36,6 +39,42 @@ class PatientApiBase extends Request
         }
 
         return $validator->validate();
+    }
+
+    /**
+     * Validate the results of checking the medical programs.
+     *
+     * @param  EHealthResponse  $response
+     * @return ProgramQualificationGetMany
+     * @throws ValidationException
+     */
+    protected function validatePrograms(EHealthResponse $response): ProgramQualificationGetMany
+    {
+        $validator = Validator::make(['programs' => $response->getData()], $this->programRules());
+
+        if ($validator->fails()) {
+            Log::channel('e_health_errors')->error(
+                'Medical programs validation failed: ' . implode(', ', $validator->errors()->all())
+            );
+        }
+
+        return new ProgramQualificationGetMany($validator->validate()['programs']);
+    }
+
+    /**
+     * List of validation rules for the results of checking the medical programs.
+     *
+     * @return array
+     */
+    protected function programRules(): array
+    {
+        return [
+            'programs' => ['present', 'array', 'list'],
+            'programs.*.program_id' => ['required', 'uuid'],
+            'programs.*.program_name' => ['required', 'string'],
+            'programs.*.status' => ['required', Rule::enum(ProgramQualificationStatus::class)],
+            'programs.*.rejection_reason' => ['nullable', 'string'],
+        ];
     }
 
     /**

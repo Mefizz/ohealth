@@ -2,7 +2,7 @@
     <div class="table-scroll">
         <table
             class="table-input border-b-4 border-gray-200 dark:border-gray-600"
-            @if ($referralPrototypeEnabled) x-show="($wire.encounterReferralForm[@js($field)] || []).length > 0" @endif
+            @if ($referralPrototypeEnabled) x-show="($wire.form[@js($field)] || []).length > 0" @endif
             data-referral-reference-table="{{ $field }}:{{ $referenceGroup }}"
             wire:key="referral-reference-table-{{ $field }}-{{ $referenceGroup }}"
         >
@@ -22,7 +22,7 @@
             <tbody>
                 @if ($referralPrototypeEnabled)
                     <template
-                        x-for="reference in ($wire.encounterReferralForm[@js($field)] || [])"
+                        x-for="reference in ($wire.form[@js($field)] || [])"
                         :key="previewReferenceKey(reference)"
                     >
                         <tr
@@ -64,7 +64,7 @@
                         $name = $reference['label'] ?? $option['label'] ?? $reference['displayValue'] ?? $reference['display_value'] ?? $reference['text'] ?? $uuid;
                         $referenceKey = md5(json_encode($reference));
                         $date = ($reference['date'] ?? $option['date'] ?? '') ?: '—';
-                        $prefix = $field === 'supporting_info'
+                        $prefix = $field === 'supportingInfo'
                             ? match ($type) {
                                 'episode' => __('episodes.label'),
                                 'condition' => __('conditions.condition_or_diagnosis'),

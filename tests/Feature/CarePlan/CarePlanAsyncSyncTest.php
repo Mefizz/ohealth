@@ -28,6 +28,7 @@ use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use RuntimeException;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
@@ -35,6 +36,7 @@ use Illuminate\Database\Eloquent\Collection;
 
 class CarePlanAsyncSyncTest extends TestCase
 {
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions;
     use UsesCompositionDictionaries;
@@ -123,14 +125,17 @@ class CarePlanAsyncSyncTest extends TestCase
     #[DataProvider('patientFailures')]
     public function test_index_continues_after_a_patient_failure_and_never_reports_full_success(bool $firstPatientFails): void
     {
-        ['person' => $person, 'legalEntity' => $legalEntity, 'user' => $user] = $this->compositionFixture(scopes: ['care_plan:read']);
+        ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $patients = new Collection([$person]);
         for ($index = 0; $index < 2; $index++) {
             $patients->push(Person::create(['uuid' => (string) Str::uuid(), 'birth_date' => '2000-01-01', 'gender' => 'MALE']));
         }
-        $repository = Mockery::mock(CarePlanRepository::class)->makePartial();
-        $repository->shouldReceive('patientsForSync')->once()->with($legalEntity->id, $user)->andReturn($patients);
-        $this->instance(CarePlanRepository::class, $repository);
+        foreach ($patients as $patient) {
+            CarePlan::forceCreate([
+                'uuid' => (string) Str::uuid(), 'personId' => $patient->id, 'legalEntityId' => $legalEntity->id,
+                'status' => 'active', 'title' => 'Summary only',
+            ]);
+        }
         $lock = null;
         if ($firstPatientFails) {
             $api = Mockery::mock(CarePlanApi::class);
@@ -258,12 +263,12 @@ class CarePlanAsyncSyncTest extends TestCase
         ['person' => $person, 'legalEntity' => $legalEntity] = $this->compositionFixture(scopes: ['care_plan:read']);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $repository = app(CarePlanRepository::class);
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
-        $repository->storeSummaries([['id' => $plan->uuid, 'title' => 'Incomplete summary', 'status' => 'completed']], $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
+        $repository->syncSummaries($this->carePlanList([['id' => $plan->uuid, 'title' => 'Incomplete summary', 'status' => 'completed']]), $person->id, $legalEntity->id);
 
         $this->assertSame($resource['title'], $plan->fresh()->title);
         $this->assertSame('completed', $plan->fresh()->status);
-        $this->assertSame($resource['category'], $repository->getResource($plan->fresh())['category']);
+        $this->assertSame($resource['category'], $this->storedCarePlanResource($plan->fresh())['category']);
         $this->assertNotNull($plan->fresh()->detailsSyncedAt);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereUuid($plan->uuid)->count());
     }
@@ -282,7 +287,7 @@ class CarePlanAsyncSyncTest extends TestCase
     private function firstPage(Person $person, array $summaries, bool $more): void
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn($summaries);
+        $response->shouldReceive('validate')->once()->andReturn($this->carePlanList($summaries));
         $response->shouldReceive('isNotLast')->once()->andReturn($more);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->with('synthetic-token')->andReturnSelf();

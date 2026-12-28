@@ -6,13 +6,14 @@ namespace Tests\Feature\CarePlan;
 
 use App\Enums\Person\ConditionClinicalStatus;
 use App\Enums\Person\ConditionVerificationStatus;
+use App\Models\CarePlan;
 use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\EncounterDiagnose;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Identifier;
+use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\Person\Person;
-use App\Repositories\CarePlanRepository;
 use App\Repositories\MedicalEvents\EncounterRepository;
 use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Database\Eloquent\Model;
@@ -24,47 +25,33 @@ use Tests\TestCase;
 class EncounterPrimaryDiagnosisPersistenceTest extends TestCase
 {
     use DatabaseTransactions;
-    public function test_terms_of_service_follow_the_selected_encounter_and_patient(): void
-    {
-        $encounter = $this->encounter();
-        $repository = app(CarePlanRepository::class);
-        $this->assertSame('OUTPATIENT', $repository->encounterTermsOfService($encounter->uuid, $encounter->person_id));
-        $inpatient = Repository::coding()->store(['system' => 'eHealth/encounter_classes', 'code' => 'INPATIENT']);
-        $encounter->update(['class_id' => $inpatient->id]);
-        $this->assertSame('INPATIENT', $repository->encounterTermsOfService($encounter->uuid, $encounter->person_id));
-        $foreign = $this->encounter();
-        $this->assertSame('', $repository->encounterTermsOfService($encounter->uuid, $foreign->person_id));
-    }
-
     public function test_rehabilitation_grounds_require_a_valid_icf_observation_from_the_same_episode(): void
     {
         $encounter = $this->encounter();
         $other = $this->encounter();
-        $plan = new \App\Models\CarePlan(['person_id' => $encounter->person_id, 'encounter_id' => $encounter->id]);
+        $plan = new CarePlan(['person_id' => $encounter->person_id, 'encounter_id' => $encounter->id]);
         $context = Identifier::create(['value' => $encounter->uuid]);
         $code = Repository::codeableConcept()->store(['coding' => [['system' => 'eHealth/ICF/classifiers', 'code' => 'b280']]]);
-        $observation = \App\Models\MedicalEvents\Sql\Observation::create([
+        $observation = Observation::create([
             'uuid' => (string) Str::uuid(), 'person_id' => $encounter->person_id,
             'context_id' => $context->id, 'code_id' => $code->id, 'status' => 'valid',
             'issued' => now(), 'primary_source' => true,
         ]);
         $category = Repository::codeableConcept()->store(['coding' => [['system' => 'eHealth/ICF/observation_categories', 'code' => 'functions']]]);
         $observation->categories()->attach($category->id);
-        $references = [['identifier' => ['type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'observation']]], 'value' => $observation->uuid]]];
-        $repository = app(CarePlanRepository::class);
-        $this->assertTrue($repository->hasRehabilitationObservation($plan, $references));
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, ['Condition/'.$observation->uuid]));
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, ['Observation/'.Str::uuid()]));
+        $isGround = static fn(string $uuid): bool => Observation::rehabilitationOf($plan)->whereUuid($uuid)->exists();
+        $this->assertTrue($isGround($observation->uuid));
+        $this->assertFalse($isGround((string) Str::uuid()));
         $observation->update(['person_id' => $other->person_id]);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $observation->update(['person_id' => $encounter->person_id, 'status' => 'entered_in_error']);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $observation->update(['status' => 'valid']);
         $context->update(['value' => $other->uuid]);
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
         $context->update(['value' => $encounter->uuid]);
         $observation->categories()->detach();
-        $this->assertFalse($repository->hasRehabilitationObservation($plan, $references));
+        $this->assertFalse($isGround($observation->uuid));
     }
 
     private function encounter(): Encounter
@@ -120,86 +107,9 @@ class EncounterPrimaryDiagnosisPersistenceTest extends TestCase
             ]);
         }
 
-        $choices = app(CarePlanRepository::class)->encounterChoices((int) $encounter->person_id);
+        $person = Person::findOrFail($encounter->person_id);
 
-        $this->assertCount(1, $choices);
-        $this->assertSame($encounter->uuid, $choices[0]['uuid']);
-    }
-
-    public function test_encounter_choices_read_selected_timestamp_under_strict_attributes(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $encounter = $this->encounter();
-        $encounter->update(['ehealth_inserted_at' => '2026-10-22 22:30:00']);
-        $undated = $this->encounter();
-        $undated->update(['person_id' => $encounter->person_id, 'ehealth_inserted_at' => null]);
-        $unfinished = $this->encounter();
-        $unfinished->update(['person_id' => $encounter->person_id, 'status' => 'draft']);
-        $otherPatient = $this->encounter();
-        $wasPreventing = Model::preventsAccessingMissingAttributes();
-        Model::preventAccessingMissingAttributes();
-
-        try {
-            $choices = app(CarePlanRepository::class)->encounterChoices((int) $encounter->person_id);
-            $labels = array_column($choices, 'label', 'uuid');
-
-            $this->assertCount(2, $choices);
-            $this->assertSame(__('Взаємодія #').$encounter->id.' (23.10.2026)', $labels[$encounter->uuid]);
-            $this->assertSame(__('Взаємодія #').$undated->id.' (-)', $labels[$undated->uuid]);
-            $this->assertArrayNotHasKey($unfinished->uuid, $labels);
-            $this->assertArrayNotHasKey($otherPatient->uuid, $labels);
-        } finally {
-            Model::preventAccessingMissingAttributes($wasPreventing);
-        }
-    }
-
-    public function test_encounter_choices_show_clinical_date_and_patient_episode_without_lazy_loading(): void
-    {
-        config(['app.timezone' => 'Europe/Kyiv']);
-        $encounter = $this->encounter();
-        $encounter->update(['ehealth_inserted_at' => null]);
-        $encounter->period()->create(['start' => '2026-10-22 22:30:00']);
-        Episode::create([
-            'uuid' => $encounter->episode->value, 'person_id' => $encounter->person_id,
-            'status' => 'active', 'name' => 'Контроль лікування',
-        ]);
-
-        $otherPatient = $this->encounter();
-        $otherEpisode = $this->encounter();
-        $otherEpisode->update(['person_id' => $encounter->person_id, 'ehealth_inserted_at' => '2026-10-25 12:00:00']);
-        $otherEpisode->period()->create(['start' => '2026-10-21 12:00:00']);
-        Episode::create([
-            'uuid' => $otherEpisode->episode->value, 'person_id' => $otherPatient->person_id,
-            'status' => 'active', 'name' => 'Епізод іншого пацієнта',
-        ]);
-
-        $invalidEpisode = $this->encounter();
-        $invalidEpisode->update(['person_id' => $encounter->person_id, 'ehealth_inserted_at' => null]);
-        $invalidEpisode->episode()->update(['value' => 'not-an-episode-uuid']);
-        $wasPreventingMissingAttributes = Model::preventsAccessingMissingAttributes();
-        $wasPreventingLazyLoading = Model::preventsLazyLoading();
-        Model::preventAccessingMissingAttributes();
-        Model::preventLazyLoading();
-        DB::enableQueryLog();
-        DB::flushQueryLog();
-
-        try {
-            $choices = app(CarePlanRepository::class)->encounterChoices((int) $encounter->person_id);
-            $queryCount = count(DB::getQueryLog());
-            $labels = array_column($choices, 'label', 'uuid');
-
-            $this->assertCount(3, $choices);
-            $this->assertSame(__('Взаємодія #').$encounter->id.' (23.10.2026) — Контроль лікування', $labels[$encounter->uuid]);
-            $this->assertSame(__('Взаємодія #').$otherEpisode->id.' (21.10.2026)', $labels[$otherEpisode->uuid]);
-            $this->assertSame(__('Взаємодія #').$invalidEpisode->id.' (-)', $labels[$invalidEpisode->uuid]);
-            $this->assertArrayNotHasKey($otherPatient->uuid, $labels);
-            // Patient and merge lookups are bounded; resolving episode labels must not add queries per encounter.
-            $this->assertLessThanOrEqual(8, $queryCount);
-        } finally {
-            DB::disableQueryLog();
-            Model::preventAccessingMissingAttributes($wasPreventingMissingAttributes);
-            Model::preventLazyLoading($wasPreventingLazyLoading);
-        }
+        $this->assertSame([$encounter->id], Encounter::forPatient($person)->basisForCarePlan($person)->pluck('id')->all());
     }
 
     public function test_varchar_identifier_resolves_primary_uuid_with_codings_under_strict_loading(): void

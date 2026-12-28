@@ -6,10 +6,13 @@ namespace App\Models\Person;
 
 use App\Enums\Person\AuthenticationMethod;
 use App\Enums\Person\MergedPersonStatus;
+use App\Enums\User\Role;
+use App\Models\CarePlan;
 use App\Models\ConfidantPersonRelationshipRequest;
 use App\Models\Declaration;
 use App\Models\DeclarationRequest;
 use App\Models\Employee\Employee;
+use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\DetectedIssue;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Device;
@@ -19,11 +22,13 @@ use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\MergedPerson;
+use App\Models\User;
 use App\Models\Relations\ConfidantPerson;
 use App\Models\Relations\PersonName;
 use App\Models\Relations\PersonVerificationDetail;
 use App\Models\MedicalEvents\Sql\Approval;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -179,6 +184,57 @@ class Person extends BasePerson
     public function approvals(): MorphMany
     {
         return $this->morphMany(Approval::class, 'approvable');
+    }
+
+    /**
+     * Filter the persons having the birth date and a name group with the given first and last names, in either order.
+     * Letter case and surrounding spaces are ignored.
+     *
+     * @param  Builder  $query
+     * @param  string  $firstName
+     * @param  string  $lastName
+     * @param  string  $birthDate  Date as Y-m-d
+     * @return Builder
+     */
+    #[Scope]
+    protected function identifiedBy(Builder $query, string $firstName, string $lastName, string $birthDate): Builder
+    {
+        $firstName = trim($firstName);
+        $lastName = trim($lastName);
+
+        return $query->where('birth_date', $birthDate)->whereHas(
+            'names',
+            static fn (Builder $name): Builder => $name->where(
+                static fn (Builder $direct): Builder => $direct->whereLike('first_name', $firstName)
+                    ->whereLike('last_name', $lastName)
+            )->orWhere(
+                static fn (Builder $swapped): Builder => $swapped->whereLike('first_name', $lastName)
+                    ->whereLike('last_name', $firstName)
+            )
+        );
+    }
+
+    /**
+     * Filter the patients whose care plans the user synchronizes: the ones with an active declaration, for an owner
+     * with any doctor of the legal entity, for others with themselves, and the ones who already have care plans there.
+     *
+     * @param  Builder  $query
+     * @param  User  $user
+     * @param  LegalEntity  $legalEntity
+     * @return Builder
+     */
+    #[Scope]
+    protected function withCarePlansSyncedBy(Builder $query, User $user, LegalEntity $legalEntity): Builder
+    {
+        $declarations = Declaration::active()->filterByLegalEntityId($legalEntity->id);
+
+        if (!$user->hasAllowedRole(Role::OWNER)) {
+            $declarations->forEmployees($user->party->employees()->whereLegalEntityId($legalEntity->id)->pluck('id')->all());
+        }
+
+        return $query->where(static fn(Builder $patients): Builder => $patients
+            ->whereIn('id', $declarations->select('person_id'))
+            ->orWhereIn('id', CarePlan::whereLegalEntityId($legalEntity->id)->select('person_id')));
     }
 
     /**

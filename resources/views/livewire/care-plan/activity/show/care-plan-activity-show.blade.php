@@ -1,8 +1,11 @@
+@use(App\Enums\CarePlanActivityKind)
 @use('App\Enums\JobStatus')
+@use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
+@use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 
 <section
     class="section-form"
-    data-livewire-background-actions="checkSubmissionStatus checkPlanSyncStatus checkApprovalJobStatus checkSmsResendStatus event:care-plan-approvals-changed"
+    data-livewire-background-actions="checkSubmissionStatus checkPlanSyncStatus event:care-plan-approvals-changed"
 >
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
     <x-header-navigation class="breadcrumb-form">
@@ -18,19 +21,47 @@
         $activitySubmissionPending = in_array($submissionStates[$activity->uuid]['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true);
         $activitySubmissionProcessed = ($submissionStates[$activity->uuid]['status'] ?? null) === JobStatus::PROCESSED->value;
         $hasPendingSubmission = collect($submissionStates)->contains(fn($state) => in_array($state['status'], [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true));
-        $resolvedKind = $activity->resolvedKind();
-        $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
     @endphp
 
+    @if ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
+        <livewire:service-request.service-request-cancellation
+            :person-id="$carePlan->personId"
+            :key="'service-request-cancellation-' . $activity->id"
+        />
+        <livewire:service-request.service-request-memo
+            :person-id="$carePlan->personId"
+            :key="'service-request-memo-' . $activity->id"
+        />
+        <livewire:service-request-request.service-request-request-submission
+            :person-id="$carePlan->personId"
+            :key="'service-request-request-submission-' . $activity->id"
+        />
+        @can('manageActivities', $carePlan)
+            <livewire:service-request-request.care-plan-service-request-request
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-request-request-' . $activity->id"
+            />
+        @endcan
+    @endif
+
+    @if ($card->kind === CarePlanActivityKind::DEVICE_REQUEST->value)
+        @can('viewAny', DeviceRequestRequest::class)
+            <livewire:device-request-request.device-request-request-submission
+                :person-id="$carePlan->personId"
+                :key="'device-request-request-submission-' . $activity->id"
+            />
+            <livewire:device-request.device-request-memo
+                :person-id="$carePlan->personId"
+                :key="'device-request-memo-' . $activity->id"
+            />
+        @endcan
+    @endif
+
+    @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
+        @include('livewire.medication-request.parts.issued-components', ['personId' => $carePlan->personId, 'carePlanUuid' => $carePlan->uuid])
+    @endif
+
     <div
-        x-data="{
-        showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live,
-        showReferralDrawer: @entangle('showReferralDrawer').live,
-    }"
-        @close-drawers.window="
-            showEPrescriptionDrawer = false;
-            showReferralDrawer = false;
-        "
         class="form shift-content space-y-6 px-4"
     >
         @include('livewire.care-plan.parts.activity.submission-status')
@@ -55,65 +86,88 @@
                 <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
             @endif
 
-            @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper($activityStatus), ['NEW', 'DRAFT']))
-                <a
-                    href="{{ route('care-plans.show', [legalEntity(), $carePlan->id, 'edit_activity' => $activity->id]) }}"
-                    class="button-minor"
-                    wire:navigate
-                >
-                    {{ __('forms.edit') }}
-                </a>
+            @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper((string) $card->status), ['NEW', 'DRAFT']))
+                @if ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
+                    <button
+                        type="button"
+                        class="button-minor"
+                        wire:click="$dispatch('edit-care-plan-service-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.edit') }}
+                    </button>
+                @elseif ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
+                    <button
+                        type="button"
+                        class="button-minor"
+                        wire:click="$dispatch('edit-care-plan-medication-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.edit') }}
+                    </button>
+                @else
+                    <button
+                        type="button"
+                        class="button-minor"
+                        wire:click="$dispatch('edit-care-plan-device-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.edit') }}
+                    </button>
+                @endif
                 <button
                     type="button"
                     class="button-primary-outline"
-                    wire:click="openSignatureModal('sign_activity', {{ $activity->id }})"
+                    wire:click="$dispatch('sign-care-plan-activity', { activityId: {{ $activity->id }} })"
                 >
                     {{ __('care-plan.sign_activity') }}
                 </button>
-            @elseif ($this->canManageActivities && !$hasPendingSubmission && in_array(strtoupper($activityStatus), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
-                @if ($resolvedKind === 'medication_request')
+            @elseif ($this->canManageActivities && !$hasPendingSubmission && in_array(strtoupper((string) $card->status), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
+                @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
+                    @can('create', [MedicationRequestRequest::class, legalEntity()])
+                        <a
+                            href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                            class="button-primary"
+                        >{{ __('care-plan.issue_eprescription') }}</a>
+                    @endcan
+                @endif
+                @if ($card->kind === CarePlanActivityKind::DEVICE_REQUEST->value)
+                    @can('create', DeviceRequestRequest::class)
+                        <a
+                            href="{{ route('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                            class="button-primary"
+                        >{{ __('care-plan.issue_device_eprescription') }}</a>
+                    @endcan
+                @elseif ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
                     <button
                         type="button"
                         class="button-primary"
-                        wire:click="initEPrescriptionForm({{ $activity->id }})"
+                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
                     >
-                        {{ __('care-plan.issue_eprescription') }}
-                    </button>
-                @endif
-                @if ($resolvedKind === 'device_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
-                        {{ __('care-plan.issue_device_eprescription') }}
-                    </button>
-                @elseif ($resolvedKind === 'service_request')
-                    <button type="button" class="button-primary" wire:click="initReferralForm({{ $activity->id }})">
                         {{ __('care-plan.create_referral') }}
                     </button>
                 @endif
-                <button
-                    type="button"
-                    class="button-primary"
-                    wire:click="openSignatureModal('complete_activity', {{ $activity->id }})"
-                >
-                    {{ __('forms.complete') }}
-                </button>
-                <button
-                    type="button"
-                    class="button-minor border-red-200 text-red-500"
-                    wire:click="openSignatureModal('cancel_activity', {{ $activity->id }})"
-                >
-                    {{ __('forms.cancel') }}
-                </button>
+                @if ($activity->isOpenForRequests())
+                    <button
+                        type="button"
+                        class="button-primary"
+                        wire:click="$dispatch('complete-care-plan-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.complete') }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button-minor border-red-200 text-red-500"
+                        wire:click="$dispatch('cancel-care-plan-activity', { activityId: {{ $activity->id }} })"
+                    >
+                        {{ __('forms.cancel') }}
+                    </button>
+                @endif
             @endif
         </div>
 
-        @include('livewire.care-plan.parts.activity.detail-card', [
-            'dictionaries' => $dictionaries,
-            'activityProductLabel' => $activityProductLabel,
-        ])
+        @include('livewire.care-plan.parts.activity.detail-card')
 
-        @if ($resolvedKind === 'medication_request')
+        @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
             @include('livewire.care-plan.parts.activity.prescriptions-list')
-        @elseif (in_array($resolvedKind, ['service_request', 'device_request'], true))
+        @elseif (in_array($card->kind, [CarePlanActivityKind::SERVICE_REQUEST->value, CarePlanActivityKind::DEVICE_REQUEST->value], true))
             @include('livewire.care-plan.parts.activity.referrals-list')
         @endif
 
@@ -128,35 +182,32 @@
             </a>
         </div>
 
-        @if ($actionType === 'cancel_activity')
-            @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete_activity')
-            @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @elseif (in_array($actionType, ['cancel_referral', 'recall_referral'], true))
-            <x-signature-modal method="sign">
-                <x-slot:customFields>
-                    <x-referral-status-fields
-                        reason-model="statusReason"
-                        letter-model="referralExplanatoryLetter"
-                        :reasons="$this->statusReasons"
-                    />
-                </x-slot:customFields>
-            </x-signature-modal>
-        @else
-            @include('components.signature-modal', ['method' => 'sign'])
-        @endif
+        @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-service-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-medication-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-medication-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-device-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-device-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-submission
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-submission-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-completion-' . $carePlan->id"
+            />
+        @endcan
 
-        @if ($isPolling)
-            <div wire:poll.2s="checkApprovalJobStatus" class="hidden"></div>
-        @endif
-        @if ($showAuthModal)
-            @include('livewire.care-plan.modals.authentication')
-        @endif
-        @if ($showMethodSelectionModal)
-            @include('livewire.care-plan.modals.method-selection')
-        @endif
-
-        @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
-        @include('livewire.care-plan.parts.modals.referral-form-drawer')
     </div>
 </section>

@@ -6,14 +6,20 @@ namespace Tests\Feature\CarePlan;
 
 use App\Classes\eHealth\Api\Approval;
 use App\Contracts\SignatureProvider;
+use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
+use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
 use App\Repositories\Repository;
+use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
+use App\Services\Dictionary\Dictionaries\ServiceDictionary;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Livewire\Livewire;
 use Mockery;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\TestCase;
 
@@ -21,6 +27,7 @@ use Illuminate\Support\Str;
 
 class CarePlanLifecycleTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use \Tests\Concerns\CreatesFhirCarePlans;
 
     use DatabaseTransactions;
@@ -157,31 +164,54 @@ class CarePlanLifecycleTest extends TestCase
         $this->grantMedicalEventAbilities($this->user);
     }
 
-    public function test_category_mismatch_is_rejected_before_opening_kep_and_before_signing(): void
+    public function test_terms_of_service_follow_the_class_of_the_encounter(): void
     {
         $this->actingAs($this->user);
-        $response = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $response->shouldReceive('getData', 'validate')->andReturn([]);
-        $this->mock(\App\Classes\eHealth\Api\Person::class)->shouldReceive('getAuthMethods')->andReturn($response);
+        $this->mock(SignatureProvider::class)->shouldReceive('getCertificateAuthorities')->andReturn([]);
+
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
+            ->assertSet('form.termsOfService', 'OUTPATIENT');
+
+        $inpatient = \App\Models\MedicalEvents\Sql\Coding::create(['code' => 'INPATIENT', 'system' => 'eHealth/encounter_classes']);
+        $this->encounter->update(['class_id' => $inpatient->id]);
+
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
+            ->assertSet('form.termsOfService', 'INPATIENT');
+    }
+
+    public function test_category_mismatch_is_rejected_before_saving_and_before_signing(): void
+    {
+        $this->actingAs($this->user);
         $signature = $this->mock(SignatureProvider::class);
         $signature->shouldReceive('getCertificateAuthorities')->andReturn([]);
         $signature->shouldNotReceive('signData');
         $this->mock(\App\Classes\eHealth\Api\CarePlan::class)->shouldNotReceive('create');
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => legalEntity(), 'personId' => $this->person->id,
-        ])->set('form.encounter', $this->encounter->uuid)
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->assertSet('form.category', 'class_18')
-            ->assertSet('allowedCategoryCodes', ['class_18'])
+            ->assertSet('form.allowedCategories', ['class_18'])
             ->set('form.title', 'Invalid category plan')
             ->set('form.category', 'class_1')
-            ->call('startSigningProcess')->assertHasErrors(['form.category'])
+            ->call('save')->assertHasErrors(['form.category'])
             ->assertSet('showSignatureModal', false)
             ->set('form.knedp', 'test-authority')
             ->call('sign', base64_encode('key-container'), 'test-password')->assertHasErrors(['form.category'])
             ->assertSet('showSignatureModal', false);
 
         $this->assertSame(0, CarePlan::wherePersonId($this->person->id)->count());
+    }
+
+    /**
+     * @return array{legalEntity: \App\Models\LegalEntity, person: Person, preperson: null, encounter: Encounter}
+     */
+    private function createPageParameters(): array
+    {
+        return [
+            'legalEntity' => legalEntity(),
+            'person' => $this->person,
+            'preperson' => null,
+            'encounter' => $this->encounter->fresh(),
+        ];
     }
 
     public function test_full_care_plan_lifecycle_flow(): void
@@ -268,21 +298,15 @@ class CarePlanLifecycleTest extends TestCase
         $authResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockPatientApi->shouldReceive('getAuthMethods')->andReturn($authResponse);
 
-        // 3. Test CarePlanCreate Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
-            ->set('carePlanUuid', $carePlanUuid)
+        // 3. Create the care plan from the encounter
+        $component = Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Test Plan')
             ->set('form.category', 'class_18')
-            ->set('form.intent', 'order')
-            ->set('form.termsOfService', '736382003')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
+        $carePlanUuid = $component->get('form.uuid');
 
         // Verify Care Plan is in DB
         $carePlan = CarePlan::where('uuid', $carePlanUuid)->first();
@@ -300,20 +324,25 @@ class CarePlanLifecycleTest extends TestCase
         $this->assertSame('draft', $carePlan->status);
         $this->assertSame('PENDING', $submission->status);
         \App\Jobs\RemoteEHealthLinksProcessing::finishSubmission($submission, [
-            'status' => 'processed', 'result' => ['id' => $carePlanUuid, 'status' => 'active'],
+            'status' => 'processed',
+            'result' => $this->carePlanDetails([...$this->storedCarePlanResource($carePlan->id), 'status' => 'active']),
         ], $this->user);
         $carePlan->refresh();
         $this->grantCarePlanWriteApproval($carePlan, $this->employee);
 
         // 4. Test CarePlanShow - Adding Activity
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'service_request')
-            ->set('activityForm.kind', 'service_request')
-            ->set('activityForm.product_reference', '4fbe6a29-5ffb-4bde-be83-7c968ee12e25')
-            ->set('activityForm.quantity', 1)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
+        Cache::put(ServiceDictionary::KEY, [[
+            'id' => '4fbe6a29-5ffb-4bde-be83-7c968ee12e25', 'code' => 'A01001', 'name' => 'Консультація',
+            'is_active' => true, 'request_allowed' => true, 'services' => [],
+        ]], now()->addDay());
+        Cache::put(ServiceDictionary::KEY . ':fresh', true, now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY, [], now()->addDay());
+        Cache::put(MedicalProgramDictionary::KEY . ':fresh', true, now()->addDay());
+
+        Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $carePlan->id])
+            ->dispatch('create-care-plan-service-activity')
+            ->dispatch('care-plan-service-selected', service: ['id' => '4fbe6a29-5ffb-4bde-be83-7c968ee12e25'])
+            ->call('save')
             ->assertHasNoErrors();
 
         $this->assertFhirActivityStored([
@@ -335,21 +364,15 @@ class CarePlanLifecycleTest extends TestCase
         $activitySummaryResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockActivityApi->shouldReceive('getSummary')->andReturn($activitySummaryResponse);
 
-        // Mock sync response showing plan is now ACTIVE
-        $syncResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $syncResponse->shouldReceive('getData', 'validate')->andReturn([[
-            'uuid' => $carePlanUuid,
-            'status' => 'active',
-            'title' => 'Test Plan',
-            'period' => ['start' => now()->toIso8601String()],
-            'terms_of_service' => ['coding' => [['code' => 'OUTPATIENT']]]
-        ]]);
-        $syncResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $mockCarePlanApi->shouldReceive('getBySearchParams')->andReturn($syncResponse);
+        // The plan eHealth returns after signing is now ACTIVE
+        $planResource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
+        $detailsResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
+        $detailsResponse->shouldReceive('validate')->andReturn($this->carePlanDetails([...$planResource, 'id' => $carePlanUuid, 'status' => 'active']));
+        $mockCarePlanApi->shouldReceive('getDetails')->once()->andReturn($detailsResponse);
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
+        Livewire::test(\App\Livewire\CarePlan\Activity\CarePlanActivitySubmission::class, ['carePlanId' => $carePlan->id])
+            ->call('open', $activity->id)
             ->set('form.knedp', '1.2.3.4')
-            ->call('openSignatureModal', 'sign_activity', $activity->id)
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
 
@@ -364,320 +387,6 @@ class CarePlanLifecycleTest extends TestCase
         $this->assertFhirCarePlanStored([
             'id' => $carePlan->id,
             'status' => 'active',
-        ]);
-    }
-
-    public function test_create_service_activity_with_linked_grounds(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Service Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $condition = \App\Models\MedicalEvents\Sql\Condition::first();
-
-        // Bind mock APIs to satisfy dependencies
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'service_request')
-            ->call('selectProduct', ['code' => 'A01001', 'name' => 'General medical consultation'], 'service_request')
-            ->set('activityForm.product_reference', 'A01001')
-            ->call('addLinkedGround', 'Condition', $condition->uuid)
-            ->assertSet('linkedGrounds.0.uuid', $condition->uuid)
-            ->set('activityForm.quantity', 2)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => 'A01001',
-            'quantity' => 2,
-        ]);
-    }
-
-    public function test_create_medication_activity_with_program_and_linked_grounds(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Medication Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $condition = \App\Models\MedicalEvents\Sql\Condition::first();
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        $medicationId = '02b5e4de-22ec-429d-81f2-8faf44bd8c92';
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'medication_request')
-            ->set('selectedProgram', 'program-id')
-            ->set('activityForm.program', 'program-id')
-            ->call('selectProduct', [
-                'id' => $medicationId,
-                'name' => 'Aspirin',
-                'ingredients' => [
-                    ['dosage' => ['denumerator_unit' => 'PIECE']],
-                ],
-            ], 'medication_request')
-            ->set('activityForm.product_reference', $medicationId)
-            ->set('activityForm.quantity_system', 'MEDICATION_UNIT')
-            ->set('activityForm.quantity_code', 'PIECE')
-            ->call('addLinkedGround', 'Condition', $condition->uuid)
-            ->set('activityForm.quantity', 30)
-            ->set('activityForm.daily_amount', 1.5)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => $medicationId,
-            'program' => 'program-id',
-            'quantity' => 30,
-        ]);
-    }
-
-    public function test_create_device_activity_with_positive_quantity_validation(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Device Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        $deviceUuid = (string) Str::uuid();
-        $deviceProgram = 'c0ee515e-bdcc-4613-91cf-22d7d8e82efc';
-
-        // Validation error for negative or zero quantity
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->set('selectedProgram', $deviceProgram)
-            ->set('activityForm.program', $deviceProgram)
-            ->call('selectProduct', ['id' => $deviceUuid, 'code' => 'DEV-456', 'name' => 'Test strips'], 'device_request')
-            ->set('activityForm.product_reference', $deviceUuid)
-            ->set('activityForm.quantity', -5)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasErrors(['activityForm.quantity']);
-
-        // Success when positive integer
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->set('selectedProgram', $deviceProgram)
-            ->set('activityForm.program', $deviceProgram)
-            ->call('selectProduct', ['id' => $deviceUuid, 'code' => 'DEV-456', 'name' => 'Test strips'], 'device_request')
-            ->set('activityForm.product_reference', $deviceUuid)
-            ->set('activityForm.quantity', 10)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addDays(7)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => $deviceUuid,
-            'quantity' => 10,
-        ]);
-    }
-
-    public function test_create_device_activity_without_medical_program(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Device Without Program Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-
-        $activityCreateResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCreateResponse->shouldReceive('getData', 'validate')->andReturn(['id' => (string) Str::uuid(), 'status' => 'scheduled']);
-        $activityCreateResponse->shouldReceive('getStatusCode')->andReturn(201);
-        $mockActivityApi->shouldReceive('create')->andReturn($activityCreateResponse);
-
-        $deviceUuid = (string) Str::uuid();
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->assertSet('selectedProgram', '')
-            ->call('selectProduct', [
-                'id' => $deviceUuid,
-                'code' => 'DEV-NO-PROGRAM',
-                'name' => 'Strips without program',
-                'is_active' => true,
-                'packaging' => ['packaging_count' => 50, 'packaging_unit' => 'piece'],
-            ], 'device_request')
-            ->assertSet('activityForm.program', null)
-            ->set('activityForm.product_reference', $deviceUuid)
-            ->set('activityForm.quantity', 50)
-            ->set('activityForm.scheduled_period_start', now()->format('d.m.Y'))
-            ->set('activityForm.scheduled_period_end', now()->addMonths(3)->format('d.m.Y'))
-            ->call('saveActivity')
-            ->assertHasNoErrors();
-
-        $this->assertFhirActivityStored([
-            'care_plan_id' => $carePlan->id,
-            'product_reference' => $deviceUuid,
-            'quantity' => 50,
-            'program' => null,
-        ]);
-    }
-
-    public function test_cancel_and_complete_care_plan_activity(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Lifecycle Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'uuid' => (string) Str::uuid(),
-            'care_plan_id' => $carePlan->id,
-            'status' => 'scheduled',
-            'kind' => 'ServiceRequest',
-            'scheduled_period_start' => now(),
-            'scheduled_period_end' => now()->addDays(7),
-            'author_id' => $this->employee->id,
-        ]);
-
-        $mockActivityApi = Mockery::mock(\App\Classes\eHealth\Api\CarePlanActivity::class)->makePartial();
-        $mockSignatureService = Mockery::mock(SignatureProvider::class);
-        $mockJobApi = Mockery::mock(\App\Classes\eHealth\Api\Job::class);
-        $mockJobApi->shouldReceive('withToken')->andReturnSelf();
-
-        $this->instance(\App\Classes\eHealth\Api\CarePlanActivity::class, $mockActivityApi);
-        $this->instance(SignatureProvider::class, $mockSignatureService);
-        $this->instance(\App\Classes\eHealth\Api\Job::class, $mockJobApi);
-
-        $snapshot = \App\Core\Arr::toSnakeCase(Repository::carePlanActivity()->getResource($activity->id));
-        $snapshotResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $snapshotResponse->shouldReceive('getData', 'validate')->andReturn($snapshot);
-        $mockActivityApi->shouldReceive('getDetails')->once()->with($this->person->uuid, $carePlan->uuid, $activity->uuid, true)->andReturn($snapshotResponse);
-
-        // API-007-006-0005: cancel signs create-shaped activity + detail.status_reason; PATCH is signed_data only
-        $mockSignatureService->shouldReceive('signData')
-            ->once()
-            ->withArgs(function (array $payload): bool {
-                return ($payload['detail']['kind'] ?? null) === 'service_request'
-                    && ($payload['detail']['status'] ?? null) === 'scheduled'
-                    && ($payload['detail']['do_not_perform'] ?? null) === false
-                    && ($payload['detail']['status_reason']['coding'][0]['code'] ?? null) === 'typo'
-                    && isset($payload['author'][0]['identifier']['value']);
-            })
-            ->andReturn('mock-base64-signature');
-        $mockSignatureService->shouldReceive('getCertificateAuthorities')->andReturn([]);
-
-        // 1. Test Cancel Activity
-        $activityCancelResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $activityCancelResponse->shouldReceive('getData', 'validate')->andReturn([
-            'links' => [['href' => '/jobs/cancel-123']]
-        ]);
-        $activityCancelResponse->shouldReceive('getStatusCode')->andReturn(202);
-        $mockActivityApi->shouldReceive('cancel')
-            ->once()
-            ->withArgs(function (string $personUuid, string $planUuid, string $activityUuid, array $payload): bool {
-                return isset($payload['signed_data'])
-                    && ($payload['signed_data_encoding'] ?? null) === 'base64'
-                    && !array_key_exists('status_reason', $payload)
-                    && !array_key_exists('detail', $payload);
-            })
-            ->andReturn($activityCancelResponse);
-
-        $cancelJobResponse = Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
-        $cancelJobResponse->shouldReceive('getStatusCode')->andReturn(200);
-        $cancelJobResponse->shouldReceive('json')->andReturn([]);
-        $cancelJobResponse->shouldReceive('isNotLast')->andReturn(false);
-        $cancelJobResponse->shouldReceive('getData', 'validate')->andReturn([
-            'status' => 'processed',
-            'id' => $activity->uuid,
-            'result' => [
-                'id' => $activity->uuid,
-                'status' => 'cancelled'
-            ]
-        ]);
-        $mockJobApi->shouldReceive('getDetails')->with('cancel-123')->andReturn($cancelJobResponse);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->set('form.knedp', '1.2.3.4')
-            ->call('openSignatureModal', 'cancel_activity', $activity->id)
-            ->set('statusReason', 'typo')
-            ->call('sign', base64_encode('key-container'), 'secret')
-            ->assertHasNoErrors();
-
-        $this->assertSame('scheduled', $activity->fresh()->status);
-        $submission = $activity->ehealthLinks()->latest('id')->firstOrFail();
-        $this->assertSame('PENDING', $submission->status);
-        \App\Jobs\RemoteEHealthLinksProcessing::finishSubmission($submission, [
-            'status' => 'processed', 'result' => ['id' => $activity->uuid, 'status' => 'cancelled'],
-        ], $this->user);
-
-        $this->assertFhirActivityStored([
-            'id' => $activity->id,
-            'status' => 'cancelled',
         ]);
     }
 
@@ -733,18 +442,12 @@ class CarePlanLifecycleTest extends TestCase
         $mockPatientApi->shouldReceive('getAuthMethods')->andReturn($authResponse);
 
         // 1. Test Save Draft on Create Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
+        Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Draft Plan')
             ->set('form.category', 'class_18')
             ->set('form.context', 'context-value')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION')
             ->set('form.description', 'My Description')
             ->set('form.note', 'My Note')
-            ->set('form.informWith', 'SMS')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->call('save')
             ->assertHasNoErrors();
@@ -757,42 +460,35 @@ class CarePlanLifecycleTest extends TestCase
             'terms_of_service' => 'OUTPATIENT',
             'description' => 'My Description',
             'note' => 'My Note',
-            'inform_with' => 'SMS',
         ]);
 
         $draft = CarePlan::where('title', 'Draft Plan')->firstOrFail();
 
         // 2. Test Sign on Create Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => \App\Models\LegalEntity::first(),
-            'personId' => $this->person->id,
-        ])
-            ->set('form.encounter', $this->encounter->uuid)
-            ->set('carePlanUuid', $carePlanUuid)
+        $component = Livewire::test(EncounterCarePlanCreate::class, $this->createPageParameters())
             ->set('form.title', 'Signed Plan')
             ->set('form.category', 'class_18')
             ->set('form.context', 'context-value')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION')
             ->set('form.description', 'My Description')
             ->set('form.note', 'My Note')
-            ->set('form.informWith', 'SMS')
             ->set('form.periodStart', now()->format('d.m.Y'))
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
+        $carePlanUuid = $component->get('form.uuid');
 
-        // Check payload did NOT contain instantiates_protocol, but did contain inform_with
+        // Check payload did NOT contain instantiates_protocol
         $this->assertNotNull($capturedPayload);
         $this->assertFalse(array_key_exists('instantiates_protocol', $capturedPayload));
         $this->assertStringNotContainsString('"instantiates_protocol"', json_encode($capturedPayload));
-        $this->assertEquals('SMS', $capturedPayload['inform_with']['auth_method_id'] ?? null);
 
         $submitted = CarePlan::whereUuid($carePlanUuid)->firstOrFail();
         $this->assertSame('draft', $submitted->status);
         $submission = $submitted->ehealthLinks()->latest('id')->firstOrFail();
         $this->assertSame('PENDING', $submission->status);
         \App\Jobs\RemoteEHealthLinksProcessing::finishSubmission($submission, [
-            'status' => 'processed', 'result' => ['id' => $carePlanUuid, 'status' => 'active'],
+            'status' => 'processed',
+            'result' => $this->carePlanDetails([...$this->storedCarePlanResource($submitted->id), 'status' => 'active']),
         ], $this->user);
 
         // Check signed Care Plan is in DB with all fields persisted locally
@@ -803,16 +499,14 @@ class CarePlanLifecycleTest extends TestCase
             'terms_of_service' => 'OUTPATIENT',
             'description' => 'My Description',
             'note' => 'My Note',
-            'inform_with' => 'SMS',
         ]);
 
         // 3. Test Save Draft on Update Component
-        Livewire::test(\App\Livewire\CarePlan\CarePlanUpdate::class, [
+        Livewire::test(\App\Livewire\CarePlan\CarePlanEdit::class, [
             'legalEntity' => \App\Models\LegalEntity::first(),
             'carePlan' => $draft,
         ])
             ->set('form.title', 'Updated Draft Plan')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION_NEW')
             ->call('save')
             ->assertHasNoErrors();
 
@@ -824,12 +518,11 @@ class CarePlanLifecycleTest extends TestCase
 
         // 4. Test Sign on Update Component
         $capturedPayload = null;
-        Livewire::test(\App\Livewire\CarePlan\CarePlanUpdate::class, [
+        Livewire::test(\App\Livewire\CarePlan\CarePlanEdit::class, [
             'legalEntity' => \App\Models\LegalEntity::first(),
             'carePlan' => $draft,
         ])
             ->set('form.title', 'Signed Updated Plan')
-            ->set('form.termsOfService', 'PROVIDING_CONDITION_SIGNED')
             ->set('form.knedp', '1.2.3.4')
             ->call('sign', base64_encode('key-container'), 'secret')
             ->assertHasNoErrors();
@@ -844,480 +537,6 @@ class CarePlanLifecycleTest extends TestCase
             'title' => 'Signed Updated Plan',
             'terms_of_service' => 'OUTPATIENT',
         ]);
-    }
-
-    public function test_init_medication_activity_form_sets_default_program_for_search(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Program Default Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'medication_request')
-            ->assertSet('selectedProgram', '1318eabc-1a1a-42f6-8450-61e11c19eede')
-            ->assertSet('activityForm.program', '1318eabc-1a1a-42f6-8450-61e11c19eede');
-    }
-
-    public function test_init_device_activity_form_leaves_program_empty(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Device Program Optional Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $this->fakeMedicalPrograms();
-
-        $component = Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan]);
-
-        $devicePrograms = $component->get('dictionaries')['medical_programs_device'] ?? [];
-        $this->assertNotEmpty($devicePrograms, 'Device medical programs must load even if an optional basic dictionary is missing');
-        $this->assertArrayHasKey('85953838-1834-4ed6-8bf4-3f83057380ec', $devicePrograms);
-
-        $component
-            ->call('initActivityForm', 'device_request')
-            ->assertSet('selectedProgram', '')
-            ->assertSet('activityForm.program', '')
-            ->assertSee(__('care-plan.without_medical_program'));
-    }
-
-    public function test_draft_activity_can_be_deleted(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Delete Draft Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'draft',
-            'kind' => 'medication_request',
-            'product_reference' => '008d4cbd-beb0-4e56-8b3a-5e472c54d93b',
-            'program' => '1318eabc-1a1a-42f6-8450-61e11c19eede',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('confirmDeleteActivity', $activity->id)
-            ->assertSet('confirmingActivityDeletion', true)
-            ->assertSet('activityToDelete', $activity->id)
-            ->call('deleteActivity', $activity->id)
-            ->assertSet('confirmingActivityDeletion', false)
-            ->assertSet('activityToDelete', null);
-
-        $this->assertDatabaseMissing('care_plan_activities', ['id' => $activity->id]);
-    }
-
-    public function test_scheduled_activity_cannot_be_deleted(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'No Delete Scheduled Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'scheduled',
-            'kind' => 'medication_request',
-            'product_reference' => '008d4cbd-beb0-4e56-8b3a-5e472c54d93b',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('deleteActivity', $activity->id);
-
-        $this->assertFhirActivityStored(['id' => $activity->id]);
-    }
-
-    public function test_edit_activity_sets_selected_program_for_program_change(): void
-    {
-        $this->actingAs($this->user);
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Edit Program Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $carePlan->id,
-            'author_id' => $this->employee->id,
-            'status' => 'draft',
-            'kind' => 'device_request',
-            'product_reference' => '0fa1e6cd-7066-4881-92a5-6d747a1128f7',
-            'program' => '85953838-1834-4ed6-8bf4-3f83057380ec',
-            'scheduled_period_start' => now()->format('Y-m-d'),
-            'scheduled_period_end' => now()->addWeek()->format('Y-m-d'),
-        ]);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('editActivity', $activity->id)
-            ->assertSet('selectedProgram', '85953838-1834-4ed6-8bf4-3f83057380ec')
-            ->set('selectedProgram', '3e56c84a-808c-46a9-94d1-df4a439a50d2')
-            ->assertSet('activityForm.product_reference', '');
-    }
-
-    public function test_open_medical_device_search_loads_program_catalog(): void
-    {
-        $this->actingAs($this->user);
-
-        $targetId = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-
-        $devices = [
-            [
-                'id' => '11111111-1111-1111-1111-111111111111',
-                'device_names' => [['name' => 'OneTouch Ultra']],
-                'model_number' => 'ULTRA',
-                'classification_types' => [['code' => '10001', 'name' => 'Глюкометр']],
-                'packaging' => ['packaging_count' => 1, 'packaging_type' => 'piece', 'packaging_unit' => 'piece'],
-                'program_devices' => [[
-                    'care_plan_activity_allowed' => true,
-                    'device_request_allowed' => true,
-                    'max_daily_count' => 5,
-                    'start_date' => '2024-07-01',
-                    'end_date' => null,
-                ]],
-            ],
-            [
-                'id' => $targetId,
-                'device_names' => [['name' => 'Accu-Chek Active тест-смужки']],
-                'model_number' => 'AC-TS',
-                'classification_types' => [['code' => '30221', 'name' => 'Тест-смужки']],
-                'packaging' => ['packaging_count' => 50, 'packaging_type' => 'box', 'packaging_unit' => 'piece'],
-                'program_devices' => [[
-                    'care_plan_activity_allowed' => true,
-                    'device_request_allowed' => true,
-                    'max_daily_count' => 5,
-                    'start_date' => '2024-07-01',
-                    'end_date' => null,
-                ]],
-            ],
-            [
-                'id' => '22222222-2222-2222-2222-222222222222',
-                'device_names' => [['name' => 'Blocked Device']],
-                'model_number' => 'BLOCKED',
-                'classification_types' => [['code' => '99999', 'name' => 'Blocked']],
-                'packaging' => ['packaging_count' => 1, 'packaging_type' => 'piece', 'packaging_unit' => 'piece'],
-                'program_devices' => [[
-                    'care_plan_activity_allowed' => false,
-                    'device_request_allowed' => true,
-                    'max_daily_count' => 1,
-                    'start_date' => '2024-07-01',
-                    'end_date' => null,
-                ]],
-            ],
-        ];
-
-        $response = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => $devices,
-                'paging' => [
-                    'page_number' => 1,
-                    'total_pages' => 1,
-                    'total_entries' => 2,
-                ],
-            ]))
-        );
-
-        $devicesById = collect($devices)->keyBy('id');
-
-        $this->mock(\App\Classes\eHealth\Api\DeviceDefinition::class, function ($mock) use ($response, $devicesById): void {
-            $mock->shouldReceive('getMany')->andReturn($response);
-            $mock->shouldReceive('getById')->andReturnUsing(function (string $id) use ($devicesById) {
-                $device = $devicesById->get($id);
-                if ($device === null) {
-                    return new \App\Classes\eHealth\EHealthResponse(
-                        new \GuzzleHttp\Psr7\Response(200, [], json_encode(['data' => []]))
-                    );
-                }
-
-                return new \App\Classes\eHealth\EHealthResponse(
-                    new \GuzzleHttp\Psr7\Response(200, [], json_encode(['data' => $device]))
-                );
-            });
-        });
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Device Search Catalog Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->set('selectedProgram', '85953838-1834-4ed6-8bf4-3f83057380ec')
-            ->call('openMedicalDeviceSearch')
-            ->assertSet('showMedicalDeviceSearchDrawer', true)
-            ->assertSet('deviceSearchTotalEntries', 2)
-            ->assertSee('Accu-Chek Active тест-смужки')
-            ->assertSee('OneTouch Ultra')
-            ->assertSee($targetId)
-            ->assertDontSee('Blocked Device')
-            ->set('searchQuery', 'Accu-Chek')
-            ->assertSet('deviceSearchTotalEntries', 1)
-            ->assertSee('Accu-Chek Active тест-смужки')
-            ->assertDontSee('OneTouch Ultra')
-            ->set('searchQuery', $targetId)
-            ->assertSet('deviceSearchTotalEntries', 1)
-            ->assertSet('searchResults.0.id', $targetId)
-            ->assertSee('Accu-Chek Active тест-смужки')
-            ->assertSee($targetId)
-            ->assertDontSee('OneTouch Ultra')
-            ->set('searchQuery', strtoupper($targetId))
-            ->assertSet('deviceSearchTotalEntries', 1)
-            ->assertSet('searchResults.0.id', $targetId)
-            ->assertSee('Accu-Chek Active тест-смужки')
-            ->set('searchQuery', '22222222-2222-2222-2222-222222222222')
-            ->assertSet('deviceSearchTotalEntries', 1)
-            ->assertSet('searchResults.0.id', '22222222-2222-2222-2222-222222222222')
-            ->assertSee('Blocked Device');
-    }
-
-    public function test_medical_device_search_looks_up_uuid_when_missing_from_program_catalog(): void
-    {
-        $this->actingAs($this->user);
-
-        $targetId = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-        $targetDevice = [
-            'id' => $targetId,
-            'device_names' => [['name' => 'Accu-Chek Active тест-смужки']],
-            'model_number' => 'AC-TS',
-            'classification_types' => [['code' => '30221', 'name' => 'Тест-смужки']],
-            'packaging' => ['packaging_count' => 50, 'packaging_type' => 'box', 'packaging_unit' => 'piece'],
-            'program_devices' => [[
-                'care_plan_activity_allowed' => true,
-                'device_request_allowed' => true,
-                'max_daily_count' => 5,
-                'start_date' => '2024-07-01',
-                'end_date' => null,
-            ]],
-        ];
-
-        $catalogResponse = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => [[
-                    'id' => '11111111-1111-1111-1111-111111111111',
-                    'device_names' => [['name' => 'OneTouch Ultra']],
-                    'model_number' => 'ULTRA',
-                    'classification_types' => [['code' => '10001', 'name' => 'Глюкометр']],
-                    'packaging' => ['packaging_count' => 1, 'packaging_type' => 'piece', 'packaging_unit' => 'piece'],
-                    'program_devices' => [[
-                        'care_plan_activity_allowed' => true,
-                        'device_request_allowed' => true,
-                        'max_daily_count' => 5,
-                        'start_date' => '2024-07-01',
-                        'end_date' => null,
-                    ]],
-                ]],
-                'paging' => [
-                    'page_number' => 1,
-                    'total_pages' => 1,
-                    'total_entries' => 1,
-                ],
-            ]))
-        );
-
-        $byIdResponse = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => $targetDevice,
-            ]))
-        );
-
-        $this->mock(\App\Classes\eHealth\Api\DeviceDefinition::class, function ($mock) use ($catalogResponse, $byIdResponse, $targetId): void {
-            $mock->shouldReceive('getMany')->andReturn($catalogResponse);
-            $mock->shouldReceive('getById')->with($targetId)->andReturn($byIdResponse);
-        });
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Device UUID Lookup Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->set('selectedProgram', '85953838-1834-4ed6-8bf4-3f83057380ec')
-            ->call('openMedicalDeviceSearch')
-            ->assertDontSee('Accu-Chek Active тест-смужки')
-            ->set('searchQuery', $targetId)
-            ->assertSet('deviceSearchTotalEntries', 1)
-            ->assertSet('searchResults.0.id', $targetId)
-            ->assertDontSee('OneTouch Ultra')
-            ->assertSee('Accu-Chek Active тест-смужки')
-            ->assertSee($targetId);
-    }
-
-    public function test_selecting_searched_device_opens_form_drawer(): void
-    {
-        $this->actingAs($this->user);
-
-        $targetId = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-        $devices = [
-            [
-                'id' => $targetId,
-                'device_names' => [['name' => 'Accu-Chek Active тест-смужки']],
-                'model_number' => 'AC-TS',
-                'classification_types' => [['code' => '30221', 'name' => 'Тест-смужки']],
-                'packaging' => ['packaging_count' => 50, 'packaging_type' => 'box', 'packaging_unit' => 'piece'],
-                'program_devices' => [[
-                    'care_plan_activity_allowed' => true,
-                    'device_request_allowed' => true,
-                    'max_daily_count' => 5,
-                    'start_date' => '2024-07-01',
-                    'end_date' => null,
-                ]],
-            ],
-        ];
-
-        $response = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => $devices,
-                'paging' => [
-                    'page_number' => 1,
-                    'total_pages' => 1,
-                    'total_entries' => 1,
-                ],
-            ]))
-        );
-
-        $this->mock(\App\Classes\eHealth\Api\DeviceDefinition::class, function ($mock) use ($response): void {
-            $mock->shouldReceive('getMany')->andReturn($response);
-            $mock->shouldReceive('getById')->andReturn($response);
-        });
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Select Device Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->call('openMedicalDeviceSearch')
-            ->call('selectSearchedDevice', $targetId)
-            ->assertSet('showMedicalDeviceSearchDrawer', false)
-            ->assertSet('showMedicalDeviceFormDrawer', true)
-            ->assertSet('activityForm.product_reference', $targetId)
-            ->assertSee('Accu-Chek Active тест-смужки');
-    }
-
-    public function test_selecting_searched_device_refetches_by_uuid_when_catalog_is_empty(): void
-    {
-        $this->actingAs($this->user);
-
-        $targetId = '0fa1e6cd-7066-4881-92a5-6d747a1128f7';
-        $targetDevice = [
-            'id' => $targetId,
-            'device_names' => [['name' => 'Accu-Chek Active тест-смужки']],
-            'model_number' => 'AC-TS',
-            'classification_types' => [['code' => '30221', 'name' => 'Тест-смужки']],
-            'packaging' => ['packaging_count' => 50, 'packaging_type' => 'box', 'packaging_unit' => 'piece'],
-            'program_devices' => [[
-                'care_plan_activity_allowed' => true,
-                'device_request_allowed' => true,
-                'max_daily_count' => 5,
-                'start_date' => '2024-07-01',
-                'end_date' => null,
-            ]],
-        ];
-
-        $emptyCatalog = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => [],
-                'paging' => [
-                    'page_number' => 1,
-                    'total_pages' => 1,
-                    'total_entries' => 0,
-                ],
-            ]))
-        );
-
-        $byIdResponse = new \App\Classes\eHealth\EHealthResponse(
-            new \GuzzleHttp\Psr7\Response(200, [], json_encode([
-                'data' => $targetDevice,
-            ]))
-        );
-
-        $this->mock(\App\Classes\eHealth\Api\DeviceDefinition::class, function ($mock) use ($emptyCatalog, $byIdResponse, $targetId): void {
-            $mock->shouldReceive('getMany')->andReturn($emptyCatalog);
-            $mock->shouldReceive('getById')->with($targetId)->andReturn($byIdResponse);
-        });
-
-        $carePlan = $this->createFhirCarePlan([
-            'uuid' => (string) Str::uuid(),
-            'person_id' => $this->person->id,
-            'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legal_entity_id,
-            'period_start' => now()->format('Y-m-d'),
-            'title' => 'Select Device Refetch Plan',
-            'status' => 'active',
-        ]);
-        $this->grantCarePlanWriteApproval($carePlan, $this->employee);
-
-        Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan])
-            ->call('initActivityForm', 'device_request')
-            ->call('selectSearchedDevice', $targetId)
-            ->assertSet('showMedicalDeviceSearchDrawer', false)
-            ->assertSet('showMedicalDeviceFormDrawer', true)
-            ->assertSet('activityForm.product_reference', $targetId)
-            ->assertSet('selectedProduct.id', $targetId)
-            ->assertSee('Accu-Chek Active тест-смужки');
     }
 
     public function test_device_activity_opens_request_form_with_patient_plan_and_activity_context(): void
@@ -1351,105 +570,9 @@ class CarePlanLifecycleTest extends TestCase
             'scheduled_period_end' => now()->addDays(30),
         ]);
 
-        $this->mock(\App\Classes\eHealth\Api\CarePlanActivity::class, function ($mock) use ($activity, $carePlan): void {
-            $mock->shouldReceive('getDetails')->once()->with($this->person->uuid, $carePlan->uuid, $activity->uuid)
-                ->andReturn(new \App\Classes\eHealth\EHealthResponse(new \GuzzleHttp\Psr7\Response(200, [], json_encode(['data' => ['id' => $activity->uuid]]))));
-        });
-
         Livewire::test(\App\Livewire\CarePlan\CarePlanShow::class, ['carePlan' => $carePlan->fresh()])
-            ->call('initReferralForm', $activity->id)
-            ->assertRedirect(route('persons.device-requests.create', [
-                'legalEntity' => legalEntity(), 'person' => $this->person,
-                'carePlan' => $carePlan->id, 'activity' => $activity->id,
-            ]));
-    }
-
-    public function test_device_request_form_resolves_local_context_ids_to_esoz_uuids(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $service->shouldReceive('carePlanContext')->once()
-            ->with($this->person, $plan->uuid, $activity->uuid)
-            ->andReturn(['detail' => ['quantity' => ['code' => 'piece']]]);
-
-        Livewire::withQueryParams(['carePlan' => $plan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $this->person])
-            ->assertOk()->assertHasNoErrors()
-            ->assertSet('carePlanUuid', $plan->uuid)
-            ->assertSet('activityUuid', $activity->uuid);
-    }
-
-    public function test_device_request_form_rejects_activity_from_another_plan(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $otherPlan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id, 'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legalEntityId,
-        ]);
-        $service->shouldNotReceive('carePlanContext');
-        $this->withoutExceptionHandling();
-        $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
-
-        Livewire::withQueryParams(['carePlan' => $otherPlan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $this->person]);
-    }
-
-    public function test_device_request_form_rejects_context_from_another_patient(): void
-    {
-        [$plan, $activity, $service] = $this->deviceRequestFormContext();
-        $otherPerson = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
-        $service->shouldNotReceive('carePlanContext');
-        $this->withoutExceptionHandling();
-        $this->expectException(\Symfony\Component\HttpKernel\Exception\NotFoundHttpException::class);
-
-        Livewire::withQueryParams(['carePlan' => $plan->id, 'activity' => $activity->id])
-            ->test(\App\Livewire\DeviceRequest\DeviceRequestForm::class, ['legalEntity' => legalEntity(), 'person' => $otherPerson]);
-    }
-
-    private function deviceRequestFormContext(): array
-    {
-        $this->actingAs($this->user);
-        \Illuminate\Support\Facades\Cache::put(\App\Services\Dictionary\Dictionaries\MedicalProgramDictionary::KEY, [], now()->addDay());
-        \Illuminate\Support\Facades\Cache::put(\App\Services\Dictionary\Dictionaries\MedicalProgramDictionary::KEY.':fresh', true, now()->addDay());
-        $this->mockBasicDictionaries(['device_unit' => ['piece' => 'Штука']]);
-        $plan = $this->createFhirCarePlan([
-            'person_id' => $this->person->id, 'author_id' => $this->employee->id,
-            'legal_entity_id' => $this->employee->legalEntityId, 'status' => 'active',
-        ]);
-        $activity = $this->createFhirCarePlanActivity([
-            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
-            'kind' => 'device_request', 'status' => 'scheduled',
-        ]);
-        $service = Mockery::mock(\App\Services\MedicalEvents\DeviceRequestLifecycleService::class);
-        $service->shouldReceive('authorizeAction')->andReturn($this->employee);
-        $service->shouldReceive('authMethods')->andReturn([]);
-        $service->shouldReceive('permittedTypes')->andReturn([]);
-        $this->instance(\App\Services\MedicalEvents\DeviceRequestLifecycleService::class, $service);
-
-        return [$plan, $activity, $service];
-    }
-
-    /**
-     * The medical programs dictionary is fetched from eHealth, so tests that assert on
-     * its contents have to supply it rather than depend on whatever the environment holds.
-     */
-    private function fakeMedicalPrograms(): void
-    {
-        $manager = \Mockery::mock(\App\Services\Dictionary\DictionaryManager::class)->makePartial();
-        $manager->shouldReceive('medicalPrograms')->andReturn(collect([
-            [
-                'id' => '1318eabc-1a1a-42f6-8450-61e11c19eede',
-                'name' => 'Доступні ліки',
-                'type' => 'MEDICATION',
-                'is_active' => true,
-            ],
-            [
-                'id' => '85953838-1834-4ed6-8bf4-3f83057380ec',
-                'name' => 'Медичні вироби',
-                'type' => 'DEVICE',
-                'is_active' => true,
-            ],
-        ]));
-
-        $this->instance(\App\Services\Dictionary\DictionaryManager::class, $manager);
+            ->assertSee(route('persons.device-requests.create', [
+                'legalEntity' => legalEntity(), 'person' => $this->person, 'activity' => $activity->id,
+            ]), false);
     }
 }

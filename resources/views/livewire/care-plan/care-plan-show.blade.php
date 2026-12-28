@@ -1,9 +1,10 @@
 @use(App\Enums\JobStatus)
+@use('App\Models\MedicalEvents\Sql\DeviceRequestRequest')
+@use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 @use(App\Models\CarePlan)
-@use(Carbon\CarbonImmutable)
 @use(Illuminate\Support\Facades\Lang)
-@use('App\Livewire\CarePlan\CarePlanShow')
 @use('App\Enums\CarePlanStatus')
+@use(App\Enums\CarePlanActivityKind)
 
 @assets
     <script src="{{ asset('js/print-sandboxed.js') }}"></script>
@@ -13,12 +14,12 @@
     :showLegacyMessages="false"
     :personId="$carePlan->person_id"
     :uuid="$carePlan->person?->uuid ?? null"
-    :patientFullName="$carePlan->person?->full_name ?? ''"
+    :patientFullName="$card->patientName ?? ''"
     :hideNavigation="true"
     :title="__('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)"
     :breadcrumbs="[
         ['label' => __('general.home') ?? 'Головна', 'url' => route('dashboard', [legalEntity()])],
-        ['label' => $carePlan->person?->full_name ?? __('care-plan.patient') ?? 'Пацієнт', 'url' => route('persons.care-plans', [legalEntity(), $carePlan->person_id])],
+        ['label' => $card->patientName ?? __('care-plan.patient') ?? 'Пацієнт', 'url' => route('persons.care-plans', [legalEntity(), $carePlan->person_id])],
         ['label' => __('care-plan.care_plan') . ' №' . ($carePlan->requisition ?? $carePlan->id)]
     ]"
 >
@@ -26,38 +27,26 @@
         <x-ehealth-marker scope="mixed" />
     </x-slot>
     <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
+    <livewire:service-request-request.service-request-request-submission
+        :person-id="$carePlan->personId"
+        :key="'service-request-request-submission-' . $carePlan->id"
+    />
+    @can('manageActivities', $carePlan)
+        <livewire:service-request-request.care-plan-service-request-request
+            :care-plan-id="$carePlan->id"
+            :key="'care-plan-service-request-request-' . $carePlan->id"
+        />
+    @endcan
 
     <x-slot name="headerActions"></x-slot>
 
     <div
         class="shift-content mt-6 pl-4"
-        data-livewire-background-actions="checkPlanSubmissionStatus checkApprovalJobStatus checkPlanSyncStatus checkSmsResendStatus event:care-plan-approvals-changed event:submission-processed event:submission-rejected event:care-plan-submission-status-updated"
+        data-livewire-background-actions="checkPlanSubmissionStatus checkPlanSyncStatus event:care-plan-approvals-changed event:submission-processed event:submission-rejected event:care-plan-submission-status-updated"
         x-data="{
             activeTab: 'info',
-            openDropdown: false,
-            showServiceDrawer: @entangle('showServiceDrawer'),
-            showServiceSearchDrawer: @entangle('showServiceSearchDrawer'),
-            showMedicationDrawer: @entangle('showMedicationDrawer'),
-            showMedicationSearchDrawer: @entangle('showMedicationSearchDrawer'),
-            showMedicationFormDrawer: @entangle('showMedicationFormDrawer'),
-            showMedicalDeviceDrawer: @entangle('showMedicalDeviceDrawer'),
-            showMedicalDeviceSearchDrawer: @entangle('showMedicalDeviceSearchDrawer'),
-            showMedicalDeviceFormDrawer: @entangle('showMedicalDeviceFormDrawer'),
-            showReferralDrawer: @entangle('showReferralDrawer').live,
-            showEPrescriptionDrawer: @entangle('showEPrescriptionDrawer').live
+            openDropdown: false
          }"
-        @close-drawers.window="
-            showServiceDrawer = false;
-            showServiceSearchDrawer = false;
-            showMedicationDrawer = false;
-            showMedicationSearchDrawer = false;
-            showMedicationFormDrawer = false;
-            showMedicalDeviceDrawer = false;
-            showMedicalDeviceSearchDrawer = false;
-            showMedicalDeviceFormDrawer = false;
-            showReferralDrawer = false;
-            showEPrescriptionDrawer = false;
-        "
         wire:key="care-plan-show-container"
     >
         <div class="w-full max-w-screen-xl">
@@ -77,20 +66,6 @@
                     {{ $carePlan->status === CarePlanStatus::DRAFT->value ? __('care-plan.draft_backfill_required') : __('care-plan.full_sync_required') }}
                 </p>
             @endif
-
-            @php
-                $status = is_array($carePlan->status) ? ($carePlan->status['coding'][0]['code'] ?? ($carePlan->status['text'] ?? '')) : $carePlan->status;
-                $statusEnum = CarePlanStatus::fromStored($status);
-
-                $categoryLabel = $carePlan->categoryConcept?->text;
-                if (!$categoryLabel) {
-                    $categoryCode = is_array($carePlan->category) ? ($carePlan->category['coding'][0]['code'] ?? ($carePlan->category['text'] ?? '')) : $carePlan->category;
-                    $categoryLabel = $dictionaries['care_plan_categories'][$categoryCode] ?? $categoryCode;
-                }
-
-                $intent = 'order'; // In eHealth plans always have intent 'order'
-                $tos = is_array($carePlan->terms_of_service) ? ($carePlan->terms_of_service['coding'][0]['code'] ?? ($carePlan->terms_of_service['text'] ?? '')) : $carePlan->terms_of_service;
-            @endphp
 
             <!-- Tabs Navigation -->
             <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -122,7 +97,7 @@
                         <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
                     @endif
 
-                    @if ($this->canManageActivities && in_array(strtolower((string) $status), [CarePlanStatus::ACTIVE->value, 'new', 'pending']))
+                    @if ($this->canManageActivities && in_array($card->status, [CarePlanStatus::ACTIVE, CarePlanStatus::PENDING], true))
                         <div class="relative">
                             <x-buttons.create @click="openDropdown = ! openDropdown" @click.away="openDropdown = false">
                                 {{ __('care-plan.new_prescription') }}
@@ -137,33 +112,24 @@
                                 <div class="py-1" role="none">
                                     <button
                                         type="button"
-                                        @click="
-                                            openDropdown = false;
-                                            showServiceDrawer = true;
-                                        "
-                                        wire:click="initActivityForm('service_request')"
+                                        @click="openDropdown = false"
+                                        wire:click="$dispatch('create-care-plan-service-activity')"
                                         class="block w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-600"
                                     >
                                         {{ __('care-plan.service_prescription') }}
                                     </button>
                                     <button
                                         type="button"
-                                        @click="
-                                            openDropdown = false;
-                                            showMedicationDrawer = true;
-                                        "
-                                        wire:click="initActivityForm('medication_request')"
+                                        @click="openDropdown = false"
+                                        wire:click="$dispatch('create-care-plan-medication-activity')"
                                         class="block w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-600"
                                     >
                                         {{ __('care-plan.medication_prescription') }}
                                     </button>
                                     <button
                                         type="button"
-                                        @click="
-                                            openDropdown = false;
-                                            showMedicalDeviceDrawer = true;
-                                        "
-                                        wire:click="initActivityForm('device_request')"
+                                        @click="openDropdown = false"
+                                        wire:click="$dispatch('create-care-plan-device-activity')"
                                         class="block w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-600"
                                     >
                                         {{ __('care-plan.medical_device_prescription') }}
@@ -187,7 +153,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
+                                    value="{{ $card->authorName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label"> {{ __('care-plan.author') ?? 'Автор' }} </label>
@@ -196,7 +162,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->author?->party?->full_name ?? '-' }}"
+                                    value="{{ $card->authorName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label"> {{ __('care-plan.managing_doctor') ?? 'Керуючий лікар' }} </label>
@@ -215,7 +181,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->person?->full_name ?? '-' }}"
+                                    value="{{ $card->patientName ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -227,7 +193,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ $carePlan->medical_number ?? ($carePlan->encounter_id ? (string)$carePlan->encounter_id : '-') }}"
+                                    value="{{ $card->encounterId ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label">
@@ -248,7 +214,7 @@
                                 <input
                                     type="text"
                                     class="peer input font-mono text-sm"
-                                    value="{{ $carePlan->uuid ?? '-' }}"
+                                    value="{{ $card->uuid ?? '-' }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -258,11 +224,11 @@
 
                             <div class="form-group group flex items-center">
                                 <div class="mt-2.5">
-                                    <span class="{{ $statusEnum === CarePlanStatus::DRAFT ? 'badge-red' : $statusEnum->color() }}">
-                                        {{ CarePlanStatus::labelFor($status) }}
+                                    <span class="{{ $card->status === CarePlanStatus::DRAFT ? 'badge-red' : $card->status->color() }}">
+                                        {{ $card->statusLabel }}
                                     </span>
                                 </div>
-                                <label class="label" title="{{ ($statusEnum !== CarePlanStatus::DRAFT) ? __('ehealth-marking.label') : '' }}">
+                                <label class="label" title="{{ $card->status !== CarePlanStatus::DRAFT ? __('ehealth-marking.label') : '' }}">
                                     {{ __('care-plan.status_in_ehealth') }}
                                 </label>
                             </div>
@@ -270,14 +236,14 @@
 
                         <div class="form-row-2 mt-5">
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $categoryLabel ?: '-' }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->category ?? '-' }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('care-plan.category') }}
                                 </label>
                             </div>
 
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $carePlan->title }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->title }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('care-plan.name_care_plan') }}
                                 </label>
@@ -289,7 +255,7 @@
                                 <input
                                     type="text"
                                     class="peer input"
-                                    value="{{ __('care-plan.assignment') ?? $intent }}"
+                                    value="{{ __('care-plan.assignment') }}"
                                     readonly
                                 />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
@@ -297,19 +263,8 @@
                                 </label>
                             </div>
 
-                            @php
-                                $tosUpper = strtoupper((string) ($tos ?? ''));
-                                $tosMap = [
-                                    'OUTPATIENT' => 'Амбулаторно',
-                                    'INPATIENT' => 'Стаціонарно',
-                                    'FIELD' => 'За місцем перебування пацієнта',
-                                    'COMMUNITY' => 'За місцем проживання/перебування',
-                                ];
-                                $tosLabel = $tosMap[$tosUpper] ?? ($carePlan->care_provision_conditions ?? $tos ?? '-');
-                            @endphp
-
                             <div class="form-group group">
-                                <input type="text" class="peer input" value="{{ $tosLabel }}" readonly />
+                                <input type="text" class="peer input" value="{{ $card->termsOfService ?? '-' }}" readonly />
                                 <label class="label" title="{{ __('ehealth-marking.label') }}">
                                     {{ __('forms.providing_condition') ?? __('care-plan.terms_of_service') }}
                                 </label>
@@ -322,7 +277,7 @@
                                     <input
                                         type="text"
                                         class="datepicker-input with-leading-icon peer input"
-                                        value="{{ $carePlan->period_start?->format(config('app.date_format') ?? 'd.m.Y') ?? '-' }}"
+                                        value="{{ $card->periodStart ?? '-' }}"
                                         readonly
                                     />
                                     <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
@@ -336,7 +291,7 @@
                                     <input
                                         type="text"
                                         class="datepicker-input with-leading-icon peer input"
-                                        value="{{ $carePlan->period_end ? $carePlan->period_end->format(config('app.date_format') ?? 'd.m.Y') : __('care-plan.no_end_date') }}"
+                                        value="{{ $card->periodEnd ?? __('care-plan.no_end_date') }}"
                                         readonly
                                     />
                                     <label class="wrapped-label" title="{{ __('ehealth-marking.label') }}">
@@ -348,8 +303,8 @@
                     </div>
                 </fieldset>
 
-                @if ($remotePlanDetails)
-                    @include('livewire.care-plan.remote-details', ['record' => $remotePlanDetails])
+                @if ($this->remoteDetails !== null)
+                    @include('livewire.care-plan.remote-details', ['record' => $this->remoteDetails])
                 @endif
 
                 {{-- Condition/Diagnosis --}}
@@ -363,21 +318,10 @@
                         ]"
                         class="mt-4"
                     >
-                        @forelse ($carePlan->addresses ?? [] as $address)
-                            @php
-                                $condId = is_array($address['reference'] ?? null) ? ($address['reference']['identifier']['value'] ?? null) : ($address['reference'] ?? null);
-                                if (str_contains($condId ?? '', '/')) {
-                                    $condId = last(explode('/', $condId));
-                                }
-                                $condition = $addressConditions->get($condId);
-                            @endphp
+                        @forelse ($this->diagnoses as $record)
                             <tr>
-                                <td>
-                                    {{ $condition?->onsetDate ? CarbonImmutable::parse($condition->onsetDate)->format('d.m.Y') : '-' }}
-                                </td>
-                                <td class="index-table-td-primary">
-                                    {{ $condition?->code?->text ?: ($condition?->code?->coding->first()?->code ?? ($address['text'] ?? data_get($address, 'coding.0.code', '-'))) }}
-                                </td>
+                                <td>{{ $record['date'] }}</td>
+                                <td class="index-table-td-primary">{{ $record['name'] }}</td>
                             </tr>
                         @empty
                             <tr>
@@ -394,11 +338,6 @@
                     <legend class="legend">{{ __('care-plan.supporting_information') }}</legend>
 
                     <div class="mt-4 space-y-8">
-                        @php
-                            $episodes = $carePlan->supporting_info['episodes'] ?? [];
-                            $medical_records = $carePlan->supporting_info['medical_records'] ?? [];
-                        @endphp
-
                         <div class="space-y-3">
                             <div class="text-sm font-semibold text-gray-700 dark:text-gray-300">
                                 {{ __('care-plan.episodes') ?? 'Епізоди' }}
@@ -410,14 +349,10 @@
                                 ]"
                                 class="overflow-x-auto"
                             >
-                                @forelse ($episodes as $item)
-                                    @php
-                                        $ref = $item['name'] ?? ($item['reference'] ?? ($item['uuid'] ?? '-'));
-                                        $date = $item['date'] ?? '—';
-                                    @endphp
+                                @forelse ($this->episodes as $record)
                                     <tr>
-                                        <td>{{ $date }}</td>
-                                        <td class="index-table-td-primary">{{ $ref }}</td>
+                                        <td>{{ $record['date'] }}</td>
+                                        <td class="index-table-td-primary">{{ $record['name'] }}</td>
                                     </tr>
                                 @empty
                                     <tr>
@@ -440,14 +375,10 @@
                                 ]"
                                 class="overflow-x-auto"
                             >
-                                @forelse ($medical_records as $item)
-                                    @php
-                                        $ref = $item['name'] ?? ($item['reference'] ?? ($item['uuid'] ?? '-'));
-                                        $date = $item['date'] ?? CarbonImmutable::now()->format('d.m.Y');
-                                    @endphp
+                                @forelse ($this->medicalRecords as $record)
                                     <tr>
-                                        <td>{{ $date }}</td>
-                                        <td class="index-table-td-primary">{{ $ref }}</td>
+                                        <td>{{ $record['date'] }}</td>
+                                        <td class="index-table-td-primary">{{ $record['name'] }}</td>
                                     </tr>
                                 @empty
                                     <tr>
@@ -470,7 +401,7 @@
                             {{ __('care-plan.extended_description') }}
                         </label>
                         <div class="min-h-[90px] rounded-lg border border-gray-100 bg-gray-50 p-4 text-sm whitespace-pre-line text-gray-700 dark:border-gray-600 dark:bg-gray-700/50 dark:text-gray-300">
-                            {{ $carePlan->description ?: __('care-plan.no_description') }}
+                            {{ $card->description ?: __('care-plan.no_description') }}
                         </div>
                     </div>
 
@@ -479,34 +410,24 @@
                             {{ __('care-plan.notes') }}
                         </label>
                         <div class="min-h-[90px] rounded-lg border border-gray-100 bg-gray-50 p-4 text-sm whitespace-pre-line text-gray-700 dark:border-gray-600 dark:bg-gray-700/50 dark:text-gray-300">
-                            {{ $carePlan->note ?: __('care-plan.no_notes') }}
+                            {{ $card->note ?: __('care-plan.no_notes') }}
                         </div>
                     </div>
                 </fieldset>
 
                 <div
                     class="mb-6"
-                    @if (in_array($planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true) || in_array($inpatientApprovalStatus, ['queued', 'pending'], true)) wire:poll.3s="checkPlanSubmissionStatus" @endif
+                    @if (in_array($planSubmission['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true)) wire:poll.3s="checkPlanSubmissionStatus" @endif
                 >
                     <livewire:components.submission-status
                         :record-type="CarePlan::class"
                         :record-id="$carePlan->id"
-                        :record-status-label="CarePlanStatus::labelFor($carePlan->status)"
-                        :edit-url="$this->canSignPlan && auth()->user()->can('update', $carePlan) ? route('care-plans.edit', [legalEntity(), $carePlan->id]) : null"
+                        :record-status-label="$card->statusLabel"
                         :key="'plan-submission-' . $carePlan->id . '-' . ($planSubmission['status'] ?? 'draft')"
                     />
                 </div>
 
                 {{-- Approvals --}}
-                @if (in_array($inpatientApprovalStatus, ['queued', 'pending'], true))
-                    <p class="mb-4 text-sm text-gray-600 dark:text-gray-300" role="status">
-                        {{ __('care-plan.inpatient_access_processing') }}
-                    </p>
-                @elseif ($inpatientApprovalStatus === 'failed')
-                    <p class="mb-4 text-sm text-red-600 dark:text-red-400" role="alert">
-                        {{ __('care-plan.inpatient_access_failed') }}
-                    </p>
-                @endif
                 @if ($this->isInpatientPlanOfCurrentOrganization && $carePlan->status === CarePlanStatus::PENDING->value)
                     <p class="mb-4 text-sm text-gray-600 dark:text-gray-300" role="status">
                         {{ __('care-plan.inpatient_registered') }}
@@ -532,52 +453,41 @@
                     <div class="flex flex-wrap items-center gap-4">
                         @if ($this->canSignPlan)
                             @can('update', $carePlan)
-                                <button
-                                    type="button"
-                                    class="button-primary-outline flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
-                                    disabled
+                                <a
+                                    href="{{ route('care-plans.edit', [legalEntity(), $carePlan->id]) }}"
+                                    class="button-primary-outline"
+                                    wire:navigate
                                 >
-                                    @icon('archive', 'w-4 h-4')
-                                    <span>{{ __('forms.save') }}</span>
-                                </button>
+                                    {{ __('care-plan.edit_care_plan') }}
+                                </a>
                             @endcan
-
-                            <button
-                                type="button"
-                                class="button-primary-outline"
-                                @click="$wire.openSignatureModal('sign_plan')"
-                            >
-                                {{ __('care-plan.sign_and_send_plan') }}
-                            </button>
                         @elseif ($this->canRequestInpatientAccess)
                             <button
                                 type="button"
                                 class="button-primary"
-                                wire:click="openMethodSelectionModal"
-                                wire:loading.attr="disabled"
-                                wire:target="openMethodSelectionModal"
+                                wire:click="$dispatch('request-care-plan-approval')"
                             >
-                                {{ __($inpatientApprovalStatus === 'failed' ? 'care-plan.inpatient_retry_access' : 'care-plan.inpatient_get_access') }}
+                                {{ __('care-plan.inpatient_get_access') }}
                             </button>
                         @elseif ($this->canRequestPatientApproval)
-                            <button type="button" class="button-primary" wire:click="openMethodSelectionModal">
+                            <button type="button" class="button-primary" wire:click="$dispatch('request-care-plan-approval')">
                                 {{ __('care-plan.activate_plan_patient_approval') }}
                             </button>
                         @endif
-                        @if ($this->canCancelPlan)
+                        @can('cancel', $carePlan)
                             <button
                                 type="button"
                                 class="button-primary-outline-red"
-                                @click="$wire.openSignatureModal('cancel')"
+                                wire:click="$dispatch('cancel-care-plan')"
                             >
                                 {{ __('care-plan.cancel_care_plan') }}
                             </button>
-                        @endif
-                        @if ($this->canCompletePlan)
-                            <button type="button" class="button-primary" @click="$wire.openSignatureModal('complete')">
+                        @endcan
+                        @can('complete', $carePlan)
+                            <button type="button" class="button-primary" wire:click="$dispatch('complete-care-plan')">
                                 {{ __('care-plan.complete_care_plan') }}
                             </button>
-                        @endif
+                        @endcan
                     </div>
                 </div>
             </div>
@@ -619,13 +529,9 @@
                                     </div>
                                 </td>
                                 <td>
-                                    @if (is_array($activity->quantity))
-                                        {{ $activity->quantity['value'] ?? '-' }} {{ $activity->quantity['unit'] ?? '' }}
-                                    @else
-                                        {{ $activity->quantity ?? '-' }}
-                                    @endif
+                                    {{ $activity->plannedQuantity() ?? '-' }}
                                 </td>
-                                <td>{{ $activity->scheduled_period_start?->format('d.m.Y') }}</td>
+                                <td>{{ $activity->localPeriod()['start']?->format('d.m.Y') }}</td>
                                 <td>
                                     @php
                                         $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
@@ -695,7 +601,13 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="editActivity({{ $activity->id }})"
+                                                    @if ($activity->resolvedKind() === CarePlanActivityKind::SERVICE_REQUEST->value)
+                                                        wire:click="$dispatch('edit-care-plan-service-activity', { activityId: {{ $activity->id }} })"
+                                                    @elseif ($activity->resolvedKind() === CarePlanActivityKind::MEDICATION_REQUEST->value)
+                                                        wire:click="$dispatch('edit-care-plan-medication-activity', { activityId: {{ $activity->id }} })"
+                                                    @else
+                                                        wire:click="$dispatch('edit-care-plan-device-activity', { activityId: {{ $activity->id }} })"
+                                                    @endif
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('edit', 'w-5 h-5 text-gray-500')
@@ -704,7 +616,7 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="openSignatureModal('sign_activity', {{ $activity->id }})"
+                                                    wire:click="$dispatch('sign-care-plan-activity', { activityId: {{ $activity->id }} })"
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('check', 'w-5 h-5 text-gray-500')
@@ -713,7 +625,7 @@
                                                 <button
                                                     type="button"
                                                     @click="close()"
-                                                    wire:click="confirmDeleteActivity({{ $activity->id }})"
+                                                    wire:click="$dispatch('delete-care-plan-activity', { activityId: {{ $activity->id }} })"
                                                     class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                 >
                                                     @icon('trash', 'w-5 h-5 text-gray-500')
@@ -721,31 +633,25 @@
                                                 </button>
                                             @elseif ($this->canManageActivities && in_array(strtoupper($activityStatus), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
                                                 @if ($resolvedKind === 'medication_request')
-                                                    <button
-                                                        type="button"
-                                                        @click="
-                                                            close();
-                                                            activeTab = 'activities';
-                                                        "
-                                                        wire:click="initEPrescriptionForm({{ $activity->id }})"
-                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                    >
-                                                        @icon('check', 'w-5 h-5 text-gray-500')
-                                                        {{ __('care-plan.issue_eprescription') }}
-                                                    </button>
+                                                    @can('create', [MedicationRequestRequest::class, legalEntity()])
+                                                        <a
+                                                            href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                                                            class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                        >
+                                                            @icon('check', 'w-5 h-5 text-gray-500')
+                                                            {{ __('care-plan.issue_eprescription') }}
+                                                        </a>
+                                                    @endcan
                                                 @elseif ($resolvedKind === 'device_request')
-                                                    <button
-                                                        type="button"
-                                                        @click="
-                                                            close();
-                                                            activeTab = 'activities';
-                                                        "
-                                                        wire:click="initReferralForm({{ $activity->id }})"
-                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                    >
-                                                        @icon('check', 'w-5 h-5 text-gray-500')
-                                                        {{ __('care-plan.issue_device_eprescription') }}
-                                                    </button>
+                                                    @can('create', DeviceRequestRequest::class)
+                                                        <a
+                                                            href="{{ route('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
+                                                            class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                        >
+                                                            @icon('check', 'w-5 h-5 text-gray-500')
+                                                            {{ __('care-plan.issue_device_eprescription') }}
+                                                        </a>
+                                                    @endcan
                                                 @elseif ($resolvedKind === 'service_request')
                                                     <button
                                                         type="button"
@@ -753,31 +659,33 @@
                                                             close();
                                                             activeTab = 'activities';
                                                         "
-                                                        wire:click="initReferralForm({{ $activity->id }})"
+                                                        wire:click="$dispatch('issue-care-plan-service-request', { activityId: {{ $activity->id }} })"
                                                         class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
                                                     >
                                                         @icon('check', 'w-5 h-5 text-gray-500')
                                                         {{ __('care-plan.create_referral') }}
                                                     </button>
                                                 @endif
-                                                <button
-                                                    type="button"
-                                                    @click="close()"
-                                                    wire:click="openSignatureModal('cancel_activity', {{ $activity->id }})"
-                                                    class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                >
-                                                    @icon('close', 'w-5 h-5 text-gray-500')
-                                                    {{ __('care-plan.cancel_activity') }}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    @click="close()"
-                                                    wire:click="openSignatureModal('complete_activity', {{ $activity->id }})"
-                                                    class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
-                                                >
-                                                    @icon('check-circle', 'w-5 h-5 text-gray-500')
-                                                    {{ __('care-plan.complete_activity') }}
-                                                </button>
+                                                @if ($activity->isOpenForRequests())
+                                                    <button
+                                                        type="button"
+                                                        @click="close()"
+                                                        wire:click="$dispatch('cancel-care-plan-activity', { activityId: {{ $activity->id }} })"
+                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                    >
+                                                        @icon('close', 'w-5 h-5 text-gray-500')
+                                                        {{ __('care-plan.cancel_activity') }}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        @click="close()"
+                                                        wire:click="$dispatch('complete-care-plan-activity', { activityId: {{ $activity->id }} })"
+                                                        class="flex w-full cursor-pointer items-center gap-2 px-4 py-2.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-600"
+                                                    >
+                                                        @icon('check-circle', 'w-5 h-5 text-gray-500')
+                                                        {{ __('care-plan.complete_activity') }}
+                                                    </button>
+                                                @endif
                                             @endif
                                         </div>
                                     </div>
@@ -806,44 +714,52 @@
             </div>
         </div>
 
-        @if ($actionType === 'cancel')
-            @include('livewire.care-plan.parts.modals.cancel-care-plan-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete')
-            @include('livewire.care-plan.parts.modals.complete-care-plan-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'cancel_activity')
-            @include('livewire.care-plan.parts.modals.cancel-activity-modal', ['method' => 'sign'])
-        @elseif ($actionType === 'complete_activity')
-            @include('livewire.care-plan.parts.modals.complete-activity-modal', ['method' => 'sign'])
-        @elseif (in_array($actionType, ['cancel_referral', 'recall_referral'], true))
-            <x-signature-modal method="sign">
-                <x-slot:customFields>
-                    <x-referral-status-fields
-                        reason-model="statusReason"
-                        letter-model="referralExplanatoryLetter"
-                        :reasons="$this->statusReasons"
-                    />
-                </x-slot:customFields>
-            </x-signature-modal>
-        @else
-            @include('components.signature-modal', ['method' => 'sign'])
-        @endif
+        @can('manage', $carePlan)
+            <livewire:care-plan.care-plan-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.care-plan-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-completion-' . $carePlan->id"
+            />
+        @endcan
 
-        @if ($isPolling)
-            <div wire:poll.3s.keep-alive="checkApprovalJobStatus" class="hidden"></div>
-        @endif
+        @can('manageActivities', $carePlan)
+            <livewire:care-plan.activity.care-plan-service-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-service-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-medication-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-medication-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-device-activity
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-device-activity-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-submission
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-submission-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-deletion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-deletion-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-cancellation
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-cancellation-' . $carePlan->id"
+            />
+            <livewire:care-plan.activity.care-plan-activity-completion
+                :care-plan-id="$carePlan->id"
+                :key="'care-plan-activity-completion-' . $carePlan->id"
+            />
+        @endcan
 
         @if ($planSyncBatchId !== null)
             <div wire:poll.3s="checkPlanSyncStatus" role="status" class="text-sm">
                 {{ __('care-plan.sync_processing') }}
             </div>
-        @endif
-
-        @if ($showAuthModal)
-            @include('livewire.care-plan.modals.authentication')
-        @endif
-
-        @if ($showMethodSelectionModal)
-            @include('livewire.care-plan.modals.method-selection')
         @endif
 
         <x-confirmation-modal wire:model.live="showActivationPrompt">
@@ -859,44 +775,5 @@
             </x-slot>
         </x-confirmation-modal>
 
-        {{-- Drawers --}}
-        @include('livewire.care-plan.parts.modals.services-drawer')
-        @include('livewire.care-plan.parts.modals.service-search-drawer')
-        @include('livewire.care-plan.parts.modals.medications-drawer')
-        @include('livewire.care-plan.parts.modals.medication-search-drawer')
-        @include('livewire.care-plan.parts.modals.medication-form-drawer')
-        @include('livewire.care-plan.parts.modals.medical-devices-drawer')
-        @include('livewire.care-plan.parts.modals.medical-device-search-drawer')
-        @include('livewire.care-plan.parts.modals.medical-device-form-drawer')
-        @include('livewire.care-plan.parts.modals.referral-form-drawer')
-        @include('livewire.care-plan.parts.modals.eprescription-form-drawer')
-
-        <x-confirmation-modal wire:model.live="confirmingActivityDeletion">
-            <x-slot name="title">{{ __('care-plan.confirm_delete_activity_title') }}</x-slot>
-
-            <x-slot name="content">{{ __('care-plan.confirm_delete_activity') }}</x-slot>
-
-            <x-slot name="footer">
-                <button
-                    type="button"
-                    class="button-minor"
-                    wire:click="cancelDeleteActivity"
-                    wire:loading.attr="disabled"
-                >
-                    {{ __('forms.cancel') }}
-                </button>
-
-                @if ($activityToDelete)
-                    <button
-                        type="button"
-                        class="button-danger ms-3"
-                        wire:click="deleteActivity({{ $activityToDelete }})"
-                        wire:loading.attr="disabled"
-                    >
-                        {{ __('forms.delete') }}
-                    </button>
-                @endif
-            </x-slot>
-        </x-confirmation-modal>
     </div>
 </x-layouts.patient>

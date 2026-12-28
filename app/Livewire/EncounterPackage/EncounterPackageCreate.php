@@ -10,7 +10,6 @@ use App\Enums\Episode\Status;
 use App\Enums\Person\EncounterStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
-use App\Livewire\EncounterPackage\Concerns\ManagesIncomingReferralSelection;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
@@ -29,7 +28,6 @@ use Throwable;
 class EncounterPackageCreate extends EncounterPackageComponent
 {
     use EnsuresEntityExists;
-    use ManagesIncomingReferralSelection;
 
     private EncounterPackageBuilder $packageBuilder;
 
@@ -157,7 +155,7 @@ class EncounterPackageCreate extends EncounterPackageComponent
             // Validating from the component runs every form of the package and collects their errors in one pass
             $this->refreshDeviceRequestQuantities();
             $validatedData = $this->validate();
-            $this->resolveAllReferrals($validatedData, requirePreparation: true);
+            $this->resolveAllReferrals($validatedData, mustBeInWork: true);
         } catch (ValidationException $exception) {
             Session::flash('error', $exception->validator->errors()->first());
             $this->setErrorBag($exception->validator->getMessageBag());

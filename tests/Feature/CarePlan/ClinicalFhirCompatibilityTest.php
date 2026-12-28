@@ -4,28 +4,33 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
+use App\Dto\MedicationRequestRequest\Model as MedicationRequestData;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
-use App\Repositories\CarePlanRepository;
-use App\Repositories\CarePlanActivityRepository;
-use App\Repositories\MedicalEvents\MedicationRequestRepository;
-use App\Repositories\MedicalEvents\ServiceRequestRequestRepository;
-use App\Services\MedicalEvents\Mappers\MedicationRequestMapper;
+use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Tests\Concerns\CreatesFhirCarePlans;
+use Tests\Concerns\BuildsMedicationRequestResponses;
+use Tests\Concerns\StoresServiceRequests;
 use Tests\TestCase;
 
 class ClinicalFhirCompatibilityTest extends TestCase
 {
+    use CreatesFhirCarePlans;
+    use BuildsMedicationRequestResponses;
     use DatabaseTransactions;
+    use StoresServiceRequests;
 
     public function test_plan_activities_prescriptions_and_referrals_preserve_shared_primitives(): void
     {
         Http::preventStrayRequests();
-        $native = $this->fixture('medication-request-detail.json');
+        $native = $this->medicationRequestResource();
         $person = Person::create(['uuid' => $native['person']['id'], 'birth_date' => '1990-01-01', 'gender' => 'MALE']);
         $typeId = DB::table('legal_entity_types')->where('name', 'PRIMARY_CARE')->value('id')
             ?? DB::table('legal_entity_types')->insertGetId(['name' => 'PRIMARY_CARE']);
@@ -34,42 +39,51 @@ class ClinicalFhirCompatibilityTest extends TestCase
         $planResource = $this->fixture('CarePlan/plan.json');
         $planResource['id'] = $native['based_on'][0]['identifier']['value'];
         $planResource['period']['end'] = '2026-11-01T21:59:59.123456Z';
-        $plan = app(CarePlanRepository::class)->storeResource($planResource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($planResource, $person->id, $legalEntity->id);
         $activityResource = $this->fixture('CarePlan/activity.json');
         $activityResource['id'] = $native['based_on'][1]['identifier']['value'];
         $activityResource['carePlan']['identifier']['value'] = $plan->uuid;
         $activityResource['detail']['productReference']['identifier']['value'] = $native['medication_info']['medication_id'];
-        $activity = app(CarePlanActivityRepository::class)->storeResource($activityResource, $plan);
-        $medications = app(MedicationRequestRepository::class);
-        $request = $medications->importDetails($native, $person->id, MedicationRequestRequest::TYPE_REQUEST);
-        $medications->assertActivityBasis($plan, $activity, ['medication_id' => $native['medication_info']['medication_id']]);
-        $this->assertSame($activity->id, $medications->findActivity($activity->uuid, $person->id, $plan->id, $legalEntity->id)?->id);
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id, $plan->id + 1, $legalEntity->id));
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id + 1, $plan->id, $legalEntity->id));
-        $this->assertNull($medications->findActivity($activity->uuid, $person->id, $plan->id, $legalEntity->id + 1));
+        $activity = $this->storeCarePlanActivity($activityResource, $plan);
+        $prescription = objectMapper()->map(new MedicationRequestDetails($native), MedicationRequestData::class);
+        Repository::medicationRequest()->syncMany([$prescription], $person, MedicationRequestRequest::TYPE_REQUEST);
+        $relations = ['references.type.coding', 'dosageInstructions', 'period', 'category.coding'];
+        $request = MedicationRequestRequest::with($relations)->whereUuid($native['id'])->sole();
 
         $referralResource = $this->fixture('ServiceRequest/resource.json');
         $serviceActivity = $activityResource;
         $serviceActivity['id'] = (string) Str::uuid();
         $serviceActivity['detail']['kind'] = 'service_request';
         $serviceActivity['detail']['productReference'] = $referralResource['code'];
-        app(CarePlanActivityRepository::class)->storeResource($serviceActivity, $plan);
+        $this->storeCarePlanActivity($serviceActivity, $plan);
         $referralResource['basedOn'] = [$activityResource['carePlan'], [
             'identifier' => ['value' => $serviceActivity['id'], 'type' => ['coding' => [['system' => 'eHealth/resources', 'code' => 'activity']]]],
         ]];
-        $referrals = app(ServiceRequestRequestRepository::class);
-        $referral = $referrals->storeResource($referralResource, $person->id);
+        $referral = $this->storeServiceRequestResource($referralResource, $person->id);
 
         // Reimporting any owner must not mutate another module's references or periods.
-        $medications->storeResource($medications->getResource($request), $person->id);
-        $referrals->storeResource($referralResource, $person->id);
-        app(CarePlanRepository::class)->storeResource($planResource, $person->id, $legalEntity->id);
-        $expectedMedication = (new MedicationRequestMapper())->fromEHealth($native);
-        $expectedMedication['basedOn'][1]['identifier']['type']['coding'][1] = array_intersect_key($expectedMedication['basedOn'][1]['identifier']['type']['coding'][1], array_flip(['system', 'code']));
-        $this->assertEquals($expectedMedication, $medications->getResource($request->fresh()));
-        $this->assertEquals($referralResource, $referrals->getResource($referral->fresh()));
-        $this->assertEquals($activityResource, app(CarePlanActivityRepository::class)->getResource($activity->id));
-        $this->assertSame($planResource['period'], app(CarePlanRepository::class)->getResource($plan->id)['period']);
+        Repository::medicationRequest()->syncMany([$prescription], $person, MedicationRequestRequest::TYPE_REQUEST);
+        $this->storeServiceRequestResource($referralResource, $person->id);
+        $this->storeCarePlan($planResource, $person->id, $legalEntity->id);
+        $this->assertSame(
+            $this->clinicalValues($request),
+            $this->clinicalValues(MedicationRequestRequest::with($relations)->findOrFail($request->id)),
+        );
+        $this->assertEquals($referralResource, $this->serviceRequestResource($referral->fresh()));
+        $this->assertEquals($activityResource, $this->storedActivityResource($activity->id));
+        $this->assertSame($planResource['period'], $this->storedCarePlanResource($plan->id)['period']);
+    }
+
+    /**
+     * Stored values without the time of their storage.
+     */
+    private function clinicalValues(MedicationRequestRequest $request): array
+    {
+        return array_filter(
+            Arr::dot($request->toArray()),
+            static fn(string $key): bool => !Str::endsWith($key, ['createdAt', 'updatedAt', 'created_at', 'updated_at', 'detailsSyncedAt', 'details_synced_at']),
+            ARRAY_FILTER_USE_KEY,
+        );
     }
 
     private function fixture(string $path): array

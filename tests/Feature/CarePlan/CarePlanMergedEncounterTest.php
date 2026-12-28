@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\CarePlan;
 
 use App\Enums\Person\MergedPersonStatus;
+use App\Livewire\CarePlan\CarePlanEncounterSelect;
+use App\Livewire\CarePlan\EncounterCarePlanCreate;
 use App\Models\CarePlan;
 use App\Models\Employee\Employee;
 use App\Models\MedicalEvents\Sql\Approval;
@@ -17,12 +19,16 @@ use App\Models\MergedPerson;
 use App\Models\Person\Person;
 use App\Models\Preperson;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
-use App\Repositories\Repository;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Livewire\Features\SupportTesting\Testable;
+use Livewire\Livewire;
 use Tests\Feature\Composition\CompositionTestFixtures;
+use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
 
 class CarePlanMergedEncounterTest extends TestCase
@@ -31,6 +37,7 @@ class CarePlanMergedEncounterTest extends TestCase
     use DatabaseTransactions {
         beginDatabaseTransaction as beginIsolatedTransaction;
     }
+    use UsesCompositionDictionaries;
 
     public function beginDatabaseTransaction(): void
     {
@@ -40,62 +47,57 @@ class CarePlanMergedEncounterTest extends TestCase
 
     public function test_confirmed_merge_supports_selection_diagnosis_category_validation(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['encounter:read', 'condition:read']);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write', 'encounter:read', 'condition:read']);
         $preperson = $this->compositionPreperson();
         $merge = $this->merge($person, $preperson);
         $this->grantPatientAccess($person, $employee);
         [$encounter, $condition] = $this->encounter($preperson);
         Http::preventStrayRequests();
 
-        $repository = Repository::carePlan();
-        $choices = $repository->encounterChoices($person->id);
-        $this->assertSame([$encounter->uuid], array_column($choices, 'uuid'));
-        $this->assertStringContainsString('Попередній епізод', $choices[0]['label']);
-        $this->assertSame($encounter->id, $repository->findEncounter($encounter->uuid, $person->id)?->id);
-        $this->assertSame($encounter->id, $repository->findEncounter($encounter->id, $person->id)?->id);
-        $this->assertSame($condition->id, $repository->findCondition($condition->uuid, $person->id)?->id);
-        $this->assertSame('OUTPATIENT', $repository->encounterTermsOfService($encounter->uuid, $person->id));
-        $this->assertSame('E10.9', $repository->encounterData($encounter->uuid, $person->id)['addresses'][0]['coding'][0]['code']);
-        $categories = $repository->categoryCodesForEncounter($encounter->uuid, $person->id);
-        $this->assertNotEmpty($categories);
-        $repository->assertCategoryForEncounter($categories[0], $encounter->uuid, $person->id);
+        $encounters = $this->selectableEncounters($person);
+        $this->assertSame([$encounter->id], array_column($encounters, 'id'));
+        $this->assertSame('Попередній епізод', $encounters[0]['episodeName']);
+        $this->assertTrue($this->canCreate($person, $encounter));
+        $this->assertSame([$condition->id], $this->diagnosisIds($person, $encounter));
+        $form = $this->createPage($person, $encounter)->get('form');
+        $this->assertSame([['coding' => [['system' => 'eHealth/ICD10_AM/condition_codes', 'code' => 'E10.9']]]], $form->addresses);
+        $this->assertNotEmpty($form->allowedCategories);
         $this->assertSame($preperson->id, $encounter->fresh()->getAttribute('preperson_id'));
         $this->assertNull($encounter->fresh()->getAttribute('person_id'));
         $this->assertSame($preperson->id, $condition->fresh()->prepersonId);
         Http::assertNothingSent();
 
         $merge->update(['status' => MergedPersonStatus::DECLINED]);
-        $this->assertSame([], $repository->encounterChoices($person->id));
-        $this->assertNull($repository->findEncounter($encounter->uuid, $person->id));
-        $this->assertNull($repository->findCondition($condition->uuid, $person->id));
+        $this->assertSame([], $this->selectableEncounters($person));
+        $this->assertFalse($this->canCreate($person, $encounter));
+        $this->assertSame([], $this->diagnosisIds($person, $encounter));
     }
 
     public function test_merge_does_not_grant_patient_access_and_denial_has_no_side_effects(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['encounter:read', 'condition:read']);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write', 'encounter:read', 'condition:read']);
         $preperson = $this->compositionPreperson();
         $this->merge($person, $preperson);
         [$encounter, $condition] = $this->encounter($preperson);
         Http::preventStrayRequests();
         $before = [$encounter->fresh()->getAttributes(), $condition->fresh()->getAttributes(), CarePlan::count(), Approval::count()];
 
-        $this->assertSame([], Repository::carePlan()->encounterChoices($person->id));
-        $this->assertNull(Repository::carePlan()->findEncounter($encounter->uuid, $person->id));
-        $this->assertNull(Repository::carePlan()->findCondition($condition->uuid, $person->id));
-        $this->assertSame([], Repository::carePlan()->encounterData($encounter->uuid, $person->id)['addresses']);
+        $this->assertSame([], $this->selectableEncounters($person));
+        $this->assertFalse($this->canCreate($person, $encounter));
+        $this->assertSame([], $this->diagnosisIds($person, $encounter));
         $this->assertSame($before, [$encounter->fresh()->getAttributes(), $condition->fresh()->getAttributes(), CarePlan::count(), Approval::count()]);
         Http::assertNothingSent();
 
         $approval = $this->grantPatientAccess($person, $employee);
-        $this->assertCount(1, Repository::carePlan()->encounterChoices($person->id));
+        $this->assertCount(1, $this->selectableEncounters($person));
         $approval->update(['expires_at' => now()->subMinute()]);
-        $this->assertSame([], Repository::carePlan()->encounterChoices($person->id));
-        $this->assertNull(Repository::carePlan()->findEncounter($encounter->uuid, $person->id));
+        $this->assertSame([], $this->selectableEncounters($person));
+        $this->assertFalse($this->canCreate($person, $encounter));
     }
 
     public function test_other_patients_clinics_and_unfinished_merged_encounters_are_excluded(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['encounter:read', 'condition:read']);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write', 'encounter:read', 'condition:read']);
         $preperson = $this->compositionPreperson();
         $this->merge($person, $preperson);
         $this->grantPatientAccess($person, $employee);
@@ -108,15 +110,15 @@ class CarePlanMergedEncounterTest extends TestCase
         Episode::whereUuid($closed->episode->value)->update(['status' => 'closed']);
         [$own] = $this->encounter($person);
 
-        $this->assertEqualsCanonicalizing([$eligible->uuid, $own->uuid], array_column(Repository::carePlan()->encounterChoices($person->id), 'uuid'));
+        $this->assertEqualsCanonicalizing([$eligible->id, $own->id], array_column($this->selectableEncounters($person), 'id'));
         foreach ([$unmerged, $foreign, $unfinished, $closed] as $rejected) {
-            $this->assertNull(Repository::carePlan()->findEncounter($rejected->uuid, $person->id));
+            $this->assertFalse($this->canCreate($person, $rejected));
         }
     }
 
     public function test_confirmed_person_merge_uses_the_same_selection_and_scope_checks(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['encounter:read', 'condition:read']);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write', 'encounter:read', 'condition:read']);
         $previous = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
         MergedPerson::create([
             'uuid' => (string) Str::uuid(), 'person_id' => $person->id,
@@ -126,36 +128,116 @@ class CarePlanMergedEncounterTest extends TestCase
         $this->grantPatientAccess($person, $employee);
         [$encounter] = $this->encounter($previous);
 
-        $this->assertSame([$encounter->uuid], array_column(Repository::carePlan()->encounterChoices($person->id), 'uuid'));
-        $this->assertSame($encounter->id, Repository::carePlan()->findEncounter($encounter->uuid, $person->id)?->id);
+        $this->assertSame([$encounter->id], array_column($this->selectableEncounters($person), 'id'));
+        $this->assertTrue($this->canCreate($person, $encounter));
     }
 
     public function test_patient_approval_does_not_replace_encounter_and_condition_read_scopes(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: []);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write']);
         $preperson = $this->compositionPreperson();
         $this->merge($person, $preperson);
         $this->grantPatientAccess($person, $employee);
         [$encounter, $condition] = $this->encounter($preperson);
         Http::preventStrayRequests();
 
-        $this->assertSame([], Repository::carePlan()->encounterChoices($person->id));
-        $this->assertNull(Repository::carePlan()->findEncounter($encounter->uuid, $person->id));
-        $this->assertNull(Repository::carePlan()->findCondition($condition->uuid, $person->id));
+        $this->assertFalse(Auth::user()->can('viewAny', Encounter::class));
+        $this->assertFalse($this->canCreate($person, $encounter));
+        $this->assertFalse(Auth::user()->can('view', [$condition, $person]));
         Http::assertNothingSent();
     }
 
     public function test_a_primary_diagnosis_from_another_preperson_cannot_be_used_for_the_plan(): void
     {
-        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['encounter:read', 'condition:read']);
+        ['person' => $person, 'employee' => $employee] = $this->compositionFixture(scopes: ['care_plan:write', 'encounter:read', 'condition:read']);
         $preperson = $this->compositionPreperson();
         $this->merge($person, $preperson);
         $this->grantPatientAccess($person, $employee);
         [$encounter, $condition] = $this->encounter($preperson);
         $condition->update(['preperson_id' => $this->compositionPreperson()->id]);
 
-        $this->assertSame([], Repository::carePlan()->encounterData($encounter->uuid, $person->id)['addresses']);
-        $this->assertSame([], Repository::carePlan()->categoryCodesForEncounter($encounter->uuid, $person->id));
+        $this->createPage($person, $encounter)->assertSet('form.addresses', [])->assertSet('form.allowedCategories', []);
+    }
+
+    public function test_encounters_show_the_local_start_date_and_episode_without_queries_per_record(): void
+    {
+        config(['app.timezone' => 'Europe/Kyiv']);
+        ['person' => $person] = $this->compositionFixture(scopes: ['encounter:read']);
+        [$started] = $this->encounter($person);
+        $started->update(['ehealth_inserted_at' => null]);
+        $started->period()->create(['start' => '2026-10-22 22:30:00']);
+        [$synced] = $this->encounter($person);
+        $synced->update(['ehealth_inserted_at' => '2026-10-21 12:00:00']);
+        [$undated] = $this->encounter($person);
+        $undated->update(['ehealth_inserted_at' => null]);
+        [$unfinished] = $this->encounter($person);
+        $unfinished->update(['status' => 'draft']);
+        [$invalidEpisode] = $this->encounter($person);
+        $invalidEpisode->episode()->update(['value' => 'not-an-episode-uuid']);
+        $this->encounter($this->compositionPreperson());
+
+        $component = $this->selectionPage($person);
+        unset($component->encounters);
+        $wasPreventingMissingAttributes = Model::preventsAccessingMissingAttributes();
+        $wasPreventingLazyLoading = Model::preventsLazyLoading();
+        Model::preventAccessingMissingAttributes();
+        Model::preventLazyLoading();
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+
+        try {
+            $encounters = $component->encounters->keyBy('id');
+            $queryCount = count(DB::getQueryLog());
+
+            $this->assertEqualsCanonicalizing([$started->id, $synced->id, $undated->id], $encounters->keys()->all());
+            $this->assertSame('23.10.2026 01:30', $encounters[$started->id]['startedAt']);
+            $this->assertSame('21.10.2026 15:00', $encounters[$synced->id]['startedAt']);
+            $this->assertSame('-', $encounters[$undated->id]['startedAt']);
+            $this->assertSame('Попередній епізод', $encounters[$started->id]['episodeName']);
+            $this->assertLessThanOrEqual(9, $queryCount);
+        } finally {
+            DB::disableQueryLog();
+            Model::preventAccessingMissingAttributes($wasPreventingMissingAttributes);
+            Model::preventLazyLoading($wasPreventingLazyLoading);
+        }
+    }
+
+    private function canCreate(Person $person, Encounter $encounter): bool
+    {
+        return Auth::user()->can('create', [CarePlan::class, $encounter->fresh(), $person]);
+    }
+
+    private function createPage(Person $person, Encounter $encounter): Testable
+    {
+        return Livewire::test(EncounterCarePlanCreate::class, [
+            'legalEntity' => legalEntity(), 'person' => $person, 'encounter' => $encounter->fresh(),
+        ]);
+    }
+
+    private function selectionPage(Person $person): CarePlanEncounterSelect
+    {
+        return Livewire::test(CarePlanEncounterSelect::class, [
+            'legalEntity' => legalEntity(),
+            'person' => $person,
+            'preperson' => null,
+        ])->instance();
+    }
+
+    /** @return list<array{id: int, startedAt: string, episodeName: string}> */
+    private function selectableEncounters(Person $person): array
+    {
+        return $this->selectionPage($person)->encounters->items();
+    }
+
+    /** @return list<int> */
+    private function diagnosisIds(Person $person, Encounter $encounter): array
+    {
+        $hasPatientAccess = Approval::accessGrantedTo(Auth::user(), $person, legalEntity())->exists();
+
+        return Condition::readableFor($person, $hasPatientAccess)
+            ->diagnosedInEncounter($encounter->id)
+            ->pluck('id')
+            ->all();
     }
 
     private function merge(Person $person, Preperson $preperson): MergedPerson

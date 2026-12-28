@@ -34,7 +34,7 @@
         && Auth::user()->can('create', DeviceRequestRequest::class)) {
         $additionalActionLinks['device-requests'] = [
             'label' => __('device-requests.add_request'),
-            'method' => 'openDeviceRequest',
+            'href' => route('persons.encounters.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $personId, 'encounter' => $encounterId]),
         ];
     }
 

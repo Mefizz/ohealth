@@ -11,16 +11,13 @@ use Tests\TestCase;
 
 class MedicationRequestRejectPayloadTest extends TestCase
 {
-    public function test_reject_keeps_reason_out_of_http_body_and_maps_signed_content(): void
+    public function test_reject_sends_only_the_signed_content(): void
     {
         Http::fake(['*' => Http::response(['data' => ['status' => 'rejected']], 200)]);
 
         $api = $this->makeApi();
-        $api->reject('person-uuid', 'mr-uuid', [
-            'person_id' => 'person-uuid',
-            'reject_reason_code' => 'entered-in-error',
-            'reject_reason' => 'Помилка введення',
-            'signed_content' => 'mock-signed-blob',
+        $api->reject('mr-uuid', [
+            'signed_medication_reject' => 'mock-signed-blob',
             'signed_content_encoding' => 'base64',
         ]);
 

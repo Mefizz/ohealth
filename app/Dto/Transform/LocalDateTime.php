@@ -16,13 +16,16 @@ class LocalDateTime
     /**
      * Date and time entered in the application timezone as an ISO 8601 date-time in UTC.
      *
-     * @param  string  $date
+     * @param  string  $date  In the date format of the application
      * @param  string  $time
      * @return string
      */
     public static function toUtc(string $date, string $time): string
     {
-        return CarbonImmutable::parse("$date $time", config('app.timezone'))->utc()->toIso8601ZuluString();
+        return CarbonImmutable::createFromFormat(config('app.date_format'), $date, config('app.timezone'))
+            ->setTimeFromTimeString($time)
+            ->utc()
+            ->toIso8601ZuluString();
     }
 
     /**

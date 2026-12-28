@@ -7,13 +7,9 @@ namespace App\Livewire\EncounterPackage;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
 use App\Enums\Episode\Status as EpisodeStatus;
-use App\Enums\JobStatus;
 use App\Enums\Person\EncounterStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthException;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterEPrescription;
-use App\Livewire\EncounterPackage\Concerns\ManagesEncounterReferrals;
-use App\Livewire\EncounterPackage\Concerns\ManagesIncomingReferralCompletion;
 use App\Livewire\EncounterPackage\Concerns\ResolvesEncounterStandaloneContext;
 use App\Livewire\EncounterPackage\Forms\EncounterCancellationForm;
 use App\Models\LegalEntity;
@@ -24,18 +20,17 @@ use App\Models\MedicalEvents\Sql\DetectedIssue;
 use App\Models\MedicalEvents\Sql\Device;
 use App\Models\MedicalEvents\Sql\DeviceAssociation;
 use App\Models\MedicalEvents\Sql\DeviceDispense;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Immunization;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\MedicalEvents\Sql\Procedure;
+use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\MedicalEvents\Sql\Specimen;
 use App\Models\Person\Person;
 use App\Models\Preperson;
 use App\Repositories\MedicalEvents\Repository;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
 use App\Services\MedicalEvents\Fhir;
 use App\Traits\HandlesEncounterCancellation;
 use Illuminate\Database\Eloquent\Builder;
@@ -53,9 +48,6 @@ use Throwable;
 class EncounterPackageEdit extends EncounterPackageComponent
 {
     use HandlesEncounterCancellation;
-    use ManagesEncounterEPrescription;
-    use ManagesEncounterReferrals;
-    use ManagesIncomingReferralCompletion;
     use ResolvesEncounterStandaloneContext;
 
     #[Locked]
@@ -151,24 +143,21 @@ class EncounterPackageEdit extends EncounterPackageComponent
         ]) . '?' . $query;
     }
 
-    public function openDeviceRequest(): void
+    /**
+     * Whether the service request the encounter was provided by is stored, so its details can be shown.
+     *
+     * @return bool
+     */
+    #[Computed]
+    public function hasStoredReferral(): bool
     {
-        abort_unless($this->personId !== null, 403);
-        if (Auth::user()->cannot('create', DeviceRequestRequest::class)) {
-            Session::flash('error', __('device-requests.policy.perform'));
+        if ($this->personId === null) {
+            return false;
+        }
 
-            return;
-        }
-        try {
-            $service = app(DeviceRequestLifecycleService::class);
-            $person = $this->patient();
-            $encounter = Repository::deviceRequest()->encounterForPerson($person, $this->encounterUuid);
-            $employee = $service->authorizeAction(legalEntity(), 'device_request:write', $encounter->performer?->value);
-            $service->encounter($person, $employee, $this->encounterUuid);
-            $this->redirectRoute('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $person, 'encounter' => $this->encounterId]);
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-        }
+        $encounter = Repository::encounter()->findForStandaloneDocument($this->encounterId, $this->patient());
+
+        return ServiceRequestRequest::incomingFor($encounter)->exists();
     }
 
     public function mount(LegalEntity $legalEntity, Encounter $encounter, ?Person $person = null, ?Preperson $preperson = null): void
@@ -188,14 +177,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
 
         $this->statusLabel = $encounterModel->status->label();
         $this->isFinished = $encounterModel->status === EncounterStatus::FINISHED;
-
-        $referralId = $encounterModel->incomingReferral?->value;
-
-        $incomingReferral = Repository::serviceRequest()->incomingForEncounter($encounterModel);
-        if ($encounterModel->status === EncounterStatus::FINISHED && $incomingReferral !== null) {
-            $this->referralToRedeemId = $referralId;
-            $this->referralSubmissionPending = Repository::serviceRequest()->latestCompletion($incomingReferral)?->status === JobStatus::PENDING->value;
-        }
 
         $this->isReadonly = Auth::user()->cannot('update', $encounterModel);
 
@@ -290,8 +271,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
                 )
                 ->toArray(),
         );
-
-        $this->promptReferralCompletion();
     }
 
     /**
@@ -316,18 +295,6 @@ class EncounterPackageEdit extends EncounterPackageComponent
     public function sign(string $keyContainer = '', string $password = ''): void
     {
         $this->form->useSigningSecrets($keyContainer, $password);
-
-        if ($this->actionType === 'sign_eprescription') {
-            $this->signEncounterEPrescription();
-
-            return;
-        }
-
-        if ($this->actionType === 'sign_referral') {
-            $this->signEncounterReferral();
-
-            return;
-        }
 
         if ($this->isReadonly) {
             return;
@@ -680,6 +647,24 @@ class EncounterPackageEdit extends EncounterPackageComponent
         );
     }
 
+    /**
+     * Show the numbers of the service requests the saved procedures and diagnostic reports are based on.
+     *
+     * @param  array  $records
+     * @return void
+     */
+    protected function loadSelectedReferralsForView(array $records): void
+    {
+        $uuids = collect($records)->pluck('basedOnIdentifier')->filter()->unique()->values()->all();
+        $numbers = $uuids === [] ? [] : array_filter(Repository::serviceRequest()->requestNumbersByUuids($uuids));
+
+        $this->availableReferrals = array_map(
+            static fn(string $uuid, string $number): array => ['id' => $uuid, 'requisition' => $number],
+            array_keys($numbers),
+            $numbers,
+        );
+    }
+
     private function loadSelectedDeviceRequestsForView(array $records): void
     {
         if ($this->personId === null) {
@@ -710,14 +695,11 @@ class EncounterPackageEdit extends EncounterPackageComponent
             }
 
             try {
-                $request = EHealth::deviceRequest()
+                $this->savedDeviceRequestNumbers[$uuid] = EHealth::deviceRequest()
                     ->getById($this->patientUuid, $uuid)
-                    ->getData();
-
-                if (filled($request['requisition'] ?? null)) {
-                    $this->savedDeviceRequestNumbers[$uuid] = $request['requisition'];
-                }
-            } catch (EHealthException|EHealthConnectionException $exception) {
+                    ->validate()
+                    ->get('requisition');
+            } catch (EHealthException|EHealthConnectionException|ValidationException $exception) {
                 Log::warning('Unable to load saved Device Request number', [
                     'exceptionType' => $exception::class,
                 ]);

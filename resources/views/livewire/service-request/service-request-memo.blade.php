@@ -1,0 +1,3 @@
+<div @service-request-memo-prepared.window="window.printSandboxedHtml($event.detail.html)" x-data>
+    <livewire:components.x-message :consume-messages="true" :key="(string) str()->uuid()" />
+</div>

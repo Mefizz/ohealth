@@ -11,17 +11,20 @@ use App\Models\LegalEntity;
 use Illuminate\Validation\ValidationException;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 use ReflectionClass;
 
 class CarePlanFullSyncRequestTest extends TestCase
 {
+    use BuildsCarePlanResponses;
+
     public function test_active_plans_are_queued_before_new_and_terminal_plans(): void
     {
         $summaries = array_map(static fn (string $status): array => ['id' => $status, 'status' => $status], [
             'terminated', 'new', 'active', 'completed', 'on-hold',
         ]);
-        $jobs = CarePlanFullSync::detailJobs($summaries, new LegalEntity());
+        $jobs = CarePlanFullSync::detailJobs($this->carePlanList($summaries), new LegalEntity());
 
         $this->assertSame(['active', 'new', 'on-hold', 'terminated', 'completed'], array_map(
             static fn (CarePlanFullSync $job): string => $job->resourceUuid,

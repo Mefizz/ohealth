@@ -32,7 +32,7 @@
                 ></td>
                 <td
                     class="whitespace-nowrap"
-                    x-text="item.form.quantity + ' ' + (item.quantityUnitLabel || item.form.quantity_unit || @js(__('referrals.pcs')))"
+                    x-text="item.form.quantity + ' ' + (item.quantityUnitLabel || item.form.quantityUnit || @js(__('referrals.pcs')))"
                 ></td>
                 <td
                     x-text="item.categoryLabel || item.form.category"

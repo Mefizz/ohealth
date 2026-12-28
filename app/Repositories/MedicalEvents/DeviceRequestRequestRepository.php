@@ -4,24 +4,28 @@ declare(strict_types=1);
 
 namespace App\Repositories\MedicalEvents;
 
-use App\Enums\Person\DeviceRequestStatus;
-use App\Enums\Person\EncounterStatus;
+use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
+use App\Dto\DeviceRequest\Model as DeviceRequestData;
 use App\Enums\Person\ServiceRequestStatus;
+use App\Jobs\RemoteEHealthLinksProcessing;
 use App\Models\CarePlanActivity;
+use App\Models\EhealthLink;
 use App\Models\Employee\Employee;
-use App\Models\LegalEntity;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Coding;
 use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Observation;
 use App\Models\Person\Person;
-use App\Models\User;
-use App\Repositories\MedicalEvents\Concerns\ResolvesRequestFhirRefs;
 use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -29,29 +33,14 @@ use Throwable;
  */
 class DeviceRequestRequestRepository extends BaseRepository
 {
-    use ResolvesRequestFhirRefs;
+    /**
+     * Table with the attempts to send the SMS about a device request again.
+     */
+    protected const string SMS_ATTEMPTS_TABLE = 'device_request_sms_resends';
 
     public function __construct(DeviceRequestRequest $model)
     {
         parent::__construct($model);
-    }
-
-    public function eligibleEncounters(Person $person, User $user, LegalEntity $legalEntity): Collection
-    {
-        $employees = Employee::forUserInLegalEntity($user, $legalEntity)
-            ->whereIn('employee_type', ['DOCTOR', 'SPECIALIST'])->pluck('uuid');
-        $today = CarbonImmutable::now((string) config('app.timezone'))->startOfDay();
-
-        return $person->encounters()->whereStatus(EncounterStatus::FINISHED)
-            ->whereHas('performer', fn($query) => $query->whereIn('value', $employees))
-            ->whereHas('period', fn($query) => $query->where('end', '>=', $today->utc())
-                ->where('end', '<', $today->addDay()->utc()))
-            ->with(['performer', 'period'])->latest('id')->get();
-    }
-
-    public function encounterForPerson(Person $person, string $uuid): Encounter
-    {
-        return $person->encounters()->whereUuid($uuid)->with(['performer', 'period'])->firstOrFail();
     }
 
     public function requestNumbersByUuids(int $personId, array $uuids): array
@@ -61,14 +50,6 @@ class DeviceRequestRequestRepository extends BaseRepository
             ->whereIn('uuid', $uuids)
             ->pluck('request_number', 'uuid')
             ->all();
-    }
-
-    public function draftsForPatientUser(int $personId, User $user, LegalEntity $legalEntity): Collection
-    {
-        return $this->model->newQuery()->wherePersonId($personId)
-            ->whereHas('employee', fn($query) => $query->forUserInLegalEntity($user, $legalEntity)
-                ->whereIn('employee_type', ['DOCTOR', 'SPECIALIST']))
-            ->whereStatus(DeviceRequestStatus::DRAFT->value)->whereNotNull('request_payload')->latest()->get();
     }
 
     /** Submitted patient records that may be referenced as a prescribing reason. */
@@ -120,49 +101,187 @@ class DeviceRequestRequestRepository extends BaseRepository
     }
 
     /**
-     * Create or update device request request in DB for patient.
+     * Store the device request mapped from the form or an eHealth response along with its references.
      *
-     * @param  array  $data
-     * @param  int  $personId
-     * @return int
+     * @param  DeviceRequestData  $data
+     * @param  DeviceRequestRequest  $record
+     * @return DeviceRequestRequest
      * @throws Throwable
      */
-    public function store(array $data, int $personId): int
+    public function save(DeviceRequestData $data, DeviceRequestRequest $record): DeviceRequestRequest
     {
-        return DB::transaction(function () use ($data, $personId) {
-            $fhirRefs = $this->resolveRequestFhirRefs([
-                'intent' => $data['intent'] ?? 'order',
-                'category' => $data['category'] ?? null,
-                'priority' => $data['priority'] ?? null,
-                'based_on_uuid' => $data['based_on_uuid'] ?? null,
-                'context_uuid' => $data['context_uuid'] ?? null,
-            ]);
+        return $this->storageTransaction(function () use ($data, $record): DeviceRequestRequest {
+            objectMapper()->map($data, $record);
 
-            $request = $this->model->updateOrCreate(
-                ['uuid' => $data['uuid'] ?? $data['id']],
-                [
-                    'employee_id' => $data['employee_id'],
-                    'person_id' => $personId,
-                    'division_id' => $data['division_id'] ?? null,
-                    'status' => $data['status'],
-                    'request_number' => $data['request_number'] ?? null,
-                    'started_at' => $data['started_at'] ?? null,
-                    'ended_at' => $data['ended_at'] ?? null,
-                    'device_id' => $data['device_id'],
-                    'quantity' => array_key_exists('quantity', $data) ? $data['quantity'] : 1,
-                    'program_id' => $data['program_id'] ?? null,
-                    'intent_id' => $fhirRefs['intent_id'],
-                    'category_id' => $fhirRefs['category_id'],
-                    'based_on_id' => $fhirRefs['based_on_id'],
-                    'context_id' => $fhirRefs['context_id'],
-                    'priority_id' => $fhirRefs['priority_id'],
-                    'note' => $data['note'] ?? null,
-                    'supporting_info' => $data['supporting_info'] ?? null,
-                ],
-            );
+            $record->requestPayload = $data->requestPayload ?? $record->requestPayload;
+            $record->remoteDetails = $data->remoteDetails ?? $record->remoteDetails;
+            $record->intent()->associate(Coding::firstOrCreate(['system' => self::REQUEST_INTENT_SYSTEM, 'code' => $data->intentCode]));
+            $record->priority()->associate($data->priorityCode === null ? null : CodeableConcept::firstOrCreate(['text' => $data->priorityCode]));
+            $record->basedOn()->associate($this->storeReference($record->basedOn, $data->basedOnReference));
+            $record->context()->associate($this->storeReference($record->context, $data->contextReference));
+            $record->save();
 
-            return (int) $request->id;
+            return $record;
         });
+    }
+
+    /**
+     * Store the device request as eHealth keeps it, which also finishes the submission it confirms.
+     *
+     * @param  DeviceRequestDetails  $details
+     * @param  Person  $person
+     * @return DeviceRequestRequest
+     * @throws InvalidArgumentException  When the device request belongs to another patient or its author is not known
+     * @throws Throwable
+     */
+    public function sync(DeviceRequestDetails $details, Person $person): DeviceRequestRequest
+    {
+        return $this->storageTransaction(function () use ($details, $person): DeviceRequestRequest {
+            $data = objectMapper()->map($details, DeviceRequestData::class);
+            $record = $this->model->newQuery()->whereUuid($data->uuid)->lockForUpdate()->first()
+                ?? new DeviceRequestRequest(['person_id' => $person->id]);
+
+            if ($record->personId !== $person->id || $data->patientUuid !== $person->uuid) {
+                throw new InvalidArgumentException(__('care-plan.document_context_unavailable'));
+            }
+
+            $record->employeeId = Employee::whereUuid($data->requesterUuid)->value('id') ?? $record->employeeId;
+
+            if ($record->employeeId === null) {
+                throw new InvalidArgumentException(__('device-requests.validation.requester_not_synced'));
+            }
+
+            $this->save($data, $record);
+            $this->reconcileSubmissionFromResource($record, $details->except('urgent')->all());
+
+            return $record->unsetRelations();
+        });
+    }
+
+    /**
+     * Delete the draft along with its references.
+     *
+     * @param  DeviceRequestRequest  $record
+     * @return void
+     * @throws Throwable
+     */
+    public function delete(DeviceRequestRequest $record): void
+    {
+        $this->storageTransaction(function () use ($record): void {
+            $references = new Collection(array_filter([$record->basedOn, $record->context]));
+
+            $record->delete();
+            $this->deleteReferences($references);
+        });
+    }
+
+    /**
+     * Run the change on the locked device request of the patient.
+     *
+     * @param  int  $personId
+     * @param  int  $deviceRequestId
+     * @param  Closure(DeviceRequestRequest): (DeviceRequestRequest|null)  $edit
+     * @return DeviceRequestRequest|null
+     * @throws Throwable
+     */
+    public function withLockedRequest(int $personId, int $deviceRequestId, Closure $edit): ?DeviceRequestRequest
+    {
+        return $this->storageTransaction(
+            fn(): ?DeviceRequestRequest => $edit(
+                $this->model->newQuery()->wherePersonId($personId)->lockForUpdate()->findOrFail($deviceRequestId),
+            ),
+        );
+    }
+
+    /**
+     * Quantity taken by the device requests based on the activity.
+     *
+     * @param  string  $activityUuid
+     * @param  list<string>  $excludedStatuses
+     * @param  string|null  $exceptUuid  UUID of the device request left out
+     * @return float
+     */
+    public function issuedCarePlanQuantity(string $activityUuid, array $excludedStatuses, ?string $exceptUuid = null): float
+    {
+        return (float) $this->model->newQuery()
+            ->whereHas('basedOn', static fn(Builder $identifier): Builder => $identifier->whereValue($activityUuid))
+            ->whereNotIn('status', $excludedStatuses)
+            ->when($exceptUuid, static fn(Builder $requests, string $uuid): Builder => $requests->where('uuid', '!=', $uuid))
+            ->sum('quantity');
+    }
+
+    /**
+     * Mark the device request as submitted before it is sent to eHealth, unless the last result is still unknown.
+     *
+     * @param  DeviceRequestRequest  $record
+     * @param  array{status: string}  $changes
+     * @param  string  $requiredScope
+     * @param  array  $operationContext
+     * @return EhealthLink|null  Null when the previous submission is not finished yet
+     * @throws Throwable
+     */
+    public function beginSubmission(
+        DeviceRequestRequest $record,
+        array $changes,
+        string $requiredScope = 'device_request:write',
+        array $operationContext = [],
+    ): ?EhealthLink {
+        return $this->storageTransaction(function () use ($record, $changes, $requiredScope, $operationContext): ?EhealthLink {
+            $record = $this->model->newQuery()->whereKey($record->id)->lockForUpdate()->firstOrFail();
+
+            if ($record->isSubmissionPending()) {
+                return null;
+            }
+
+            return RemoteEHealthLinksProcessing::startSubmission($record, [
+                'resource' => ['id' => $record->uuid, 'status' => $record->status],
+                'changes' => $changes,
+                'requiredScope' => $requiredScope,
+                'operationContext' => $operationContext,
+                'legalEntityId' => legalEntity()->id,
+            ]);
+        });
+    }
+
+    /**
+     * Store the attempt to send the SMS about the device request again, which can be done once.
+     *
+     * @param  string  $uuid
+     * @param  string  $personUuid
+     * @return bool  False when the attempt has already been made
+     */
+    public function storeSmsAttempt(string $uuid, string $personUuid): bool
+    {
+        return DB::table(self::SMS_ATTEMPTS_TABLE)->insertOrIgnore([
+            'device_request_uuid' => $uuid,
+            'person_uuid' => $personUuid,
+            'attempted_at' => CarbonImmutable::now(),
+        ]) === 1;
+    }
+
+    /**
+     * Delete the attempt eHealth has rejected, so the SMS can be sent again.
+     *
+     * @param  string  $uuid
+     * @return void
+     */
+    public function deleteSmsAttempt(string $uuid): void
+    {
+        DB::table(self::SMS_ATTEMPTS_TABLE)->where('device_request_uuid', $uuid)->delete();
+    }
+
+    /**
+     * Store that eHealth has sent the SMS about the device request.
+     *
+     * @param  DeviceRequestRequest  $record
+     * @return void
+     */
+    public function markSmsAsResent(DeviceRequestRequest $record): void
+    {
+        DB::table(self::SMS_ATTEMPTS_TABLE)
+            ->where('device_request_uuid', $record->uuid)
+            ->update(['confirmed_at' => CarbonImmutable::now()]);
+        $record->update(['smsResentAt' => CarbonImmutable::now()]);
     }
 
     /**
@@ -341,50 +460,9 @@ class DeviceRequestRequestRepository extends BaseRepository
         ];
     }
 
-    /**
-     * Get device request requests data related to the person.
-     *
-     * @param  int  $personId
-     * @return array
-     */
-    public function getByPersonId(int $personId): array
-    {
-        return $this->model
-            ->where('person_id', $personId)
-            ->get()
-            ->toArray();
-    }
-
-    public function findByUuid(string $uuid): ?DeviceRequestRequest
-    {
-        return $this->model->newQuery()->where('uuid', $uuid)->first();
-    }
-
-    public function sumIssuedQuantityByActivity(string $activityUuid, array $excludedStatuses = MedicalEventsRequestStatuses::EXCLUDED_FROM_ISSUED_SUM): float
-    {
-        return (float) $this->model->newQuery()
-            ->whereHas('basedOn', fn($q) => $q->where('value', $activityUuid))
-            ->whereNotIn('status', $excludedStatuses)
-            ->sum('quantity');
-    }
-
-    public function findDraftByActivity(string $activityUuid): ?DeviceRequestRequest
-    {
-        return $this->model->newQuery()
-            ->whereHas('basedOn', fn($q) => $q->where('value', $activityUuid))
-            ->whereIn('status', ['draft', 'DRAFT'])
-            ->latest('id')
-            ->first();
-    }
-
     public function saveStatus(DeviceRequestRequest $record, string $status): void
     {
         $record->status = $status;
         $record->save();
-    }
-
-    public function refreshRecord(DeviceRequestRequest $record): void
-    {
-        $record->refresh();
     }
 }

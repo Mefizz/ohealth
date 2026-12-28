@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Livewire\ServiceRequestRequest;
 
 use App\Dto\ServiceRequest\Form as FormData;
-use App\Dto\ServiceRequest\Model as ServiceRequestData;
+use App\Dto\ServiceRequest\ModelUpdate as ServiceRequestUpdateData;
 use App\Exceptions\MedicalEvents\ClinicalStorageException;
 use App\Livewire\ServiceRequestRequest\Forms\ServiceRequestRequestForm;
 use App\Models\LegalEntity;
@@ -90,7 +90,7 @@ class ServiceRequestRequestEdit extends Component
 
         $this->form->validateForUpdate($request, $this->requestVersion);
         $mapper = objectMapper();
-        $data = $mapper->map($this->form, ServiceRequestData::class);
+        $data = $mapper->map($this->form, ServiceRequestUpdateData::class);
 
         return Repository::serviceRequest()->saveRequest($data, $request, $mapper);
     }

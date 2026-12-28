@@ -15,7 +15,7 @@
     @endif
     <x-slot name="headerActions">
         @can('create', CarePlan::class)
-            <x-buttons.create :href="route('care-plans.create', [legalEntity(), $personId])">
+            <x-buttons.create :href="route('care-plan.create', [legalEntity(), $personId])">
                 {{ __('encounters.new') }}
             </x-buttons.create>
         @endcan

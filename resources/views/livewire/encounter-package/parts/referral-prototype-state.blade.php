@@ -101,11 +101,11 @@
                 },
                 formReady(form) {
                     this.defaultForm = copy(form);
-                    this.defaultForm.service_id = "";
-                    this.defaultForm.reason_reference = [];
-                    this.defaultForm.supporting_info = [];
+                    this.defaultForm.serviceId = "";
+                    this.defaultForm.reasonReference = [];
+                    this.defaultForm.supportingInfo = [];
                     this.defaultForm.note = "";
-                    this.defaultForm.patient_instruction = "";
+                    this.defaultForm.patientInstruction = "";
                     if (this.stage === "form") {
                         const saved =
                             this.draftForSelection() ||
@@ -189,7 +189,7 @@
                     )
                         return this.openError(config.messages.quantityError);
                     let previews = [payload];
-                    if (!payload.form.service_id || !payload.service?.name) {
+                    if (!payload.form.serviceId || !payload.service?.name) {
                         if (this.editingId)
                             return this.openError(
                                 config.messages.serviceRequired,
@@ -207,11 +207,11 @@
                             service: copy(example.service),
                             form: {
                                 ...copy(payload.form),
-                                service_id: example.service.id,
+                                serviceId: example.service.id,
                                 category: example.service.category,
                                 quantity: example.quantity,
-                                quantity_code: "PIECE",
-                                quantity_unit: config.pieceUnit,
+                                quantityCode: "PIECE",
+                                quantityUnit: config.pieceUnit,
                             },
                             categoryLabel: config.consultationLabel,
                             quantityUnitLabel: config.pieceUnit,

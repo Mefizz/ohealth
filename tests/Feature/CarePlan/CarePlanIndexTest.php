@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature\CarePlan;
 
+use App\Livewire\CarePlan\CarePlanEncounterSelect;
+use App\Livewire\CarePlan\CarePlanPatientSearch;
 use App\Models\Person\Person;
 use App\Models\Declaration;
 use App\Models\LegalEntity;
@@ -12,6 +14,7 @@ use App\Models\Relations\Party;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Livewire\Livewire;
+use Tests\Concerns\BuildsCarePlanResponses;
 use Tests\TestCase;
 use Tests\Concerns\MocksBasicDictionaries;
 use Mockery;
@@ -21,6 +24,7 @@ use App\Classes\eHealth\EHealthResponse;
 
 class CarePlanIndexTest extends TestCase
 {
+    use BuildsCarePlanResponses;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
 
@@ -168,20 +172,20 @@ class CarePlanIndexTest extends TestCase
         $resource['id'] = $carePlanUuid;
         $resource['title'] = 'Synced Care Plan';
         $resource['author']['identifier']['value'] = $employee->uuid;
-        $carePlanData = [$resource];
+        $carePlanData = $this->carePlanList([$this->carePlanResponseData($resource)]);
 
         $cpSyncResponse = Mockery::mock(EHealthResponse::class);
         $cpSyncResponse->shouldReceive('validate')->andReturn($carePlanData);
         $cpSyncResponse->shouldReceive('getPaging')->andReturn(['total_pages' => 1]);
         $cpSyncResponse->shouldReceive('isNotLast')->andReturn(false);
         $detailsResponse = Mockery::mock(EHealthResponse::class);
-        $detailsResponse->shouldReceive('validate')->andReturn($resource);
+        $detailsResponse->shouldReceive('validate')->andReturn($this->carePlanDetails($resource));
         $mockCarePlanApi->shouldReceive('getDetails')->with($person->uuid, $carePlanUuid)->andReturn($detailsResponse);
         $mockCarePlanApi->shouldReceive('getBySearchParams')->with($person->uuid, ['page' => 1])->andReturn($cpSyncResponse);
 
         // Mock CarePlanActivity summary sync (called inside syncActivities)
         $activitySummaryResponse = Mockery::mock(EHealthResponse::class);
-        $activitySummaryResponse->shouldReceive('validate')->andReturn([]);
+        $activitySummaryResponse->shouldReceive('validate')->andReturn($this->activityList([]));
         $activitySummaryResponse->shouldReceive('getPaging')->andReturn([]);
         $activitySummaryResponse->shouldReceive('getStatusCode')->andReturn(200);
         $mockActivityApi->shouldReceive('getSummary')->andReturn($activitySummaryResponse);
@@ -215,12 +219,9 @@ class CarePlanIndexTest extends TestCase
 
         $this->actingAs($user);
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
-            'legalEntity' => $legalEntity,
-        ])
-            ->assertSet('personId', 0)
-            ->assertSet('allowsPatientChange', true)
-            ->assertSet('patientFullName', __('care-plan.new_care_plan'))
+        Livewire::test(CarePlanPatientSearch::class)
+            ->assertSet('patients', [])
+            ->assertSee(__('care-plan.new_care_plan'))
             ->assertOk();
     }
 
@@ -277,24 +278,27 @@ class CarePlanIndexTest extends TestCase
 
         $this->actingAs($user);
 
-        Livewire::test(\App\Livewire\CarePlan\CarePlanCreate::class, [
+        Livewire::test(CarePlanPatientSearch::class)
+            ->set('form.firstName', 'Пацієнт')
+            ->set('form.lastName', 'Якийсь')
+            ->set('form.birthDate', '23.02.2001')
+            ->call('search')
+            ->assertHasNoErrors()
+            ->assertSet('patients', [['id' => $person->id, 'name' => 'Пацієнт Якийсь', 'birthDate' => '23.02.2001']])
+            ->assertSeeHtml(route('care-plan.create', [$legalEntity, $person]));
+
+        $encounters = Livewire::test(CarePlanEncounterSelect::class, [
             'legalEntity' => $legalEntity,
+            'person' => $person,
+            'preperson' => null,
         ])
-            ->set('patientSearch.firstName', 'Пацієнт')
-            ->set('patientSearch.lastName', 'Якийсь')
-            ->set('patientSearch.birthDate', '23.02.2001')
-            ->call('searchForPatient')
-            ->assertCount('patientSearchResults', 1)
-            ->call('selectPatient', $person->id)
-            ->assertSet('personId', $person->id)
-            ->assertCount('availableEncounters', 2)
-            ->assertSet(
-                'availableEncounters',
-                static fn (array $availableEncounters): bool =>
-                in_array($encounter->uuid, array_column($availableEncounters, 'uuid'), true)
-                && in_array($syncedEncounter->uuid, array_column($availableEncounters, 'uuid'), true)
-                && !in_array($draftEncounter->uuid, array_column($availableEncounters, 'uuid'), true)
-            );
+            ->assertSeeHtml(route('persons.encounters.care-plans.create', [$legalEntity, $person, $encounter]))
+            ->assertSeeHtml(route('persons.encounters.care-plans.create', [$legalEntity, $person, $syncedEncounter]))
+            ->assertDontSeeHtml(route('persons.encounters.care-plans.create', [$legalEntity, $person, $draftEncounter]))
+            ->instance()
+            ->encounters;
+
+        $this->assertEqualsCanonicalizing([$encounter->id, $syncedEncounter->id], $encounters->pluck('id')->all());
     }
 
     /**

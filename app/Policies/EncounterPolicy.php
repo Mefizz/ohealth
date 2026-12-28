@@ -10,7 +10,9 @@ use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Models\Declaration;
 use App\Models\Employee\Employee;
+use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\Person\Person;
 use App\Models\Preperson;
@@ -195,6 +197,30 @@ class EncounterPolicy
         $legalEntityId = $legalEntityId instanceof \App\Models\LegalEntity ? $legalEntityId->id : $legalEntityId;
 
         return $this->standaloneDocumentResponse($user, $encounter, $patient, $legalEntityId, 'service_request:write');
+    }
+
+    /**
+     * Determine whether the user can issue a device request in the finished encounter of the patient.
+     *
+     * @param  User  $user
+     * @param  Encounter  $encounter
+     * @param  Person  $patient
+     * @param  LegalEntity|int  $legalEntity
+     * @return Response
+     */
+    public function createDeviceRequest(User $user, Encounter $encounter, Person $patient, LegalEntity|int $legalEntity): Response
+    {
+        if ($user->cannot('create', DeviceRequestRequest::class)) {
+            return Response::denyWithStatus(404);
+        }
+
+        return $this->standaloneDocumentResponse(
+            $user,
+            $encounter,
+            $patient,
+            $legalEntity instanceof LegalEntity ? $legalEntity->id : $legalEntity,
+            'device_request:write',
+        );
     }
 
     private function standaloneDocumentResponse(User $user, Encounter $encounter, Person $patient, int $legalEntityId, string $permission): Response

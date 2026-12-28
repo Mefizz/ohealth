@@ -7,12 +7,19 @@
                 <input type="text" id="ehealthStatus" class="input text-gray-500" value="{{ $statusLabel }}" readonly />
             </div>
 
-            @if ($recordEditUrl !== null)
+            @if ($carePlanId === null && $editUrl !== null)
                 <div class="mb-1">
-                    <a href="{{ $recordEditUrl }}" wire:navigate class="button-primary px-8">
-                        {{ __($carePlanId !== null ? 'forms.edit' : 'forms.update') }}
-                    </a>
+                    <a href="{{ $editUrl }}" wire:navigate class="button-primary px-8">{{ __('forms.update') }}</a>
                 </div>
+            @endif
+            @if ($carePlanId !== null && !$isCarePlanSubmitted)
+                @can('update', $this->carePlan)
+                    <div class="mb-1">
+                        <a href="{{ route('care-plans.edit', [legalEntity(), $carePlanId]) }}" wire:navigate class="button-primary px-8">
+                            {{ __('forms.edit') }}
+                        </a>
+                    </div>
+                @endcan
             @endif
             @if ($carePlanId !== null)
                 <div class="mb-1">

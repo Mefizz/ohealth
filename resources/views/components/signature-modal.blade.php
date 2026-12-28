@@ -31,11 +31,7 @@
                     <div class="p-6">
                         <form wire:submit="{{ $method }}">
                             <div class="flex flex-col gap-6">
-                                {{-- Care-plan cancel/complete still @extends this layout and fill @section('custom-fields'). --}}
-                                {{-- Encounter/contract flows pass a $customFields slot instead. Keep both. --}}
-                                @hasSection('custom-fields')
-                                @yield('custom-fields')
-                                @elseif (isset($customFields))
+                                @if (isset($customFields))
                                 {{ $customFields }}
                                 @endif
 

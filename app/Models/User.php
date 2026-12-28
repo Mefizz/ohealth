@@ -463,6 +463,16 @@ class User extends Authenticatable implements MustVerifyEmail, OAuthenticatable
     }
 
     /**
+     * Get the pharmacist employee with medication_dispense:write permission.
+     *
+     * @return Employee|null
+     */
+    public function getPharmacistEmployee(): ?Employee
+    {
+        return $this->getWriterEmployeeByRolePriority(Role::PHARMACIST);
+    }
+
+    /**
      * Get employee by priority with care_plan:write permission.
      *
      * eHealth requires the care plan author to have an active employee_role linking them to a

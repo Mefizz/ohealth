@@ -11,7 +11,7 @@ use Livewire\Attributes\Computed;
 use Illuminate\Database\Eloquent\Collection;
 
 use App\Models\CarePlan;
-use App\Repositories\Repository;
+use App\Models\Person\Person;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Livewire\Component;
@@ -102,7 +102,7 @@ class CarePlanIndex extends Component
         $this->syncBatchIds = [];
         $this->syncInitiationFailed = false;
         try {
-            $persons = Repository::carePlan()->patientsForSync(legalEntity()->id, auth()->user());
+            $persons = Person::withCarePlansSyncedBy(Auth::user(), legalEntity())->orderBy('id')->get();
             foreach ($persons->values() as $index => $person) {
                 try {
                     $batchId = $this->startCarePlanPatientSync($person, firstPageSynchronously: $index === 0);
@@ -142,10 +142,22 @@ class CarePlanIndex extends Component
         $this->flashCarePlanSyncOutcome($outcome);
     }
 
+    /**
+     * Care plans of the legal entity that match the filters.
+     *
+     * @return Collection<int, CarePlan>
+     */
     #[Computed]
     public function carePlans(): Collection
     {
-        return Repository::carePlan()->listing(legalEntity()->id, ['status' => $this->filterStatus, 'completeness' => $this->filterCompleteness, 'name' => $this->filterName, 'startDate' => $this->filterStartDateRange, 'endDate' => $this->filterEndDateRange, 'encounterId' => $this->filterEncounterId, 'requisition' => $this->searchRequisition]);
+        return CarePlan::whereLegalEntityId(legalEntity()->id)
+            ->filterByStatus($this->filterStatus)
+            ->filterByCompleteness($this->filterCompleteness)
+            ->filterByText($this->filterName, $this->filterEncounterId, $this->searchRequisition)
+            ->filterByPeriod($this->filterStartDateRange, $this->filterEndDateRange)
+            ->withListRelations()
+            ->orderedForList()
+            ->get();
     }
 
     public function render()

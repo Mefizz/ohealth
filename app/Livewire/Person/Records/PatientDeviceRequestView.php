@@ -4,92 +4,141 @@ declare(strict_types=1);
 
 namespace App\Livewire\Person\Records;
 
-use App\Livewire\DeviceRequest\DeviceRequestIndex;
+use App\Enums\Person\DeviceRequestStatus;
+use App\Livewire\DeviceRequest\DeviceRequestComponent;
 use App\Models\LegalEntity;
 use App\Models\Person\Person;
-use Illuminate\Support\Str;
+use Illuminate\Contracts\View\View;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 
-class PatientDeviceRequestView extends DeviceRequestIndex
+/**
+ * Details of an issued device request as eHealth keeps them, with the actions on it.
+ */
+class PatientDeviceRequestView extends DeviceRequestComponent
 {
+    /**
+     * eHealth ID of the device request.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $deviceRequestUuid;
+
+    /**
+     * Device request as eHealth keeps it, empty when eHealth has not returned it.
+     *
+     * @var array<string, mixed>
+     */
+    #[Locked]
+    public array $details = [];
+
+    /**
+     * Masked phone number the SMS about the device request can be sent to.
+     *
+     * @var string
+     */
+    #[Locked]
+    public string $phone = '';
+
+    /**
+     * Whether eHealth has not processed the last action on the device request yet.
+     *
+     * @var bool
+     */
+    #[Locked]
+    public bool $isActionPending = false;
+
     public bool $showDeviceCatalog = false;
 
-    public bool $showDispenses = false;
-
-    public bool $showSmsModal = false;
-
-    public bool $showStatusActionModal = false;
-
-    public function mount(LegalEntity $legalEntity, ?Person $person = null, ?string $deviceRequest = null): void
+    /**
+     * Set the device request and get it from eHealth.
+     *
+     * @param  LegalEntity  $legalEntity
+     * @param  Person  $person
+     * @param  string  $deviceRequest
+     * @return void
+     */
+    public function mount(LegalEntity $legalEntity, Person $person, string $deviceRequest): void
     {
-        abort_unless($person?->exists && $deviceRequest !== null && Str::isUuid($deviceRequest), 404);
-        $this->legalEntityId = $legalEntity->id;
         $this->personId = $person->id;
-        $this->patientContext = true;
-        $this->showDetails($deviceRequest, false);
+        $this->deviceRequestUuid = $deviceRequest;
+
+        $this->load();
     }
 
-    public function search(bool $resetPage = true): void
+    /**
+     * Get the device request from eHealth.
+     *
+     * @return void
+     */
+    #[On('device-request-updated')]
+    public function load(): void
     {
-        // Lifecycle actions refresh the displayed request without loading the registry.
-        if ($this->selectedId !== null) {
-            $this->showDetails($this->selectedId, false);
-        }
-    }
+        $this->isActionPending = $this->findRecord($this->deviceRequestUuid)?->isSubmissionPending() ?? false;
+        $details = $this->findDetails($this->deviceRequestUuid);
 
-    public function loadDispenses(): void
-    {
-        if (!$this->canPerform('device_dispense:read')) {
+        if ($details === null) {
             return;
         }
 
-        parent::loadDispenses();
-        $this->showDispenses = true;
+        $this->details = $this->described($details);
+        $this->phone = data_get($details, 'urgent.authentication_method_current.phone_number') ?? '';
     }
 
-    public function openSmsModal(): void
+    /**
+     * Get the device request again once eHealth has processed the action on it.
+     *
+     * @return void
+     */
+    public function checkAction(): void
     {
-        if (!$this->canPerform('device_request:resend')) {
-            return;
-        }
-        abort_unless($this->selectedId !== null && $this->phone !== '' && ($this->selected['status'] ?? '') === 'active', 404);
-        $this->phoneConfirmed = false;
-        $this->showSmsModal = true;
-    }
-
-    public function resendSms(): void
-    {
-        $phoneWasConfirmed = $this->phoneConfirmed;
-        parent::resendSms();
-        if ($phoneWasConfirmed && !$this->phoneConfirmed) {
-            $this->showSmsModal = false;
+        if (!($this->findRecord($this->deviceRequestUuid)?->isSubmissionPending() ?? false)) {
+            $this->load();
         }
     }
 
-    public function startAction(string $action): void
+    /**
+     * Status of the device request.
+     *
+     * @return DeviceRequestStatus|null
+     */
+    #[Computed]
+    public function status(): ?DeviceRequestStatus
     {
-        if (!$this->canPerform('device_request:' . $action)) {
-            return;
-        }
-
-        $this->showStatusActionModal = false;
-        $this->action = '';
-        parent::startAction($action);
-        $this->showStatusActionModal = $this->action === $action;
+        return DeviceRequestStatus::resolve($this->details['status'] ?? null);
     }
 
-    public function openSignatureModal(): void
+    /**
+     * Whether the device request is issued by the current legal entity, which only can change it.
+     *
+     * @return bool
+     */
+    #[Computed]
+    public function isOwn(): bool
     {
-        parent::openSignatureModal();
-        if ($this->showSignatureModal) {
-            $this->showStatusActionModal = false;
-        }
+        return data_get($this->details, 'requester_legal_entity.identifier.value') === legalEntity()->uuid;
     }
 
-    public function render()
+    /**
+     * Names of the device parameters keyed by codes.
+     *
+     * @return array<string, string>
+     */
+    #[Computed]
+    public function parameterNames(): array
     {
-        return view('livewire.person.records.device-request-view', [
-            'person' => $this->person,
-            'parameterNames' => dictionary()->basics()->byName('device_request_code_parameter')->flattenedChildValues()->toArray(),
-        ]);
+        return dictionary()->basics()->byName('device_request_code_parameter', false)->flattenedChildValues()->all();
+    }
+
+    /**
+     * Render the page of the device request.
+     *
+     * @return View
+     */
+    public function render(): View
+    {
+        return view('livewire.person.records.device-request-view');
     }
 }

@@ -1,5 +1,6 @@
 @use('App\Enums\Person\MedicationRequestStatus')
 @use('App\Models\MedicalEvents\Sql\Encounter')
+@use('App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest')
 
 <x-layouts.patient
     :showLegacyMessages="false"
@@ -24,21 +25,31 @@
             @endif
 
             @if ($personId)
+                @can('create', [MedicationRequestRequest::class, legalEntity()])
+                    <a
+                        href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $personId]) }}"
+                        class="button-primary px-5 py-2 text-sm whitespace-nowrap"
+                    >{{ __('care-plan.issue_eprescription') }}</a>
+                @endcan
                 <livewire:person.records.patient-approval
                     :person-id="$personId"
                     :key="'prescriptions-patient-approval-' . $personId"
                 />
             @endif
 
-            <x-buttons.sync
-                wire:click="synchronizeSignedPrescriptions"
-                wire:loading.attr="disabled"
-                wire:target="synchronizeSignedPrescriptions"
-            >
-                {{ __('medication-requests.synchronize_signed_details') }}
-            </x-buttons.sync>
+            @if ($personId)
+                @can('medication_request:read')
+                    <x-buttons.sync @click="$dispatch('synchronize-medication-requests')">
+                        {{ __('medication-requests.synchronize') }}
+                    </x-buttons.sync>
+                @endcan
+            @endif
         </div>
     </x-slot>
+
+    @if ($personId)
+        @include('livewire.medication-request.parts.issued-components')
+    @endif
 
     <div class="breadcrumb-form shift-content p-4">
         <div class="mt-6 w-full" x-data="{ showAdditionalParams: false }">
@@ -304,6 +315,20 @@
                                             @icon('eye', 'w-4 h-4 shrink-0')
                                             {{ $expandedUuid === $recordUuid ? __('Приховати деталі') : __('forms.view_details') }}
                                         </button>
+                                        @if (!$isSearchMode && $activeTab === 'requests' && $personId && !empty($record['encounterId']))
+                                            @can('create', [MedicationRequestRequest::class, legalEntity()])
+                                                <a
+                                                    href="{{ route('persons.encounters.eprescriptions.edit', ['legalEntity' => legalEntity(), 'person' => $personId, 'encounter' => $record['encounterId'], 'medicationRequest' => $record['id']]) }}"
+                                                    class="dropdown-item"
+                                                >
+                                                    @icon('edit', 'w-4 h-4 shrink-0')
+                                                    {{ __('medication-requests.open_request') }}
+                                                </a>
+                                            @endcan
+                                        @endif
+                                        @if (!$isSearchMode && $activeTab === 'prescriptions' && $personId)
+                                            @include('livewire.medication-request.parts.issued-actions', ['prescription' => $record, 'actionClass' => 'dropdown-item'])
+                                        @endif
                                         @if ($isSearchMode && $importId !== '')
                                             <button
                                                 type="button"

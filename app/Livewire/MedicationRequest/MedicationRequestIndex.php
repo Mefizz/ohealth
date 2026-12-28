@@ -4,212 +4,356 @@ declare(strict_types=1);
 
 namespace App\Livewire\MedicationRequest;
 
-use App\Core\BaseForm;
-use App\Exceptions\EHealth\EHealthValidationException;
-use App\Models\LegalEntity;
-use App\Services\MedicalEvents\MedicationDispenseLifecycleService;
+use App\Classes\eHealth\Api\Responses\Collections\MedicationDispenseDetails;
+use App\Classes\eHealth\Api\Responses\Collections\MedicationRequestDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ProgramQualificationDetails;
+use App\Classes\eHealth\EHealth;
+use App\Core\Arr;
+use App\Dto\MedicationDispense\Ehealth as EhealthData;
+use App\Dto\MedicationDispense\EhealthPayment as EhealthPaymentData;
+use App\Dto\MedicationDispense\EhealthQualify as EhealthQualifyData;
+use App\Enums\Medication\MedicationDispenseStatus;
+use App\Enums\Person\MedicationRequestStatus;
+use App\Enums\ProgramQualificationStatus;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthException;
+use App\Exceptions\Signature\SignatureException;
+use App\Livewire\MedicationRequest\Forms\MedicationDispenseForm;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Throwable;
 
+/**
+ * Search of medication requests by number and dispensing of their medications in a pharmacy.
+ */
 class MedicationRequestIndex extends Component
 {
-    public LegalEntity $legalEntity;
+    public MedicationDispenseForm $form;
 
     public string $requestNumber = '';
 
-    public string $code = '';
-
-    public string $medicationQty = '';
-
-    /** @var list<array<string, mixed>> */
+    /**
+     * Medication requests found in eHealth.
+     *
+     * @var list<array<string, mixed>>
+     */
+    #[Locked]
     public array $searchResults = [];
 
     public bool $hasSearched = false;
 
-    public ?string $errorMessage = null;
-
-    public ?string $selectedRequestId = null;
-
     public bool $showSignatureModal = false;
 
-    public ?string $actionType = 'dispense';
-
-    public BaseForm $form;
-
-    public function search(MedicationDispenseLifecycleService $service): void
+    /**
+     * Find the medication requests with the entered number in eHealth.
+     *
+     * @return void
+     */
+    public function search(): void
     {
-        abort_unless($this->userCanDispense(), 403);
-        $this->validate([
-            'requestNumber' => 'required|string',
-        ], [], [
-            'requestNumber' => 'номер електронного рецепта',
-        ]);
+        $this->reset('searchResults', 'hasSearched');
+        $this->form->reset();
 
-        $this->errorMessage = null;
-        $this->hasSearched = true;
-        $this->selectedRequestId = null;
-        $this->requestNumber = $service->formatRequestNumber($this->requestNumber);
+        $characters = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $this->requestNumber));
+        $this->requestNumber = implode('-', str_split($characters, 4));
 
-        try {
-            $this->searchResults = $service->searchByRequestNumber($this->requestNumber);
+        $this->validate(
+            ['requestNumber' => ['required', 'string', 'max:19']],
+            attributes: ['requestNumber' => __('medication-requests.pharmacy.request_number')],
+        );
 
-            if ($this->searchResults === []) {
-                $this->errorMessage = 'Електронний рецепт не знайдено.';
-            } elseif (count($this->searchResults) === 1) {
-                $this->selectRequest((string) ($this->searchResults[0]['id'] ?? $this->searchResults[0]['uuid'] ?? ''));
-            }
-        } catch (Throwable $exception) {
-            Log::error('Pharmacy eRx search failed: '.$exception->getMessage());
-            $this->errorMessage = 'Помилка під час пошуку: '.$exception->getMessage();
-            $this->searchResults = [];
-        }
-    }
-
-    public function selectRequest(string $requestId): void
-    {
-        $this->selectedRequestId = $requestId;
-        $request = $this->selectedRequest();
-        $qty = data_get($request, 'medication_qty') ?: data_get($request, 'dispense_request.quantity.value') ?: '';
-        $this->medicationQty = $qty !== '' && $qty !== null ? (string) $qty : '';
-        $this->code = '';
-    }
-
-    public function openDispenseSignature(): void
-    {
-        abort_unless($this->userCanDispense(), 403);
-        try {
-            $this->validate([
-                'selectedRequestId' => 'required|string',
-                'code' => 'required|string|min:4',
-                'medicationQty' => 'required|numeric|min:0.01',
-            ], [], [
-                'selectedRequestId' => 'електронний рецепт',
-                'code' => 'код погашення з СМС',
-                'medicationQty' => 'кількість',
-            ]);
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-            $this->setErrorBag($exception->validator->getMessageBag());
-
-            return;
-        }
-
-        $this->actionType = 'dispense';
-        $this->showSignatureModal = true;
-    }
-
-    public function sign(
-        MedicationDispenseLifecycleService $service,
-        string $keyContainer = '',
-        string $password = ''
-    ): void {
-        $this->form->useSigningSecrets($keyContainer, $password);
-        abort_unless($this->userCanDispense(), 403);
-        try {
-            $this->validate([
-                'selectedRequestId' => 'required|string',
-                'code' => 'required|string|min:4',
-                'medicationQty' => 'required|numeric|min:0.01',
-            ]);
-            $validated = $this->form->validate($this->form->signingRules());
-        } catch (ValidationException $exception) {
-            Session::flash('error', $exception->validator->errors()->first());
-            $this->setErrorBag($exception->validator->getMessageBag());
-
-            return;
-        }
-
-        $this->searchResults = $service->searchByRequestNumber($this->requestNumber);
-        $request = $this->selectedRequest();
-        if ($request === null) {
-            Session::flash('error', 'Електронний рецепт не знайдено. Повторіть пошук.');
-            $this->showSignatureModal = false;
-
-            return;
-        }
-
-        try {
-            $employee = Auth::user()?->employees()
-                ->where('legal_entity_id', $this->legalEntity->id)
-                ->whereIn('employee_type', ['PHARMACIST', 'PHARMACIST_ADMIN'])
-                ->where('status', \App\Enums\Person\Status::APPROVED)
-                ->with(['division', 'party'])
-                ->first()
-                ?? Auth::user()?->employees()
-                    ->where('legal_entity_id', $this->legalEntity->id)
-                    ->whereNotNull('division_id')
-                    ->where('status', \App\Enums\Person\Status::APPROVED)
-                    ->with(['division', 'party'])
-                    ->first()
-                ?? Auth::user()?->employees()
-                    ->where('legal_entity_id', $this->legalEntity->id)
-                    ->with(['division', 'party'])
-                    ->first();
-
-            $service->dispense(
-                $request,
-                [
-                    'code' => $this->code,
-                    'medication_qty' => $this->medicationQty,
-                    'password' => $validated['password'],
-                    'knedp' => $validated['knedp'],
-                    'keyContainer' => $validated['keyContainer'],
-                ],
-                $service->resolvePharmacyEmployeeContext($employee)
-            );
-
-            $this->showSignatureModal = false;
-            Session::flash('success', 'Електронний рецепт успішно погашено в аптеці.');
-            $this->search($service);
-        } catch (EHealthValidationException $exception) {
-            $exception->report();
-            Session::flash('error', $exception->getTranslatedMessage());
-            $this->showSignatureModal = false;
-        } catch (Throwable $exception) {
-            Log::error('Pharmacy eRx dispense failed: '.$exception->getMessage());
-            Session::flash('error', 'Не вдалося погасити рецепт: '.$exception->getMessage());
-            $this->showSignatureModal = false;
-        }
+        $this->loadMedicationRequests();
     }
 
     /**
-     * @return array<string, mixed>|null
+     * Choose the medication request to dispense and get the medications its medical program allows.
+     *
+     * @param  string  $medicationRequestId
+     * @return void
      */
-    public function selectedRequest(): ?array
+    public function selectRequest(string $medicationRequestId): void
     {
-        if ($this->selectedRequestId === null || $this->selectedRequestId === '') {
-            return null;
+        $this->form->reset();
+
+        $medicationRequest = $this->findMedicationRequest($medicationRequestId);
+
+        if (
+            $medicationRequest === null
+            || MedicationRequestStatus::resolve($medicationRequest['status']) !== MedicationRequestStatus::ACTIVE
+        ) {
+            Session::flash('error', __('medication-requests.pharmacy.messages.unavailable'));
+
+            return;
         }
 
-        foreach ($this->searchResults as $result) {
-            $id = (string) ($result['id'] ?? $result['uuid'] ?? '');
-            if ($id === $this->selectedRequestId) {
-                return $result;
-            }
+        $divisionUuid = Auth::user()->getPharmacistEmployee()?->division?->uuid;
+
+        if ($divisionUuid === null) {
+            Session::flash('error', __('medication-requests.pharmacy.messages.pharmacist_missing'));
+
+            return;
         }
 
-        return null;
+        $this->form->medicalProgramId = $medicationRequest['medical_program']['id'];
+        $this->form->divisionId = $divisionUuid;
+
+        $participants = $this->fetchParticipants($medicationRequestId);
+
+        if ($participants === []) {
+            $this->form->reset();
+
+            return;
+        }
+
+        $medicationInfo = $medicationRequest['medication_info'];
+
+        $this->form->medicationRequestId = $medicationRequestId;
+        $this->form->fundingSource = $medicationRequest['medical_program']['funding_source'];
+        $this->form->participants = $participants;
+        $this->form->participantId = count($participants) === 1 ? $participants[0]['id'] : '';
+        $this->form->medicationQty = (string) (
+            $medicationInfo['medication_remaining_qty'] ?? $medicationInfo['medication_qty']
+        );
     }
 
-    public function render()
+    /**
+     * Validate the dispense and open the signature modal.
+     *
+     * @return void
+     */
+    public function openDispenseSignature(): void
+    {
+        $this->showSignatureModal = $this->validateForm($this->form->rulesForDispense()) !== null;
+    }
+
+    /**
+     * Dispense the medication: create the medication dispense in eHealth, sign and process it.
+     *
+     * @param  string  $keyContainer  Key container in base64
+     * @param  string  $password
+     * @return void
+     */
+    public function sign(string $keyContainer = '', string $password = ''): void
+    {
+        $this->form->useSigningSecrets($keyContainer, $password);
+
+        $validated = $this->validateForm([...$this->form->rulesForDispense(), ...$this->form->signingRules()]);
+
+        if ($validated === null) {
+            $this->showSignatureModal = $this->getErrorBag()->hasAny(['form.knedp', 'form.keyContainer', 'form.password']);
+
+            return;
+        }
+
+        $this->showSignatureModal = false;
+
+        try {
+            $medicationDispense = $this->dispense($validated);
+        } catch (SignatureException $exception) {
+            $exception->handle('Error when signing medication dispense');
+
+            return;
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error when dispensing medication');
+
+            return;
+        } catch (Throwable $exception) {
+            $this->handleOperationErrors(
+                $exception,
+                'Medication is not dispensed',
+                __('medication-requests.pharmacy.messages.dispense_failed'),
+            );
+
+            return;
+        }
+
+        $this->form->reset();
+
+        if ($medicationDispense['status'] === MedicationDispenseStatus::PROCESSED->value) {
+            Session::flash('success', __('medication-requests.pharmacy.messages.dispensed'));
+        } else {
+            Session::flash('warning', __('medication-requests.pharmacy.messages.not_processed'));
+        }
+
+        $this->loadMedicationRequests();
+    }
+
+    /**
+     * Render the search page of medication requests.
+     *
+     * @return View
+     */
+    public function render(): View
     {
         return view('livewire.medication-request.medication-request-index');
     }
 
-    private function userCanDispense(): bool
+    /**
+     * Get the medication requests with the entered number from eHealth.
+     *
+     * @return void
+     */
+    protected function loadMedicationRequests(): void
     {
-        $user = Auth::user();
+        try {
+            $medicationRequests = EHealth::medicationRequest()
+                ->searchByPharmacy(['request_number' => $this->requestNumber])
+                ->validate();
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error while searching for medication requests');
 
-        if ($user === null) {
-            return false;
+            return;
+        } catch (Throwable $exception) {
+            $this->handleOperationErrors(
+                $exception,
+                'Medication requests are not found',
+                __('medication-requests.search_failed'),
+            );
+
+            return;
         }
 
-        return $user->can('medication_dispense:write')
-            || $user->can('medication_dispense:process')
-            || $user->can('medication_request:details_pharm');
+        $this->searchResults = collect($medicationRequests)
+            ->map(static fn (MedicationRequestDetails $medicationRequest): array => Arr::only(
+                $medicationRequest->all(),
+                ['id', 'status', 'request_number', 'medical_program', 'medication_info'],
+            ))
+            ->values()
+            ->all();
+        $this->hasSearched = true;
+    }
+
+    /**
+     * Find the medication request among the search results.
+     *
+     * @param  string  $medicationRequestId
+     * @return array<string, mixed>|null
+     */
+    protected function findMedicationRequest(string $medicationRequestId): ?array
+    {
+        return array_find(
+            $this->searchResults,
+            static fn (array $medicationRequest): bool => $medicationRequest['id'] === $medicationRequestId,
+        );
+    }
+
+    /**
+     * Get the medications the medical program allows for the medication request, flashing the reason when there are none.
+     *
+     * @param  string  $medicationRequestId
+     * @return list<array<string, mixed>>
+     */
+    protected function fetchParticipants(string $medicationRequestId): array
+    {
+        try {
+            /** @var ProgramQualificationDetails|null $program */
+            $program = EHealth::medicationRequest()
+                ->qualify($medicationRequestId, objectMapper()->map($this->form, EhealthQualifyData::class)->toArray())
+                ->validate()
+                ->firstWhere('program_id', $this->form->medicalProgramId);
+        } catch (EHealthException|EHealthConnectionException $exception) {
+            $exception->handle('Error when checking the medical program of a medication request');
+
+            return [];
+        } catch (Throwable $exception) {
+            $this->handleOperationErrors(
+                $exception,
+                'Medical program of a medication request is not checked',
+                __('medication-requests.pharmacy.messages.program_unavailable'),
+            );
+
+            return [];
+        }
+
+        $participants = $program?->get('status') === ProgramQualificationStatus::VALID->value
+            ? $program->get('participants')
+            : [];
+
+        if ($participants === []) {
+            Session::flash(
+                'error',
+                $program?->get('rejection_reason') ?? __('medication-requests.pharmacy.messages.program_unavailable'),
+            );
+        }
+
+        return $participants;
+    }
+
+    /**
+     * Create the medication dispense and process its signed content. eHealth processes the dispense at once when the
+     * medical program does not require a signature.
+     *
+     * @param  array<string, mixed>  $validated  Form data
+     * @return MedicationDispenseDetails
+     * @throws EHealthConnectionException|EHealthException|SignatureException|ValidationException
+     */
+    protected function dispense(array $validated): MedicationDispenseDetails
+    {
+        $response = EHealth::medicationDispense()->create(
+            ['medication_dispense' => objectMapper()->map($this->form, EhealthData::class)->toArray()],
+            $validated['code'],
+        );
+        $medicationDispense = $response->validate();
+
+        if ($medicationDispense['status'] !== MedicationDispenseStatus::NEW->value) {
+            return $medicationDispense;
+        }
+
+        $signedContent = signatureService()->signData(
+            [...$response->getData(), ...objectMapper()->map($this->form, EhealthPaymentData::class)->toArray()],
+            $validated['knedp'],
+            $validated['keyContainer'],
+            $validated['password'],
+            Auth::user()->party->taxId,
+        );
+
+        return EHealth::medicationDispense()
+            ->process($medicationDispense['id'], [
+                'signed_medication_dispense' => $signedContent,
+                'signed_content_encoding' => 'base64',
+            ])
+            ->validate();
+    }
+
+    /**
+     * Validate the form against the given rules, flashing the first error.
+     *
+     * @param  array  $rules
+     * @return array|null  Null when the data is invalid
+     */
+    protected function validateForm(array $rules): ?array
+    {
+        try {
+            return $this->form->validate($rules);
+        } catch (ValidationException $exception) {
+            Session::flash('error', $exception->validator->errors()->first());
+            $this->setErrorBag($exception->validator->getMessageBag());
+
+            return null;
+        }
+    }
+
+    /**
+     * Log an unexpected failure and flash the given message.
+     *
+     * @param  Throwable  $exception
+     * @param  string  $logMessage
+     * @param  string  $flashMessage
+     * @return void
+     */
+    protected function handleOperationErrors(Throwable $exception, string $logMessage, string $flashMessage): void
+    {
+        Log::channel('e_health_errors')->error($logMessage, [
+            'class' => static::class,
+            'exception' => $exception::class,
+            'error_message' => $exception->getMessage(),
+        ]);
+
+        Session::flash('error', $flashMessage);
     }
 }

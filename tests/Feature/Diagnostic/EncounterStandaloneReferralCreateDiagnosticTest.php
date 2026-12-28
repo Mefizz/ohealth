@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Diagnostic;
 
-use App\Classes\eHealth\Api\Patient\ServiceRequest as PatientServiceRequest;
-use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Person\EncounterStatus;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
@@ -13,16 +11,14 @@ use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\ServiceRequestRequest;
 use App\Models\Person\Person;
 use App\Models\User;
-use App\Services\MedicalEvents\ReferralRequestLifecycleService;
-use App\Services\MedicalEvents\Mappers\ServiceRequestMapper;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\BuildsServiceRequestResponses;
 use Tests\TestCase;
 
 /**
@@ -33,6 +29,7 @@ use Tests\TestCase;
  */
 class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
 {
+    use BuildsServiceRequestResponses;
     use DatabaseTransactions;
 
     protected User $user;
@@ -121,70 +118,6 @@ class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
         ]);
     }
 
-    public function test_transfer_draft_round_trips_fhir_references_through_storage_and_signing(): void
-    {
-        $lifecycle = app(ReferralRequestLifecycleService::class);
-        $performer = (string) Str::uuid();
-        $division = (string) Str::uuid();
-        $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData')->andReturn(['data' => [['status' => 'VALID']]]);
-        $this->mock(PatientServiceRequest::class, function ($mock) use ($performer, $division, $prequalifyResponse): void {
-            $mock->shouldReceive('prequalify')->once()->withArgs(function (string $personUuid, array $payload) use ($performer, $division): bool {
-                $this->assertSame($this->person->uuid, $personUuid);
-                $this->assertSame([], $payload['programs']);
-                $this->assertSame($performer, data_get($payload, 'service_request.performer.identifier.value'));
-                $this->assertSame($division, data_get($payload, 'service_request.location_reference.identifier.value'));
-
-                return true;
-            })->andReturn($prequalifyResponse);
-        });
-        $context = $lifecycle->resolveEncounterEmployeeContext($this->encounter, $this->employee->id);
-        $uuid = $lifecycle->prepareEncounterDraftForSigning($this->encounter, [
-            'quantity' => 1.0,
-            'service_id' => (string) Str::uuid(),
-            'category' => 'transfer_of_care',
-            'performer' => $performer,
-            'location_reference' => $division,
-            'performer_type' => 'THERAPIST',
-        ], $context);
-        $record = ServiceRequestRequest::where('uuid', $uuid)->firstOrFail();
-
-        $this->assertSame($performer, $record->performer->value);
-        $this->assertSame('legal_entity', data_get($record->performer->identifier, 'type.coding.0.code'));
-        $this->assertSame('eHealth/resources', data_get($record->performer->identifier, 'type.coding.0.system'));
-        $this->assertSame($division, $record->locationReference->value);
-        $this->assertSame('division', data_get($record->locationReference->identifier, 'type.coding.0.code'));
-        $this->assertSame('THERAPIST', $record->performerType->coding->first()->code);
-        $this->assertSame('SPECIALITY_TYPE', $record->performerType->coding->first()->system);
-
-        $data = $lifecycle->buildSignDbData($record, null, $this->encounter, $context);
-        $payload = (new ServiceRequestMapper())->toCreateSignedContent($data, [
-            'person_uuid' => $this->person->uuid,
-            'encounter_uuid' => $this->encounter->uuid,
-            'employee_uuid' => $this->employee->uuid,
-            'legal_entity_uuid' => $this->legalEntity->uuid,
-        ]);
-        $this->assertSame($performer, data_get($payload, 'performer.identifier.value'));
-        $this->assertSame($division, data_get($payload, 'location_reference.identifier.value'));
-        $this->assertSame('THERAPIST', data_get($payload, 'performer_type.coding.0.code'));
-
-        $ids = [$record->performerId, $record->locationReferenceId, $record->performerTypeId];
-        $lifecycle->saveServiceRequest($data + ['status' => 'active'], $this->person->id);
-        $record = $record->fresh();
-        $this->assertSame($ids, [$record->performerId, $record->locationReferenceId, $record->performerTypeId]);
-
-        unset($data['performer'], $data['location_reference'], $data['performer_type']);
-        $lifecycle->saveServiceRequest($data + ['status' => 'active'], $this->person->id);
-        $record = $record->fresh();
-        $this->assertSame($ids, [$record->performerId, $record->locationReferenceId, $record->performerTypeId]);
-
-        $lifecycle->saveServiceRequest($data + ['status' => 'active', 'performer' => null, 'location_reference' => null, 'performer_type' => null], $this->person->id);
-        $record = $record->fresh();
-        $this->assertNull($record->performerId);
-        $this->assertNull($record->locationReferenceId);
-        $this->assertNull($record->performerTypeId);
-    }
-
     public function test_transfer_schema_supports_install_upgrade_idempotence_and_rollback(): void
     {
         $migration = require database_path('migrations/update/0_1/2026_10_01_142000_add_transfer_fields_to_service_request_requests_table.php');
@@ -241,11 +174,11 @@ class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
         $this->assertSame('active', $existingRecord->fresh()->status);
         $this->assertSame($existingRecord->serviceId, $existingRecord->fresh()->serviceId);
 
-        $lifecycle = app(ReferralRequestLifecycleService::class);
-        $uuid = $lifecycle->createEncounterDraft($this->encounter, [
-            'quantity' => 1.0, 'service_id' => (string) Str::uuid(), 'category' => 'diagnostic_procedure',
-        ], $lifecycle->resolveEncounterEmployeeContext($this->encounter, $this->employee->id));
-        $draft = ServiceRequestRequest::whereUuid($uuid)->firstOrFail();
+        $draft = ServiceRequestRequest::create([
+            'uuid' => (string) Str::uuid(), 'employee_id' => $this->employee->id,
+            'person_id' => $this->person->id, 'status' => 'draft',
+            'service_id' => (string) Str::uuid(), 'quantity' => 1,
+        ])->fresh();
         $this->assertNull($draft->performerId);
         $this->assertNull($draft->locationReferenceId);
         $this->assertNull($draft->performerTypeId);
@@ -283,60 +216,6 @@ class EncounterStandaloneReferralCreateDiagnosticTest extends TestCase
 
         $this->assertFalse(Schema::hasColumn('service_request_requests', 'performer_type_id'));
         $this->assertTrue(Schema::hasColumns('service_request_requests', ['performer_id', 'location_reference_id']));
-    }
-
-    public function testPrepareEncounterDraftForSigningPersistsStandaloneServiceRequestWithProgram(): void
-    {
-        $serviceId = (string) Str::uuid();
-        $programId = (string) Str::uuid();
-
-        $prequalifyResponse = Mockery::mock(EHealthResponse::class);
-        $prequalifyResponse->shouldReceive('getData')->andReturn([
-            'data' => [['status' => 'VALID']],
-        ]);
-
-        $patientApi = Mockery::mock(PatientServiceRequest::class)->makePartial();
-        $patientApi->shouldReceive('prequalify')
-            ->once()
-            ->andReturn($prequalifyResponse);
-        $this->app->instance(PatientServiceRequest::class, $patientApi);
-
-        $lifecycle = app(ReferralRequestLifecycleService::class);
-        $employeeContext = $lifecycle->resolveEncounterEmployeeContext($this->encounter, $this->employee->id);
-
-        $this->assertSame($this->employee->id, $employeeContext['employee_id']);
-
-        $draftUuid = $lifecycle->prepareEncounterDraftForSigning(
-            $this->encounter,
-            [
-                'kind' => 'service_request',
-                'service_id' => $serviceId,
-                'category' => 'diagnostic_procedure',
-                'quantity' => 1,
-                'priority' => 'routine',
-                'started_at' => now()->format('d.m.Y'),
-                'ended_at' => now()->addMonths(3)->format('d.m.Y'),
-                'program_id' => $programId,
-                'inform_with' => (string) Str::uuid(),
-                'note' => 'standalone from encounter',
-            ],
-            $employeeContext
-        );
-
-        $this->assertNotEmpty($draftUuid);
-        $this->assertDatabaseHas('service_request_requests', [
-            'uuid' => $draftUuid,
-            'service_id' => $serviceId,
-            'program_id' => $programId,
-            'status' => 'draft',
-            'person_id' => $this->person->id,
-            'employee_id' => $this->employee->id,
-        ]);
-
-        $local = ServiceRequestRequest::whereUuid($draftUuid)->first();
-        $this->assertNotNull($local);
-        $this->assertSame($this->encounter->uuid, $local->context?->value);
-        $this->assertNull($local->basedOnId);
     }
 
     private function transferUpgradePath(): string

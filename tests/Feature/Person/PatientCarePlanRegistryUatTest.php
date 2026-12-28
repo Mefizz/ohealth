@@ -18,10 +18,10 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
-use App\Repositories\CarePlanActivityRepository;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
@@ -33,6 +33,7 @@ use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
 
 class PatientCarePlanRegistryUatTest extends TestCase
 {
+    use CreatesFhirCarePlans;
     use CompositionTestFixtures;
     use DatabaseTransactions {
         beginDatabaseTransaction as beginIsolatedTransaction;
@@ -68,12 +69,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['title'] = 'Canonical plan';
         $repository = app(CarePlanRepository::class);
-        $canonical = $repository->storeResource($resource, $person->id, $legalEntity->id);
-        $ids = [$legacy->id, $draft->id, $canonical->id];
-
-        $this->assertEqualsCanonicalizing($ids, $repository->getByPersonId($person->id, legalEntityId: $legalEntity->id)->modelKeys());
-        $this->assertEqualsCanonicalizing($ids, $repository->listing($legalEntity->id, [])->modelKeys());
-        $this->assertEqualsCanonicalizing($ids, $repository->getByLegalEntity($legalEntity->id)->modelKeys());
+        $canonical = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
 
         foreach ([PatientCarePlans::class, CarePlanIndex::class] as $componentClass) {
             $component = Livewire::test($componentClass, ['legalEntity' => $legalEntity, 'personId' => $person->id])
@@ -92,7 +88,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $this->assertNotSame(1, $legacy->fresh()->detailsSyncedAt);
         Http::assertNothingSent();
         $this->expectException(InvalidArgumentException::class);
-        $repository->getResource($legacy->id);
+        $this->storedCarePlanResource($legacy->id);
     }
 
     public function test_canonical_plan_with_legacy_activity_offers_read_only_details(): void
@@ -101,7 +97,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $repository = app(CarePlanRepository::class);
         $resource = json_decode(file_get_contents(base_path('tests/Fixtures/CarePlan/plan.json')), true, flags: JSON_THROW_ON_ERROR);
         $resource['title'] = 'Partially imported plan';
-        $plan = $repository->storeResource($resource, $person->id, $legalEntity->id);
+        $plan = $this->storeCarePlan($resource, $person->id, $legalEntity->id);
         CarePlanActivity::forceCreate(['carePlanId' => $plan->id, 'uuid' => (string) Str::uuid(), 'status' => 'scheduled', 'kind' => 'medication_request']);
 
         Livewire::test(PatientCarePlans::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])
@@ -112,10 +108,8 @@ class PatientCarePlanRegistryUatTest extends TestCase
             ->assertSee(__('care-plan.registry_incomplete'))
             ->assertSee(route('care-plans.show', [$legalEntity, $plan->id]), false);
 
-        $this->assertTrue($repository->findById($plan->id)->requiresFhirImport());
-        $activity = CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail();
-        $this->expectException(InvalidArgumentException::class);
-        app(CarePlanActivityRepository::class)->getResource($activity->id);
+        $this->assertTrue(CarePlan::with('activities')->find($plan->id)->requiresFhirImport());
+        $this->assertNull(CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail()->detailsSyncedAt);
     }
 
     public function test_full_import_unlocks_the_existing_legacy_plan_without_creating_a_duplicate(): void
@@ -127,11 +121,11 @@ class PatientCarePlanRegistryUatTest extends TestCase
             'uuid' => $resource['id'], 'title' => 'Legacy before import', 'status' => 'active',
         ]);
         $repository = app(CarePlanRepository::class);
-        $imported = $repository->storeAggregate($resource, [], $person->id, $legalEntity->id);
+        $imported = $repository->syncWithActivities($this->carePlanDetails($resource), $this->activityList([]), $person->id, $legalEntity->id);
 
         $this->assertSame($legacy->id, $imported->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereLegalEntityId($legalEntity->id)->count());
-        $this->assertFalse($repository->findById($imported->id)->requiresFhirImport());
+        $this->assertFalse(CarePlan::with('activities')->find($imported->id)->requiresFhirImport());
 
         Livewire::test(PatientCarePlans::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])
             ->assertOk()->assertDontSee(__('care-plan.registry_incomplete'))
@@ -181,7 +175,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
     private function mockSyncFirstPage(Person $person): void
     {
         $response = Mockery::mock(EHealthResponse::class);
-        $response->shouldReceive('validate')->once()->andReturn([['id' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Queued plan']]);
+        $response->shouldReceive('validate')->once()->andReturn($this->carePlanList([['id' => (string) Str::uuid(), 'status' => 'active', 'title' => 'Queued plan']]));
         $response->shouldReceive('isNotLast')->once()->andReturn(false);
         $api = Mockery::mock(CarePlanApi::class);
         $api->shouldReceive('withToken')->once()->andReturnSelf();

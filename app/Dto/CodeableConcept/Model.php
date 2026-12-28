@@ -40,6 +40,17 @@ class Model
     }
 
     /**
+     * Codeable concepts from a validated eHealth response, an empty list when the response has none.
+     *
+     * @param  list<array{coding: list<array{system: string, code: string}>, text?: string|null}>|null  $codeableConcepts
+     * @return list<self>
+     */
+    public static function mapMany(?array $codeableConcepts): array
+    {
+        return array_values(array_filter(array_map(self::map(...), $codeableConcepts ?? [])));
+    }
+
+    /**
      * Codeable concept as database attributes.
      *
      * @return array{coding: list<array{system: string, code: string}>, text: string|null}

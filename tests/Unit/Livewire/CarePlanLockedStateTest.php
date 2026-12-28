@@ -4,10 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Livewire;
 
+use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
 use App\Livewire\CarePlan\CarePlanApprovals;
-use App\Livewire\CarePlan\CarePlanComponent;
 use App\Livewire\CarePlan\CarePlanShow;
-use App\Traits\InteractsWithApprovals;
 use Livewire\Attributes\Locked;
 use ReflectionClass;
 use Tests\TestCase;
@@ -26,42 +25,25 @@ class CarePlanLockedStateTest extends TestCase
     {
         $properties = [
             CarePlanShow::class => [
-                'carePlan',
-                'carePlanUuid',
-                'activityToSign',
-                'activityToDelete',
-                'dictionaries',
-                'ePrescriptionRequestIdToSign',
-                'ePrescriptionSelectedActivity',
-                'ePrescriptionSelectedProgram',
-                'ePrescriptionRemainingQty',
-                'ePrescriptionEligibleEncounters',
-                'referralRequestIdToSign',
-                'referralSelectedActivity',
-                'referralRemainingQty',
-                'participatingDeviceProgramIds',
-                'activePrescriptions',
-                'activeReferrals',
-                'printableContent',
-                'searchResults',
-                'selectedProduct',
-                'availableConditions',
-                'outcomeReferences',
-                'approvalId',
-                'pollingLinkId',
-                'currentAuthMethod',
-                'authMethods',
+                'carePlanId',
+                'planSubmission',
+                'planSyncBatchId',
+                'activateAfterSubmission',
+            ],
+            CarePlanActivityShow::class => [
+                'carePlanId',
+                'activityId',
+                'submissionStates',
             ],
             CarePlanApprovals::class => [
                 'carePlanId',
-                'carePlanUuid',
-                'patientUuid',
-                'approvals',
-                'employees',
-                'approvalId',
-                'pollingLinkId',
-                'currentAuthMethod',
                 'authMethods',
+                'approvalUuid',
+                'confirmationMethod',
+                'requestLinkId',
+                'smsLinkId',
+                'smsResent',
+                'isReplacing',
             ],
         ];
 
@@ -101,23 +83,10 @@ class CarePlanLockedStateTest extends TestCase
     public function test_form_bound_properties_stay_writable(): void
     {
         $writable = [
-            CarePlanComponent::class => [
-                'form',
-                'activityForm',
-                'ePrescriptionForm',
-                'referralForm',
-                'searchQuery',
-                'selectedProgram',
-                'statusReason',
-                'outcomeCode',
-                'selectedOutcomeReference',
-                'showSignatureModal',
-            ],
             CarePlanApprovals::class => [
-                'newApproval',
-                'selectedAuthMethodUuid',
-                'verificationCode',
-                'offlineAcknowledged',
+                'form',
+                'showMethodSelectionModal',
+                'showAuthModal',
             ],
         ];
 
@@ -131,15 +100,5 @@ class CarePlanLockedStateTest extends TestCase
                 );
             }
         }
-    }
-
-    /**
-     * Alpine entangles these, and entangling a locked property throws at runtime.
-     */
-    public function test_alpine_entangled_properties_are_not_locked(): void
-    {
-        $this->assertEmpty(
-            (new ReflectionClass(InteractsWithApprovals::class))->getProperty('smsResent')->getAttributes(Locked::class)
-        );
     }
 }

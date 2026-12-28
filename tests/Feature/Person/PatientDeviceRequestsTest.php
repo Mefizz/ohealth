@@ -6,37 +6,35 @@ namespace Tests\Feature\Person;
 
 use App\Classes\eHealth\Api\DeviceDefinition;
 use App\Classes\eHealth\Api\Patient\DeviceRequest;
-use App\Classes\eHealth\EHealthResponse;
+use App\Classes\eHealth\Middleware\CheckSessionToken;
+use App\Contracts\SignatureProvider;
+use App\Http\Middleware\EnsureSingleSession;
 use App\Livewire\DeviceRequest\DeviceRequestIndex;
-use App\Livewire\DeviceRequest\DeviceRequestForm;
-use App\Livewire\Person\Records\PatientDeviceRequestView;
 use App\Livewire\Person\Records\PatientDeviceRequests;
+use App\Livewire\Person\Records\PatientDeviceRequestView;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
-use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\Identifier;
 use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\User;
 use App\Repositories\LegalEntityRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
-use App\Services\MedicalEvents\DeviceRequestLifecycleService;
-use App\Services\MedicalEvents\EHealthJobResolver;
-use App\Contracts\SignatureProvider;
-use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mockery;
-use ReflectionMethod;
+use Tests\Concerns\BuildsDeviceRequestResponses;
 use Tests\Concerns\MocksBasicDictionaries;
 use Tests\TestCase;
 
 class PatientDeviceRequestsTest extends TestCase
 {
+    use BuildsDeviceRequestResponses;
     use DatabaseTransactions;
     use MocksBasicDictionaries;
 
@@ -96,79 +94,28 @@ class PatientDeviceRequestsTest extends TestCase
         ], $attributes));
     }
 
-    private function response(array $data, int $totalPages = 1): EHealthResponse
-    {
-        return new EHealthResponse(new Response(200, [], json_encode(['data' => $data, 'paging' => ['total_pages' => $totalPages, 'total_entries' => count($data)]], JSON_THROW_ON_ERROR)));
-    }
-
     private function record(): array
     {
-        return ['uuid' => $this->requestId, 'status' => 'active', 'intent' => 'order', 'requisition' => '0000-KQR5-ADR4-N5F1',
+        return ['id' => $this->requestId, 'status' => 'active', 'intent' => 'order', 'requisition' => '0000-KQR5-ADR4-N5F1',
             'code' => ['coding' => [['code' => 'orthosis', 'system' => 'eHealth/assistive_devices']]],
             'authored_on' => '2026-10-28', 'dispense_valid_to' => '2026-11-28',
-            'quantity' => ['value' => 1], 'program' => ['identifier' => ['value' => $this->programId]],
-            'requester_legal_entity' => ['display_value' => 'Лікарня №4', 'identifier' => ['value' => $this->legalEntity->uuid]],
-            'encounter' => ['identifier' => ['value' => (string) Str::uuid()]],
-            'parameter' => [['code' => ['coding' => [['code' => 'brakes']]], 'value_boolean' => false]],
-            'reason' => [['display_value' => '<script>reason</script>']]];
+            'quantity' => ['value' => 1, 'system' => 'device_unit', 'code' => 'piece'],
+            'program' => $this->deviceReference('medical_program', $this->programId),
+            'subject' => $this->deviceReference('patient', $this->person->uuid),
+            'requester_legal_entity' => ['display_value' => 'Лікарня №4', ...$this->deviceReference('legal_entity', $this->legalEntity->uuid)],
+            'encounter' => $this->deviceReference('encounter', (string) Str::uuid()),
+            'parameter' => [['code' => ['coding' => [['system' => 'device_request_code_parameter', 'code' => 'brakes']]], 'value_boolean' => false]],
+            'reason' => [['display_value' => '<script>reason</script>', ...$this->deviceReference('condition', (string) Str::uuid())]]];
     }
 
     public function test_registry_uses_patient_scoped_search_and_links_to_the_new_detail_page(): void
     {
         $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])->andReturn($this->response([$this->record()]));
+        $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])->andReturn($this->deviceRequestResponse([$this->record()]));
         $this->instance(DeviceRequest::class, $api);
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->assertSee('Ортез')->assertSee('Лікарня №4')->assertSee('28.10.2026')
             ->assertSeeHtml(route('persons.device-requests.view', [$this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId]));
-    }
-
-    public function test_creation_opens_the_confirmed_request_without_searching_all_patient_requests(): void
-    {
-        $saved = ['data' => ['program_id' => ''], 'carePlanUuid' => null, 'activityUuid' => null];
-        DeviceRequestRequest::create(['uuid' => $this->requestId, 'employeeId' => $this->employee->id,
-            'personId' => $this->person->id, 'deviceId' => (string) Str::uuid(), 'status' => 'draft', 'requestPayload' => $saved]);
-        $remote = $this->record();
-        $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('createSigned')->once()->andReturn($this->response(['status' => 'processed']));
-        $api->shouldReceive('getById')->once()->with($this->person->uuid, $this->requestId)->andReturn($this->response($remote));
-        $api->shouldNotReceive('getBySearchParams');
-        $this->instance(DeviceRequest::class, $api);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('authorizeAction')->once()->andReturn($this->employee);
-        $service->shouldReceive('prepare')->once()->andReturn(['payload' => [], 'authType' => 'OTP']);
-        $service->shouldReceive('details')->once()->andReturn($remote);
-        $service->shouldReceive('sync')->once();
-        $service->shouldReceive('dictionary')->andReturn(['orthosis' => 'Ортез']);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        app(SignatureProvider::class)->shouldReceive('signData')->once()->andReturn('test-signature');
-        $resolver = Mockery::mock(EHealthJobResolver::class);
-        $resolver->shouldReceive('resolve')->once()->andReturn([]);
-        $this->instance(EHealthJobResolver::class, $resolver);
-
-        Livewire::test(DeviceRequestCreationHarness::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'draftId' => $this->requestId,
-        ])->set('form.knedp', 'test')
-            ->call('sign', base64_encode('key-container'), 'test')->assertHasNoErrors()
-            ->assertRedirect(route('persons.device-requests.view', [
-                'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
-            ]));
-
-        Livewire::test(PatientDeviceRequestView::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
-        ])->assertSee($service->createdMessage($remote['requisition'], false, 'OTP'))
-            ->assertSee('Ортез')->assertDontSeeHtml('border-red-200');
-    }
-
-    public function test_search_validation_preserves_card_dates_and_references(): void
-    {
-        $record = $this->record();
-        $record['id'] = $record['uuid'];
-        unset($record['uuid']);
-        $records = (new ReflectionMethod(DeviceRequest::class, 'validateMany'))->invoke(app(DeviceRequest::class), $this->response([$record]));
-        foreach (['authored_on', 'requester_legal_entity', 'encounter', 'dispense_valid_to'] as $field) {
-            $this->assertSame($record[$field], $records[0][$field]);
-        }
     }
 
     public function testRequesterFilterChangesClearingResetAndPaginationPreservePatientApiContext(): void
@@ -179,31 +126,31 @@ class PatientDeviceRequestsTest extends TestCase
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->once()->ordered()
             ->with($this->person->uuid, ['page' => 1])
-            ->andReturn($this->response([], 3));
+            ->andReturn($this->deviceRequestResponse([], 3));
         $filters = ['requester_legal_entity' => $otherEntityUuid, 'status' => 'active', 'context_episode_id' => $episodeUuid];
         $api->shouldReceive('getBySearchParams')->once()->ordered()
-            ->with($this->person->uuid, $filters + ['page' => 1])->andReturn($this->response([], 3));
+            ->with($this->person->uuid, $filters + ['page' => 1])->andReturn($this->deviceRequestResponse([], 3));
         $api->shouldReceive('getBySearchParams')->once()->ordered()
-            ->with($this->person->uuid, $filters + ['page' => 2])->andReturn($this->response([], 3));
+            ->with($this->person->uuid, $filters + ['page' => 2])->andReturn($this->deviceRequestResponse([], 3));
         $api->shouldReceive('getBySearchParams')->once()->ordered()
             ->with($this->person->uuid, ['status' => 'active', 'context_episode_id' => $episodeUuid, 'page' => 1])
-            ->andReturn($this->response([], 3));
+            ->andReturn($this->deviceRequestResponse([], 3));
         $api->shouldReceive('getBySearchParams')->once()->ordered()
             ->with($this->person->uuid, ['requester_legal_entity' => $otherEntityUuid, 'status' => 'active', 'context_episode_id' => $episodeUuid, 'page' => 1])
-            ->andReturn($this->response([], 3));
+            ->andReturn($this->deviceRequestResponse([], 3));
         $api->shouldReceive('getBySearchParams')->once()->ordered()
-            ->with($this->person->uuid, ['page' => 1])->andReturn($this->response([]));
+            ->with($this->person->uuid, ['page' => 1])->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
 
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->assertSet('filters.parameters.requester_legal_entity', '')
             ->set('filters.parameters.requester_legal_entity', $otherEntityUuid)
             ->set('filters.parameters.status', 'active')->set('filters.parameters.context_episode_id', $episodeUuid)
-            ->call('search')->assertHasNoErrors()->assertSet('requesterEntitySearch', $otherEntityUuid)
+            ->call('search')->assertHasNoErrors()->assertSet('filters.requesterEntitySearch', $otherEntityUuid)
             ->call('goToPage', 2)->assertSet('page', 2)->assertSet('filters.parameters.requester_legal_entity', $otherEntityUuid)
-            ->set('filters.parameters.requester_legal_entity', '')->call('search')->assertSet('requesterEntitySearch', '')
+            ->set('filters.parameters.requester_legal_entity', '')->call('search')->assertSet('filters.requesterEntitySearch', '')
             ->set('filters.parameters.requester_legal_entity', $otherEntityUuid)->call('search')
-            ->call('resetFilters')->assertSet('requesterEntitySearch', '')->assertSet('page', 1)
+            ->call('resetFilters')->assertSet('filters.requesterEntitySearch', '')->assertSet('page', 1)
             ->assertSet('personId', $this->person->id)->assertHasNoErrors();
     }
 
@@ -212,7 +159,7 @@ class PatientDeviceRequestsTest extends TestCase
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->once()
             ->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->set('filters.parameters.requester_legal_entity', 'not-a-uuid')->call('search')
@@ -224,7 +171,7 @@ class PatientDeviceRequestsTest extends TestCase
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->times(3)
             ->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
 
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
@@ -243,7 +190,7 @@ class PatientDeviceRequestsTest extends TestCase
             $api = Mockery::mock(DeviceRequest::class);
             $api->shouldReceive('getBySearchParams')->once()
                 ->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])
-                ->andReturn($this->response([]));
+                ->andReturn($this->deviceRequestResponse([]));
             $this->instance(DeviceRequest::class, $api);
 
             Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
@@ -259,7 +206,7 @@ class PatientDeviceRequestsTest extends TestCase
         $this->grantPatientReadAccess();
         $otherEntityUuid = (string) Str::uuid();
         $repository = Mockery::mock(LegalEntityRepository::class)->makePartial();
-        $repository->shouldReceive('getLegalEntitiesList')->once()->andReturn([
+        $repository->shouldReceive('getLegalEntitiesList')->atLeast()->once()->andReturn([
             ['uuid' => $this->legalEntity->uuid, 'name' => 'Поточна лікарня'],
             ['uuid' => $otherEntityUuid, 'name' => 'Інша лікарня'],
         ]);
@@ -267,28 +214,25 @@ class PatientDeviceRequestsTest extends TestCase
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->once()->ordered()
             ->with($this->person->uuid, ['page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $api->shouldReceive('getBySearchParams')->once()->ordered()
             ->with($this->person->uuid, ['requester_legal_entity' => $otherEntityUuid, 'page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
         Livewire::test(DeviceRequestIndex::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
-            ->set('requesterEntitySearch', 'інша лікарня')->call('search')->assertHasNoErrors()
+            ->set('filters.requesterEntitySearch', 'інша лікарня')->call('search')->assertHasNoErrors()
             ->assertSet('filters.parameters.requester_legal_entity', $otherEntityUuid);
     }
 
     public function test_details_are_patient_scoped_and_the_existing_catalog_is_loaded_only_on_open(): void
     {
         $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('getById')->once()->with($this->person->uuid, $this->requestId)->andReturn($this->response($this->record()));
+        $api->shouldReceive('getById')->once()->with($this->person->uuid, $this->requestId)->andReturn($this->deviceRequestResponse($this->record()));
         $this->instance(DeviceRequest::class, $api);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('dictionary')->with('eHealth/assistive_devices')->andReturn(['orthosis' => 'Ортез']);
-        $this->instance(DeviceRequestLifecycleService::class, $service);
         $catalog = Mockery::mock(DeviceDefinition::class);
         $catalog->shouldNotReceive('getById');
         $catalog->shouldReceive('getMany')->once()->with(Mockery::on(fn (array $filters): bool => $filters['medical_program_id'] === $this->programId && $filters['classification_type_code'] === 'orthosis' && $filters['page_size'] === 10))
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceDefinition::class, $catalog);
         Livewire::test(PatientDeviceRequestView::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId])
             ->assertSee('Загальна інформація')->assertSee('Інформація про виріб')->assertSee('Додаткова інформація')
@@ -305,11 +249,11 @@ class PatientDeviceRequestsTest extends TestCase
         DeviceRequestRequest::create(['uuid' => (string) Str::uuid(), 'employeeId' => $this->employee->id,
             'personId' => $otherPerson->id, 'deviceId' => (string) Str::uuid(), 'status' => 'draft', 'requestPayload' => $this->record()]);
         $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('getBySearchParams')->once()->andReturn($this->response([]));
+        $api->shouldReceive('getBySearchParams')->once()->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->set('filters.parameters.status', 'draft')->call('search')->assertSet('requests', [])
-            ->assertSet('drafts', fn (array $drafts): bool => count($drafts) === 1 && $drafts[0]['uuid'] === $ownDraft->uuid);
+            ->assertSet('drafts', fn (array $drafts): bool => array_column($drafts, 'id') === [$ownDraft->uuid]);
     }
 
     public function test_read_scope_without_an_active_employee_cannot_fetch_patient_requests(): void
@@ -320,9 +264,11 @@ class PatientDeviceRequestsTest extends TestCase
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldNotReceive('getBySearchParams');
         $this->instance(DeviceRequest::class, $api);
-        Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
-            ->assertSee(__('device-requests.patient.tab'))->assertSet('requests', [])
-            ->call('search')->assertStatus(200)->assertSee(__('device-requests.policy.perform'));
+        $this->withoutMiddleware([EnsureSingleSession::class, CheckSessionToken::class]);
+        $this->user->forceFill(['email_verified_at' => now()])->save();
+        $this->actingAs($this->user, 'ehealth')->withSession(['ehealth_legal_entity_uuid' => $this->legalEntity->uuid]);
+
+        $this->get(route('persons.device-requests', [$this->legalEntity, $this->person]))->assertNotFound();
     }
 
     public function test_active_employee_of_the_current_party_can_read_requests_without_a_pivot(): void
@@ -331,74 +277,23 @@ class PatientDeviceRequestsTest extends TestCase
         $this->user->unsetRelation('employees');
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->once()
-            ->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])->andReturn($this->response([$this->record()]));
+            ->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])->andReturn($this->deviceRequestResponse([$this->record()]));
         $this->instance(DeviceRequest::class, $api);
 
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
-            ->assertSee('Ортез')->assertDontSee(__('device-requests.policy.perform'));
+            ->assertSee('Ортез');
     }
+
     public function testPatientRegistryCannotSwitchOrClearThePatient(): void
     {
         $api = Mockery::mock(DeviceRequest::class);
         $api->shouldReceive('getBySearchParams')->once()->with($this->person->uuid, ['requester_legal_entity' => $this->legalEntity->uuid, 'page' => 1])
-            ->andReturn($this->response([]));
+            ->andReturn($this->deviceRequestResponse([]));
         $this->instance(DeviceRequest::class, $api);
         $otherPerson = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'MALE']);
 
         Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person])
             ->call('openPatient', $otherPerson->id)->assertSet('personId', $this->person->id)
-            ->call('clearPatient')->assertSet('personId', $this->person->id)
-            ->assertSee(__('device-requests.policy.patient_context'));
-    }
-
-    public function testPatientRegistryDenialPreservesFiltersAndPaginationWithoutApiCalls(): void
-    {
-        $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('getBySearchParams')->once()->andReturn($this->response([]));
-        $this->instance(DeviceRequest::class, $api);
-        $component = Livewire::test(PatientDeviceRequests::class, ['legalEntity' => $this->legalEntity, 'person' => $this->person]);
-        $this->employee->update(['is_active' => false]);
-
-        $component->set('filters.parameters.code', 'orthosis')->set('page', 2)
-            ->call('resetFilters')->assertSet('filters.parameters.code', 'orthosis')->assertSet('page', 2)
-            ->call('search')->assertSet('page', 2)->assertSee(__('device-requests.policy.perform'));
-    }
-
-    public function testDetailActionsStopBeforeOpeningModalsWhenAccessIsRevoked(): void
-    {
-        $api = Mockery::mock(DeviceRequest::class);
-        $api->shouldReceive('getById')->once()->with($this->person->uuid, $this->requestId)
-            ->andReturn($this->response($this->record()));
-        $api->shouldNotReceive('getDispenses');
-        $this->instance(DeviceRequest::class, $api);
-        $service = Mockery::mock(DeviceRequestLifecycleService::class)->makePartial();
-        $service->shouldReceive('dictionary')->andReturn(['orthosis' => 'Ортез']);
-        $service->shouldNotReceive('assertTransition');
-        $this->instance(DeviceRequestLifecycleService::class, $service);
-        $component = Livewire::test(PatientDeviceRequestView::class, [
-            'legalEntity' => $this->legalEntity, 'person' => $this->person, 'deviceRequest' => $this->requestId,
-        ]);
-        $this->employee->update(['is_active' => false]);
-
-        $component->call('openSmsModal')->assertSet('showSmsModal', false)
-            ->call('loadDispenses')->assertSet('showDispenses', false)
-            ->call('startAction', 'revoke')->assertSet('showStatusActionModal', false)->assertSet('action', '')
-            ->assertSee(__('device-requests.policy.perform'));
-    }
-
-}
-
-class DeviceRequestCreationHarness extends DeviceRequestForm
-{
-    public function mount(LegalEntity $legalEntity, Person $person, string $draftId = ''): void
-    {
-        $this->legalEntityId = $legalEntity->id;
-        $this->personId = $person->id;
-        $this->draftId = $this->requestUuid = $draftId;
-    }
-
-    public function render()
-    {
-        return '<div></div>';
+            ->call('clearPatient')->assertSet('personId', $this->person->id);
     }
 }

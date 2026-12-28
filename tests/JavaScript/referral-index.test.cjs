@@ -158,7 +158,7 @@ for (const width of [390, 768, 1440]) {
                 await page.waitForFunction(() => document.querySelector('[data-referral-id="ready"]')?.textContent.includes('У роботі'));
                 const [action] = calls[1].components[0].calls;
                 assert.equal(action.method, 'process');
-                assert.deepEqual(action.params, ['ready', 'patient-id']);
+                assert.deepEqual(action.params, ['ready']);
                 await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth; });
                 await page.locator('[data-referral-id="ready"] button[data-referral-action]').click();
                 const updatedMenu = page.locator('[data-referral-menu="ready"]');

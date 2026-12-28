@@ -21,11 +21,9 @@
         $activitySubmissionPending = in_array($submissionStates[$activity->uuid]['status'] ?? null, [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true);
         $activitySubmissionProcessed = ($submissionStates[$activity->uuid]['status'] ?? null) === JobStatus::PROCESSED->value;
         $hasPendingSubmission = collect($submissionStates)->contains(fn($state) => in_array($state['status'], [JobStatus::PENDING->value, JobStatus::PROCESSING->value], true));
-        $resolvedKind = $activity->resolvedKind();
-        $activityStatus = is_array($activity->status) ? ($activity->status['coding'][0]['code'] ?? ($activity->status['text'] ?? '')) : $activity->status;
     @endphp
 
-    @if ($resolvedKind === 'service_request')
+    @if ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
         <livewire:service-request.service-request-cancellation
             :person-id="$carePlan->personId"
             :key="'service-request-cancellation-' . $activity->id"
@@ -46,7 +44,7 @@
         @endcan
     @endif
 
-    @if ($resolvedKind === 'device_request')
+    @if ($card->kind === CarePlanActivityKind::DEVICE_REQUEST->value)
         @can('viewAny', DeviceRequestRequest::class)
             <livewire:device-request-request.device-request-request-submission
                 :person-id="$carePlan->personId"
@@ -59,7 +57,7 @@
         @endcan
     @endif
 
-    @if ($resolvedKind === 'medication_request')
+    @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
         @include('livewire.medication-request.parts.issued-components', ['personId' => $carePlan->personId, 'carePlanUuid' => $carePlan->uuid])
     @endif
 
@@ -88,8 +86,8 @@
                 <x-buttons.sync wire:click="sync" wire:loading.attr="disabled" wire:target="sync" />
             @endif
 
-            @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper($activityStatus), ['NEW', 'DRAFT']))
-                @if ($activity->resolvedKind() === CarePlanActivityKind::SERVICE_REQUEST->value)
+            @if ($this->canManageActivities && !$activitySubmissionPending && !$activitySubmissionProcessed && in_array(strtoupper((string) $card->status), ['NEW', 'DRAFT']))
+                @if ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
                     <button
                         type="button"
                         class="button-minor"
@@ -97,7 +95,7 @@
                     >
                         {{ __('forms.edit') }}
                     </button>
-                @elseif ($activity->resolvedKind() === CarePlanActivityKind::MEDICATION_REQUEST->value)
+                @elseif ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
                     <button
                         type="button"
                         class="button-minor"
@@ -121,8 +119,8 @@
                 >
                     {{ __('care-plan.sign_activity') }}
                 </button>
-            @elseif ($this->canManageActivities && !$hasPendingSubmission && in_array(strtoupper($activityStatus), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
-                @if ($resolvedKind === 'medication_request')
+            @elseif ($this->canManageActivities && !$hasPendingSubmission && in_array(strtoupper((string) $card->status), ['ACTIVE', 'SCHEDULED', 'IN-PROGRESS', 'IN_PROGRESS', 'ON-HOLD', 'PROCESSED']))
+                @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
                     @can('create', [MedicationRequestRequest::class, legalEntity()])
                         <a
                             href="{{ route('persons.medication-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
@@ -130,14 +128,14 @@
                         >{{ __('care-plan.issue_eprescription') }}</a>
                     @endcan
                 @endif
-                @if ($resolvedKind === 'device_request')
+                @if ($card->kind === CarePlanActivityKind::DEVICE_REQUEST->value)
                     @can('create', DeviceRequestRequest::class)
                         <a
                             href="{{ route('persons.device-requests.create', ['legalEntity' => legalEntity(), 'person' => $carePlan->personId, 'activity' => $activity->id]) }}"
                             class="button-primary"
                         >{{ __('care-plan.issue_device_eprescription') }}</a>
                     @endcan
-                @elseif ($resolvedKind === 'service_request')
+                @elseif ($card->kind === CarePlanActivityKind::SERVICE_REQUEST->value)
                     <button
                         type="button"
                         class="button-primary"
@@ -165,14 +163,11 @@
             @endif
         </div>
 
-        @include('livewire.care-plan.parts.activity.detail-card', [
-            'dictionaries' => $dictionaries,
-            'activityProductLabel' => $activityProductLabel,
-        ])
+        @include('livewire.care-plan.parts.activity.detail-card')
 
-        @if ($resolvedKind === 'medication_request')
+        @if ($card->kind === CarePlanActivityKind::MEDICATION_REQUEST->value)
             @include('livewire.care-plan.parts.activity.prescriptions-list')
-        @elseif (in_array($resolvedKind, ['service_request', 'device_request'], true))
+        @elseif (in_array($card->kind, [CarePlanActivityKind::SERVICE_REQUEST->value, CarePlanActivityKind::DEVICE_REQUEST->value], true))
             @include('livewire.care-plan.parts.activity.referrals-list')
         @endif
 

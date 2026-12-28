@@ -11,19 +11,17 @@ use Closure;
 use Illuminate\Database\Eloquent\Model;
 use App\Models\CarePlan;
 use App\Models\CarePlanActivity;
+use App\Repositories\MedicalEvents\BaseRepository;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use App\Models\Employee\Employee;
-use InvalidArgumentException;
 use Throwable;
 
-class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRepository
+class CarePlanActivityRepository extends BaseRepository
 {
     public function __construct(CarePlanActivity $model)
     {
         parent::__construct($model);
     }
-
-    public const array FHIR_RELATIONS = ['carePlan', 'carePlanReference.type.coding', 'authorReferences.type.coding', 'productConcept.coding', 'statusReasonConcept.coding', 'productReferenceIdentifier.type.coding', 'locationIdentifier.type.coding', 'performerIdentifier.type.coding', 'programIdentifier.type.coding', 'quantityQuantity', 'dailyAmountQuantity', 'remainingQuantityQuantity', 'scheduledPeriod', 'reasonConcepts.coding', 'goalConcepts.coding', 'outcomeConcepts.coding', 'reasonReferences.type.coding', 'outcomeReferences.type.coding'];
 
     /**
      * Store an activity mapped from an eHealth response with its concepts, references, quantities and period.
@@ -120,90 +118,6 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
         });
     }
 
-    public function presentForUi(CarePlanActivity $activity): CarePlanActivity
-    {
-        if ($activity->detailsSyncedAt === null) {
-            return $activity;
-        }
-
-        $resource = $this->getResource($activity);
-        $detail = $resource['detail'];
-        $projection = [
-            'productReference' => data_get($detail, 'productReference.identifier.value'),
-            'productReferenceType' => data_get($detail, 'productReference.identifier.type.coding.0.code'),
-            'productCodeableConcept' => data_get($detail, 'productCodeableConcept.coding.0.code'),
-            'program' => data_get($detail, 'program.identifier.value'),
-            'reasonCode' => data_get($detail, 'reasonCode.0.coding.0.code'),
-            'goal' => array_map(static fn (array $concept): string => $concept['coding'][0]['code'], $detail['goal'] ?? []),
-            'reasonReference' => array_map(static function (array $reference): string {
-                $type = $reference['identifier']['type']['coding'][0]['code'];
-                $type = match ($type) {
-                    'condition' => 'Condition', 'observation' => 'Observation', 'diagnostic_report' => 'DiagnosticReport', default => $type
-                };
-
-                return $type.'/'.$reference['identifier']['value'];
-            }, $detail['reasonReference'] ?? []),
-            'scheduledPeriodStart' => data_get($detail, 'scheduledPeriod.start'),
-            'scheduledPeriodEnd' => data_get($detail, 'scheduledPeriod.end'),
-            'statusReason' => data_get($detail, 'statusReason.coding.0.code'),
-        ];
-        foreach (['quantity', 'dailyAmount', 'remainingQuantity'] as $field) {
-            $projection[$field] = data_get($detail, $field.'.value');
-            $projection[$field.'System'] = data_get($detail, $field.'.system');
-            $projection[$field.'Code'] = data_get($detail, $field.'.code');
-        }
-        $activity->forceFill($projection)->syncOriginal();
-
-        return $activity;
-    }
-
-    public function getResource(int|CarePlanActivity $id): array
-    {
-        $activity = $id instanceof CarePlanActivity ? $id->loadMissing(self::FHIR_RELATIONS) : CarePlanActivity::with(self::FHIR_RELATIONS)->findOrFail($id);
-        if ($activity->detailsSyncedAt === null) {
-            throw new InvalidArgumentException('Activity must be synchronized with its details before use.');
-        }
-        $resource = [];
-        $resource['id'] = $activity->uuid;
-        $resource['carePlan'] = MedicalEventsRepository::identifier()->toReference($activity->carePlanReference);
-        $resource['author'] = $activity->authorReferences->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all();
-        $detail = [
-            'kind' => $activity->kind,
-            'status' => $activity->status,
-            'description' => $activity->description,
-            'doNotPerform' => $activity->doNotPerform,
-            'remainingQuantityType' => $activity->remainingQuantityType,
-            'scheduledPeriod' => $activity->scheduledPeriod ? MedicalEventsRepository::period()->toResource($activity->scheduledPeriod) : null,
-            'scheduledTiming' => $activity->scheduledTiming,
-            'scheduledString' => $activity->scheduledString,
-        ];
-        foreach (['productCodeableConcept' => 'productConcept', 'statusReason' => 'statusReasonConcept'] as $field => $relation) {
-            $detail[$field] = MedicalEventsRepository::codeableConcept()->toResource($activity->{$relation});
-        }
-        foreach (['productReference' => 'productReferenceIdentifier', 'location' => 'locationIdentifier', 'performer' => 'performerIdentifier', 'program' => 'programIdentifier'] as $field => $relation) {
-            $detail[$field] = MedicalEventsRepository::identifier()->toReference($activity->{$relation});
-        }
-        foreach (['quantity' => 'quantityQuantity', 'dailyAmount' => 'dailyAmountQuantity', 'remainingQuantity' => 'remainingQuantityQuantity'] as $field => $relation) {
-            $detail[$field] = MedicalEventsRepository::quantity()->toResource($activity->{$relation});
-        }
-        foreach (['reasonCode' => 'reasonConcepts', 'goal' => 'goalConcepts'] as $field => $relation) {
-            $detail[$field] = $activity->{$relation}->map(fn ($concept): array => MedicalEventsRepository::codeableConcept()->toResource($concept))->all();
-        }
-        $detail['reasonReference'] = $activity->reasonReferences->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all();
-        $resource['detail'] = array_filter($detail, static fn (mixed $value): bool => $value !== null);
-        $resource['outcomeReference'] = $activity->outcomeReferences->map(fn ($reference): array => MedicalEventsRepository::identifier()->toReference($reference))->all();
-        $resource['outcomeCodeableConcept'] = $activity->outcomeConcepts->map(fn ($concept): array => MedicalEventsRepository::codeableConcept()->toResource($concept))->all();
-
-        return $resource;
-    }
-
-    public function findById(int $id): ?CarePlanActivity
-    {
-        $activity = CarePlanActivity::with([...self::FHIR_RELATIONS, 'author.party', 'carePlan.person'])->find($id);
-
-        return $activity ? $this->presentForUi($activity) : null;
-    }
-
     /**
      * Store the change of the activity eHealth has processed without returning its details.
      *
@@ -245,60 +159,5 @@ class CarePlanActivityRepository extends \App\Repositories\MedicalEvents\BaseRep
             $activity->quantityQuantity?->delete();
             $activity->dailyAmountQuantity?->delete();
         });
-    }
-
-    public function findOwned(int $carePlanId, int $id): CarePlanActivity
-    {
-        return $this->presentForUi(CarePlanActivity::whereCarePlanId($carePlanId)->with([...self::FHIR_RELATIONS, 'author.party', 'carePlan.person'])->findOrFail($id));
-    }
-
-    public function findForPatient(string $uuid, int $personId, ?int $legalEntityId = null): ?CarePlanActivity
-    {
-        $activity = CarePlanActivity::whereUuid($uuid)->whereHas('carePlan', function ($query) use ($personId, $legalEntityId): void {
-            $query->wherePersonId($personId);
-            if ($legalEntityId !== null) {
-                $query->whereLegalEntityId($legalEntityId);
-            }
-        })->with(self::FHIR_RELATIONS)->first();
-
-        return $activity ? $this->presentForUi($activity) : null;
-    }
-
-    public function submissionStates(CarePlanActivity $activity): array
-    {
-        $states = [];
-        $records = collect([$activity])->concat($this->linkedDocuments([$activity->uuid], $activity->resolvedKind()));
-        foreach ($records as $record) {
-            if (!$record instanceof \App\Contracts\SubmittedToEHealth) {
-                continue;
-            }
-            $state = $this->submissionState($record);
-            if ($state['id'] === null) {
-                continue;
-            }
-            $states[$record->uuid] = $state + [
-                'document' => $record instanceof CarePlanActivity ? __('care-plan.prescriptions') : __('care-plan.document_type_service_referral'),
-                'number' => $record instanceof CarePlanActivity ? null : $record->requestNumber,
-            ];
-        }
-
-        return $states;
-    }
-
-    public function linkedDocuments(array $activityUuids, string $kind, bool $forDisplay = false): \Illuminate\Database\Eloquent\Collection
-    {
-        $model = match ($kind) {
-            'medication_request' => \App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest::class,
-            'service_request' => \App\Models\MedicalEvents\Sql\ServiceRequestRequest::class,
-            'device_request' => \App\Models\MedicalEvents\Sql\DeviceRequestRequest::class,
-            default => throw new InvalidArgumentException('Unsupported linked document kind.'),
-        };
-        $relations = $kind === 'medication_request' ? ['basedOn.type.coding'] : ['employee', 'basedOn.type.coding', 'category', 'priority'];
-
-        $records = $model::with($relations)->whereHas('basedOn', fn ($query) => $query->whereIn('value', $activityUuids))->get();
-
-        return $forDisplay && $kind === 'medication_request'
-            ? app(\App\Repositories\MedicalEvents\MedicationRequestRepository::class)->carePlanDocumentsForDisplay($records)
-            : $records;
     }
 }

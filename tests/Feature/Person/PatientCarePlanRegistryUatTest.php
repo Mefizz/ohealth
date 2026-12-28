@@ -22,7 +22,6 @@ use Tests\Concerns\CreatesFhirCarePlans;
 use Tests\Feature\Composition\CompositionTestFixtures;
 use Tests\Feature\Composition\UsesCompositionDictionaries;
 use Tests\TestCase;
-use App\Repositories\CarePlanActivityRepository;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Crypt;
@@ -110,9 +109,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
             ->assertSee(route('care-plans.show', [$legalEntity, $plan->id]), false);
 
         $this->assertTrue($repository->findById($plan->id)->requiresFhirImport());
-        $activity = CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail();
-        $this->expectException(InvalidArgumentException::class);
-        app(CarePlanActivityRepository::class)->getResource($activity->id);
+        $this->assertNull(CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail()->detailsSyncedAt);
     }
 
     public function test_full_import_unlocks_the_existing_legacy_plan_without_creating_a_duplicate(): void

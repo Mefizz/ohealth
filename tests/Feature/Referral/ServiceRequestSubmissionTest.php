@@ -271,7 +271,7 @@ class ServiceRequestSubmissionTest extends TestCase
         $job = new ServiceRequestProcessingHarness($link, legalEntity(), standalone: true);
         $job->user = $user;
         $job->processConfirmed($response);
-        $actual = app(\App\Repositories\CarePlanActivityRepository::class)->getResource($activity->id)['detail'];
+        $actual = $this->storedActivityResource($activity->id)['detail'];
         $this->assertSame('in-progress', $actual['status']);
         $this->assertSame(0.5, $actual['remainingQuantity']['value']);
         $this->assertFalse($repository->hasPendingSubmission($record));

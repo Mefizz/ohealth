@@ -569,6 +569,7 @@ return [
         'terminated' => 'Відкликаний',
     ],
 
+    'referral_valid_period' => 'Діє з :start по :end',
     'referral_category' => [
         'procedure' => 'Процедура',
         'surgical_procedure' => 'Хірургічна процедура',

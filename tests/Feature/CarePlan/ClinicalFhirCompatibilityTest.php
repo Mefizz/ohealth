@@ -10,7 +10,6 @@ use App\Models\LegalEntity;
 use App\Models\Person\Person;
 use App\Models\MedicalEvents\Sql\Medications\MedicationRequestRequest;
 use App\Repositories\CarePlanRepository;
-use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\MedicalEvents\Repository;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Arr;
@@ -72,7 +71,7 @@ class ClinicalFhirCompatibilityTest extends TestCase
             $this->clinicalValues(MedicationRequestRequest::with($relations)->findOrFail($request->id)),
         );
         $this->assertEquals($referralResource, $this->serviceRequestResource($referral->fresh()));
-        $this->assertEquals($activityResource, app(CarePlanActivityRepository::class)->getResource($activity->id));
+        $this->assertEquals($activityResource, $this->storedActivityResource($activity->id));
         $this->assertSame($planResource['period'], app(CarePlanRepository::class)->getResource($plan->id)['period']);
     }
 

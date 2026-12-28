@@ -20,6 +20,7 @@ use Illuminate\Support\Str;
 trait CreatesFhirCarePlans
 {
     use BuildsCarePlanResponses;
+    use ReadsStoredCarePlans;
 
     protected function assertFhirCarePlanStored(array $expected): void
     {
@@ -51,7 +52,7 @@ trait CreatesFhirCarePlans
             }
         }
         $activity = $query->firstOrFail();
-        $resource = Repository::carePlanActivity()->getResource($activity->id);
+        $resource = $this->storedActivityResource($activity->id);
         foreach ($expected as $key => $value) {
             $actual = match ($key) {
                 'quantity' => data_get($resource, 'detail.quantity.value'),
@@ -242,13 +243,11 @@ trait CreatesFhirCarePlans
             ];
         }
 
-        $activity = $this->storeCarePlanActivity([
+        return $this->storeCarePlanActivity([
             'id' => $attributes['uuid'],
             'carePlan' => $this->carePlanReference('care_plan', $carePlan->uuid),
             'author' => [$this->carePlanReference('employee', Employee::find($attributes['author_id'] ?? null)?->uuid)],
             'detail' => $detail,
         ], $carePlan);
-
-        return Repository::carePlanActivity()->presentForUi($activity);
     }
 }

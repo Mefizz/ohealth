@@ -9,6 +9,7 @@ use App\Classes\eHealth\Api\Patient\ServiceRequest as ServiceRequestApi;
 use App\Classes\eHealth\Api\Responses\Collections\DeviceRequestDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Contracts\SignatureProvider;
+use App\Enums\Person\ServiceRequestStatus;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Livewire\CarePlan\Activity\Show\CarePlanActivityShow;
@@ -552,16 +553,13 @@ class ReferralLifecycleTest extends TestCase
             'activity' => $this->serviceActivity,
         ]);
 
-        $linkedReferrals = collect($component->get('activeReferrals'))
-            ->where('based_on_uuid', $this->serviceActivity->uuid);
-
-        $this->assertCount(1, $linkedReferrals);
-        $referral = $linkedReferrals->first();
-        $this->assertSame('SR-VIEW-001', $referral['request_number']);
-        $this->assertSame('active', $referral['status']);
-        $this->assertSame('Активне', $referral['status_label']);
-        $this->assertSame('59300-00', $referral['product_code']);
-        $this->assertSame('service_request', $referral['kind']);
+        $this->assertCount(1, $component->instance()->referrals);
+        $referral = $component->instance()->referrals[0];
+        $this->assertSame('SR-VIEW-001', $referral->requestNumber);
+        $this->assertSame(ServiceRequestStatus::ACTIVE, $referral->status);
+        $this->assertSame('Активне', $referral->statusLabel);
+        $this->assertSame('59300-00', $referral->productCode);
+        $this->assertSame('service_request', $referral->kind);
     }
 
     public function test_referral_print_markup_does_not_embed_html_head_that_breaks_icons(): void

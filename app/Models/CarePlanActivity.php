@@ -85,6 +85,29 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
         'stopped',
     ];
 
+    /**
+     * Relations that hold the details of the activity.
+     */
+    public const array DETAIL_RELATIONS = [
+        'carePlanReference.type.coding',
+        'authorReferences.type.coding',
+        'productConcept.coding',
+        'statusReasonConcept.coding',
+        'productReferenceIdentifier.type.coding',
+        'locationIdentifier.type.coding',
+        'performerIdentifier.type.coding',
+        'programIdentifier.type.coding',
+        'quantityQuantity',
+        'dailyAmountQuantity',
+        'remainingQuantityQuantity',
+        'scheduledPeriod',
+        'reasonConcepts.coding',
+        'goalConcepts.coding',
+        'outcomeConcepts.coding',
+        'reasonReferences.type.coding',
+        'outcomeReferences.type.coding',
+    ];
+
     protected $fillable = [
         'uuid',
         'care_plan_id',
@@ -360,13 +383,15 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
     }
 
     /**
-     * Start and end of the activity in the application timezone, null when it is scheduled in another way.
+     * Start and end of the activity in the application timezone, null when it is scheduled in another way. The period
+     * is kept as a related record; the columns hold it only in the activities stored before those records.
      *
      * @return array{start: CarbonImmutable|null, end: CarbonImmutable|null}
      */
     public function localPeriod(): array
     {
-        return $this->scheduledPeriod?->toLocal() ?? ['start' => null, 'end' => null];
+        return $this->scheduledPeriod?->toLocal()
+            ?? ['start' => $this->scheduledPeriodStart?->toImmutable(), 'end' => $this->scheduledPeriodEnd?->toImmutable()];
     }
 
     /**
@@ -431,7 +456,7 @@ class CarePlanActivity extends Model implements SubmittedToEHealth
      *
      * @return Builder<MedicationRequestRequest>|Builder<DeviceRequestRequest>|Builder<ServiceRequestRequest>
      */
-    protected function requests(): Builder
+    public function requests(): Builder
     {
         $requests = match ($this->resolvedKind()) {
             CarePlanActivityKind::MEDICATION_REQUEST->value => MedicationRequestRequest::query(),

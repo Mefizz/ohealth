@@ -12,6 +12,7 @@ use App\Classes\eHealth\EHealthResponse;
 use App\Enums\CarePlanStatus;
 use App\Enums\Person\ApprovalStatus;
 use App\Enums\Person\DeviceRequestStatus;
+use App\Enums\ResourceType;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Livewire\CarePlan\Activity\CarePlanServiceActivity;
@@ -28,6 +29,8 @@ use App\Models\CarePlanActivity;
 use App\Models\Employee\Employee;
 use App\Models\LegalEntity;
 use App\Models\MedicalEvents\Sql\Approval;
+use App\Models\MedicalEvents\Sql\CodeableConcept;
+use App\Models\MedicalEvents\Sql\Condition;
 use App\Models\MedicalEvents\Sql\DeviceRequestRequest;
 use App\Models\MedicalEvents\Sql\DiagnosticReport;
 use App\Models\MedicalEvents\Sql\Episode;
@@ -39,7 +42,6 @@ use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\Role as RoleModel;
 use App\Models\User;
-use App\Repositories\CarePlanActivityRepository;
 use App\Repositories\CarePlanRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\DictionaryManager;
@@ -205,14 +207,14 @@ class CarePlanShowActionsTest extends TestCase
         Model::preventLazyLoading();
 
         try {
-            $component = Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()]);
-            $component->assertSuccessful();
-            $choices = array_column($component->get('availableReports'), null, 'uuid');
+            Livewire::test(CarePlanShow::class, ['carePlan' => $carePlan->fresh()])->assertSuccessful();
+            $choices = Livewire::test(CarePlanServiceActivity::class, ['carePlanId' => $carePlan->id])
+                ->instance()->reasons[ResourceType::DIAGNOSTIC_REPORT->value];
 
             $this->assertCount(2, $choices);
-            $this->assertSame('Тестовий діагностичний звіт', $choices[$reports[0]->uuid]['name']);
-            $this->assertSame('TEST-FALLBACK', $choices[$reports[1]->uuid]['name']);
-            $this->assertSame('23.10.2026', $choices[$reports[0]->uuid]['date']);
+            $this->assertSame('Тестовий діагностичний звіт', $choices[$reports[0]->uuid]->name);
+            $this->assertSame('TEST-FALLBACK', $choices[$reports[1]->uuid]->name);
+            $this->assertSame('23.10.2026', $choices[$reports[0]->uuid]->date);
             $this->assertArrayNotHasKey($reports[2]->uuid, $choices);
             $this->assertTrue($this->user->can('cancel', $carePlan));
         } finally {
@@ -373,7 +375,7 @@ class CarePlanShowActionsTest extends TestCase
             ->assertDispatched('request-care-plan-approval');
     }
 
-    public function test_plan_page_loads_multiple_prescriptions_with_strict_identifier_relations(): void
+    public function test_activity_page_loads_multiple_prescriptions_with_strict_identifier_relations(): void
     {
         $this->actingAs($this->user);
         $plan = $this->makeSignedNewPlan();
@@ -393,8 +395,8 @@ class CarePlanShowActionsTest extends TestCase
         Model::preventLazyLoading();
 
         try {
-            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->assertOk()
-                ->assertSet('activePrescriptions', static fn (array $rows): bool => count($rows) === 2);
+            Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])->assertOk()
+                ->assertSet('prescriptions', static fn (array $rows): bool => count($rows) === 2);
         } finally {
             Model::preventLazyLoading($previous);
         }
@@ -516,15 +518,45 @@ class CarePlanShowActionsTest extends TestCase
             'based_on_id' => $basedOn->id, 'status' => 'draft', 'service_id' => (string) Str::uuid(),
         ]);
         $link = $referral->ehealthLinks()->create(['entity' => 'job', 'status' => 'PENDING']);
-        $repository = app(CarePlanActivityRepository::class);
-        $this->assertSame('PENDING', $repository->submissionStates($activity)[$referral->uuid]['status']);
-        Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
-            ->assertOk()->assertSee('Очікується')->assertSeeHtml('wire:poll.3s="checkSubmissionStatus"');
+        $component = Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
+            ->assertOk()->assertSet("submissionStates.$referral->uuid.status", 'PENDING')->assertSee('Очікується')->assertSeeHtml('wire:poll.3s="checkSubmissionStatus"');
         $referral->update(['status' => 'active', 'request_number' => 'SYNTHETIC-REFERRAL']);
         $link->update(['status' => 'PROCESSED']);
-        $state = $repository->submissionStates($activity)[$referral->uuid];
-        $this->assertSame('PROCESSED', $state['status']);
-        $this->assertSame('SYNTHETIC-REFERRAL', $state['number']);
+        $component->call('checkSubmissionStatus')
+            ->assertSet("submissionStates.$referral->uuid.status", 'PROCESSED')
+            ->assertSet("submissionStates.$referral->uuid.number", 'SYNTHETIC-REFERRAL');
+    }
+
+    public function test_activity_page_names_the_stored_grounds_and_shows_the_local_dates_and_outcomes(): void
+    {
+        $this->actingAs($this->user);
+        $plan = $this->makeSignedNewPlan();
+        $concept = CodeableConcept::create(['text' => 'Назва діагнозу']);
+        $concept->coding()->create(['system' => 'eHealth/ICD10_AM/condition_codes', 'code' => 'SYNTHETIC']);
+        $conditionUuid = (string) Str::uuid();
+        $missingUuid = (string) Str::uuid();
+        Condition::create([
+            'uuid' => $conditionUuid, 'person_id' => $this->person->id, 'primary_source' => true,
+            'clinical_status' => 'active', 'verification_status' => 'confirmed', 'code_id' => $concept->id,
+            'context_id' => Identifier::create(['value' => (string) Str::uuid()])->id, 'onset_date' => now(),
+        ]);
+        $activity = $this->createFhirCarePlanActivity([
+            'care_plan_id' => $plan->id, 'author_id' => $this->employee->id,
+            'scheduled_period_start' => '2026-11-10', 'scheduled_period_end' => '2026-11-20',
+            'reason_reference' => ["Condition/$conditionUuid", "Condition/$missingUuid", "Observation/$conditionUuid"],
+        ]);
+        $outcome = CodeableConcept::create(['text' => null]);
+        $outcome->coding()->create(['system' => 'eHealth/care_plan_activity_outcomes', 'code' => 'synthetic_outcome']);
+        $activity->outcomeConcepts()->attach($outcome->id, ['position' => 0]);
+
+        $component = Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
+            ->assertOk()
+            ->assertSee('10.11.2026')->assertSee('20.11.2026')->assertSee('synthetic_outcome');
+
+        $this->assertSame(
+            ['Назва діагнозу', "condition/$missingUuid", "observation/$conditionUuid"],
+            $component->instance()->reasonLabels,
+        );
     }
 
     public function test_activity_displays_service_name_from_cached_nested_catalog_without_an_api_lookup(): void
@@ -546,7 +578,7 @@ class CarePlanShowActionsTest extends TestCase
         Cache::put('dictionaries.service:fresh', true, now()->addDay());
 
         Livewire::test(CarePlanActivityShow::class, ['carePlan' => $plan, 'activity' => $activity])
-            ->assertOk()->assertSet('activityProductLabel', 'SYNTHETIC Українська назва послуги');
+            ->assertOk()->assertSet('productLabel', 'SYNTHETIC Українська назва послуги');
     }
 
     public function test_legacy_new_plan_opens_for_sync_without_enabling_mutations(): void

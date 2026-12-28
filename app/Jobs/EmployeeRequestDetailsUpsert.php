@@ -124,7 +124,8 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
 
     /**
      * Stores the fields and the revision of a request imported from the list and links its employee.
-     * An APPROVED request without a linked employee stays PARTIAL for the next sync. A stored revision is not replaced.
+     * An APPROVED request without a stored employee stays PARTIAL; its revision keeps the eHealth employee UUID
+     * for EmployeeRepository::linkImportedRequests(). The other data of a stored revision is not replaced.
      *
      * @param  EHealthResponse  $response  Get Employee Request details.
      * @param  array  $validatedData  Validated data of this response.
@@ -166,13 +167,20 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
 
         if ($this->employeeRequest->revision === null) {
             Repository::revision()->saveRevision($this->employeeRequest, [
-                'data' => EHealth::employeeRequest()->mapRevisionData($response),
+                'data' => [
+                    ...EHealth::employeeRequest()->mapRevisionData($response),
+                    ...($employeeUuid === null ? [] : ['employee_uuid' => $employeeUuid]),
+                ],
                 'ehealth_response' => ['data' => $response->getData()],
                 'status' => match ($status) {
                     RequestStatus::APPROVED => RevisionStatus::APPLIED,
                     RequestStatus::REJECTED, RequestStatus::EXPIRED => RevisionStatus::OUTDATED,
                     default => RevisionStatus::SENT,
                 },
+            ]);
+        } elseif ($employeeUuid !== null && $employee === null) {
+            $this->employeeRequest->revision->update([
+                'data' => [...$this->employeeRequest->revision->data, 'employee_uuid' => $employeeUuid],
             ]);
         }
     }

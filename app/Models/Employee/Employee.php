@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models\Employee;
 
 use App\Casts\EHealthDateCast;
+use App\Enums\Employee\RequestStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Models\Declaration;
@@ -85,6 +86,16 @@ class Employee extends BaseEmployee
         return $this->belongsToMany(User::class, 'employee_users', 'employee_id', 'user_id');
     }
 
+    /**
+     * Employee requests linked to the position.
+     *
+     * @return HasMany<EmployeeRequest, $this>
+     */
+    public function employeeRequests(): HasMany
+    {
+        return $this->hasMany(EmployeeRequest::class);
+    }
+
     public function declarations(): HasMany
     {
         return $this->hasMany(Declaration::class);
@@ -135,6 +146,39 @@ class Employee extends BaseEmployee
                 'declaration_number',
                 'authorize_with'
             ]);
+    }
+
+    /**
+     * APPROVED positions that a person confirmed by a KEP may link to the account with the given email.
+     *
+     * These are the positions of the approved requests sent to this email: linked by employee_id or, for a request
+     * without employee_id, with the same legal entity, type, position and start date. The positions without approved
+     * requests, created in another MIS, are also included except the owners.
+     *
+     * @param  Builder  $query
+     * @param  string  $email
+     * @return Builder
+     */
+    #[Scope]
+    protected function availableForEmail(Builder $query, string $email): Builder
+    {
+        return $query->where('employees.status', Status::APPROVED)
+            ->where(static fn (Builder $positions): Builder => $positions
+                ->whereHas('employeeRequests', static fn (Builder $requests): Builder => $requests
+                    ->where('status', RequestStatus::APPROVED)
+                    ->where('email', $email))
+                ->orWhereExists(EmployeeRequest::query()
+                    ->whereNull('employee_requests.employee_id')
+                    ->where('employee_requests.status', RequestStatus::APPROVED)
+                    ->where('employee_requests.email', $email)
+                    ->whereColumn('employee_requests.legal_entity_id', 'employees.legal_entity_id')
+                    ->whereColumn('employee_requests.employee_type', 'employees.employee_type')
+                    ->whereColumn('employee_requests.position', 'employees.position')
+                    ->whereColumn('employee_requests.start_date', 'employees.start_date'))
+                ->orWhere(static fn (Builder $foreign): Builder => $foreign
+                    ->whereNotIn('employees.employee_type', [Role::OWNER, Role::PHARMACY_OWNER])
+                    ->whereDoesntHave('employeeRequests', static fn (Builder $requests): Builder => $requests
+                        ->where('status', RequestStatus::APPROVED))));
     }
 
     #[Scope]

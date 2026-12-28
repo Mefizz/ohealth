@@ -118,6 +118,36 @@ readonly class EmployeeRepository
             ->first(fn (EmployeeRequest $request): bool => $this->requestMatchesEmployee($request, $employee));
     }
 
+    /**
+     * Links the position to its approved requests imported before it was stored: their revision keeps the employee UUID
+     * returned by Get Employee ID by Employee Request ID.
+     *
+     * @param  Employee  $employee  Stored position with its party.
+     * @return void
+     */
+    public function linkImportedRequests(Employee $employee): void
+    {
+        EmployeeRequest::whereLegalEntityId($employee->legalEntityId)
+            ->whereNull('employee_id')
+            ->where('status', RequestStatus::APPROVED)
+            ->whereRelation('revision', 'data->employee_uuid', $employee->uuid)
+            ->update([
+                'employee_id' => $employee->id,
+                'party_id' => $employee->partyId,
+                'sync_status' => JobStatus::COMPLETED->value,
+            ]);
+    }
+
+    /**
+     * Finds the request of the position by its type, position, division and start date: a linked request,
+     * then the only unlinked one. For a position without an account the latest approved linked request is returned
+     * before the unlinked one even when these values have changed since the request.
+     *
+     * @param  Employee  $employee
+     * @param  string|null  $divisionUuid
+     * @param  string|null  $startDate
+     * @return EmployeeRequest|null
+     */
     public function requestForEmployeeDetails(Employee $employee, ?string $divisionUuid, ?string $startDate): ?EmployeeRequest
     {
         $requests = EmployeeRequest::whereLegalEntityId($employee->legalEntityId)
@@ -135,6 +165,14 @@ readonly class EmployeeRepository
             ->filter(fn (EmployeeRequest $request): bool => $this->requestMatchesEmployee($request, $employee));
 
         $linked = $requests->first(fn (EmployeeRequest $request): bool => (int) $request->employeeId === (int) $employee->id);
+
+        if ($linked === null && $employee->userId === null) {
+            $linked = $employee->employeeRequests()
+                ->where('status', RequestStatus::APPROVED)
+                ->latest('applied_at')
+                ->latest('id')
+                ->first();
+        }
 
         return $linked ?? ($requests->count() === 1 ? $requests->first() : null);
     }

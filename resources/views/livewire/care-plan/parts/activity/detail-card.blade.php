@@ -11,10 +11,6 @@
         Lang::has($statusKey) => __($statusKey),
         default => $card->status,
     };
-    $units = ($dictionaries['device_unit'] ?? []) + ($dictionaries['MEDICATION_UNIT'] ?? []);
-    $quantityUnit = $units[$card->quantityCode ?? ''] ?? $card->quantityCode;
-    $remainingUnit = $units[$card->remainingQuantityCode ?? ''] ?? ($card->remainingQuantityCode ?? $quantityUnit);
-    $dailyAmountUnit = $units[$card->dailyAmountCode ?? ''] ?? $card->dailyAmountCode;
 @endphp
 
 {{-- TV 3.10.3.2.4 activity detail display checklist (T052):
@@ -104,12 +100,12 @@
             </div>
         </div>
 
-        @if ($card->programUuid)
+        @if ($card->programName)
             <div>
                 <div class="mb-1 text-xs font-semibold tracking-wider text-gray-400 uppercase">
                     {{ __('care-plan.program') }}
                 </div>
-                <div class="text-gray-900 dark:text-white">{{ $dictionaries['medical_programs'][$card->programUuid] ?? $card->programUuid }}</div>
+                <div class="text-gray-900 dark:text-white">{{ $card->programName }}</div>
             </div>
         @endif
 
@@ -119,8 +115,8 @@
             </div>
             <div class="text-gray-900 dark:text-white">
                 {{ $card->quantity ?? '—' }}
-                @if ($quantityUnit)
-                    {{ $quantityUnit }}
+                @if ($card->quantityUnit)
+                    {{ $card->quantityUnit }}
                 @endif
             </div>
         </div>
@@ -131,8 +127,8 @@
             </div>
             <div class="text-gray-900 dark:text-white">
                 {{ $card->remainingQuantity ?? '—' }}
-                @if ($card->remainingQuantity !== null && $remainingUnit)
-                    {{ $remainingUnit }}
+                @if ($card->remainingQuantity !== null && ($card->remainingQuantityUnit ?? $card->quantityUnit))
+                    {{ ($card->remainingQuantityUnit ?? $card->quantityUnit) }}
                 @endif
             </div>
         </div>
@@ -144,8 +140,8 @@
                 </div>
                 <div class="text-gray-900 dark:text-white">
                     {{ $card->dailyAmount ?? '—' }}
-                    @if ($card->dailyAmount !== null && $dailyAmountUnit)
-                        {{ $dailyAmountUnit }}
+                    @if ($card->dailyAmount !== null && $card->dailyAmountUnit)
+                        {{ $card->dailyAmountUnit }}
                     @endif
                 </div>
             </div>

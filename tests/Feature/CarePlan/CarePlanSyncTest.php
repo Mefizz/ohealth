@@ -83,7 +83,7 @@ class CarePlanSyncTest extends TestCase
         $storedActivity = \App\Models\CarePlanActivity::whereUuid($activity['id'])->firstOrFail();
         $this->assertSame($employee->id, $stored->authorId);
         $this->assertNotNull($stored->categoryId);
-        $this->assertSame($plan['category'], app(CarePlanRepository::class)->getResource($stored->id)['category']);
+        $this->assertSame($plan['category'], $this->storedCarePlanResource($stored->id)['category']);
         $this->assertSame($activity['detail']['kind'], $storedActivity->kind);
         $this->assertSame($activity['detail']['reasonCode'], $this->storedActivityResource($storedActivity->id)['detail']['reasonCode']);
         $this->assertNull($storedActivity->getRawOriginal('quantity'));
@@ -99,7 +99,7 @@ class CarePlanSyncTest extends TestCase
 
         $stored = \App\Models\CarePlan::whereUuid($plan['id'])->firstOrFail();
         $this->assertNull($stored->authorId);
-        $this->assertEquals($plan['author'], app(CarePlanRepository::class)->getResource($stored->id)['author']);
+        $this->assertEquals($plan['author'], $this->storedCarePlanResource($stored->id)['author']);
     }
 
     public function test_sync_does_not_substitute_the_signed_in_employee_for_a_remote_author(): void
@@ -113,7 +113,7 @@ class CarePlanSyncTest extends TestCase
 
         $stored = \App\Models\CarePlan::whereUuid($plan['id'])->firstOrFail();
         $this->assertNull($stored->authorId);
-        $this->assertSame($plan['author']['identifier']['value'], app(CarePlanRepository::class)->getResource($stored->id)['author']['identifier']['value']);
+        $this->assertSame($plan['author']['identifier']['value'], $this->storedCarePlanResource($stored->id)['author']['identifier']['value']);
     }
 
     public function test_pending_write_is_queued_without_changing_the_resource_and_blocks_resubmission(): void
@@ -165,11 +165,11 @@ class CarePlanSyncTest extends TestCase
         \Illuminate\Support\Facades\Notification::fake();
         $repository = app(CarePlanRepository::class);
         $plan = $this->storeCarePlan($this->fixture('plan'), $person->id, $employee->legalEntityId);
-        $before = $repository->getResource($plan->id);
+        $before = $this->storedCarePlanResource($plan->id);
         $link = $repository->beginSubmission($plan, ['status' => 'cancelled']);
 
         RemoteEHealthLinksProcessing::finishSubmission($link, ['status' => 'failed', 'error' => ['message' => 'Synthetic rejection']], $user);
-        $this->assertSame($before, $repository->getResource($plan->id));
+        $this->assertSame($before, $this->storedCarePlanResource($plan->id));
         $this->assertFalse($repository->hasPendingSubmission($plan));
         $this->assertNotSame($link->id, $repository->beginSubmission($plan, ['status' => 'cancelled'])->id);
     }
@@ -203,12 +203,12 @@ class CarePlanSyncTest extends TestCase
         \Illuminate\Support\Facades\Notification::fake();
         $repository = app(CarePlanRepository::class);
         $plan = $this->storeCarePlan($this->fixture('plan'), $person->id, $employee->legalEntityId);
-        $before = $repository->getResource($plan->id);
+        $before = $this->storedCarePlanResource($plan->id);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->once()->andReturn(['status' => 'pending']);
 
         $this->assertNull(RemoteEHealthLinksProcessing::submitOperation($plan, ['status' => 'cancelled'], fn () => $response));
-        $this->assertSame($before, $repository->getResource($plan->id));
+        $this->assertSame($before, $this->storedCarePlanResource($plan->id));
         $this->assertTrue($repository->hasPendingSubmission($plan));
         $this->assertNull(session('success'));
         \Illuminate\Support\Facades\Bus::assertNothingBatched();
@@ -241,7 +241,7 @@ class CarePlanSyncTest extends TestCase
         [$person, $employee] = $this->makeSyncContext();
         $repository = app(CarePlanRepository::class);
         $plan = $this->storeCarePlan($this->fixture('plan'), $person->id, $employee->legalEntityId);
-        $before = $repository->getResource($plan->id);
+        $before = $this->storedCarePlanResource($plan->id);
         $link = $repository->beginSubmission($plan, ['status' => 'cancelled']);
         try {
             RemoteEHealthLinksProcessing::finishRecordSubmission($link, ['status' => 'processed', 'response_data' => $this->carePlanDetails([
@@ -251,7 +251,7 @@ class CarePlanSyncTest extends TestCase
         } catch (InvalidArgumentException) {
             $this->assertSame('pending', strtolower($link->fresh()->status));
         }
-        $this->assertSame($before, $repository->getResource($plan->id));
+        $this->assertSame($before, $this->storedCarePlanResource($plan->id));
         $this->assertTrue($repository->hasPendingSubmission($plan));
     }
 

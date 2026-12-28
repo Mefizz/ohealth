@@ -130,7 +130,7 @@ class CarePlanConfiguredPeriodTest extends TestCase
             $mock->makePartial();
             $response = \Mockery::mock(\App\Classes\eHealth\EHealthResponse::class);
             $response->shouldReceive('validate')->once()->andReturnUsing(fn() => $this->carePlanDetails([
-                ...Repository::carePlan()->getResource($draft->id), 'status' => 'active',
+                ...$this->storedCarePlanResource($draft->id), 'status' => 'active',
             ]));
             $response->shouldReceive('getStatusCode')->andReturn(201);
             $mock->shouldReceive('create')->once()->with($person->uuid, ['signed_data' => 'signed-test-payload', 'signed_data_encoding' => 'base64'])
@@ -151,8 +151,8 @@ class CarePlanConfiguredPeriodTest extends TestCase
             ->call('save')->assertHasNoErrors()
             ->assertSet('form.intent', 'order')->assertSet('form.termsOfService', 'OUTPATIENT')
             ->assertDontSeeHtml('<select id="intent"');
-        $this->assertSame('2026-11-10', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
-        $this->assertSame('2026-11-11', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
+        $this->assertSame('2026-11-10', \Carbon\CarbonImmutable::parse($this->storedCarePlanResource($draft->id)['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
+        $this->assertSame('2026-11-11', \Carbon\CarbonImmutable::parse($this->storedCarePlanResource($draft->id)['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
 
         Livewire::test(CarePlanEdit::class, ['legalEntity' => $legalEntity, 'carePlan' => $draft->fresh()])
             ->assertSet('form.periodStart', $start)->assertSet('form.periodEnd', $end)
@@ -163,7 +163,7 @@ class CarePlanConfiguredPeriodTest extends TestCase
         $this->assertSame('2026-11-10', CarbonImmutable::parse($payload['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
         $this->assertSame('2026-11-11', CarbonImmutable::parse($payload['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
         $this->assertSame('active', $draft->fresh()->status);
-        $this->assertSame('2026-11-10', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
-        $this->assertSame('2026-11-11', \Carbon\CarbonImmutable::parse(app(\App\Repositories\CarePlanRepository::class)->getResource($draft->id)['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
+        $this->assertSame('2026-11-10', \Carbon\CarbonImmutable::parse($this->storedCarePlanResource($draft->id)['period']['start'])->setTimezone(config('app.timezone'))->toDateString());
+        $this->assertSame('2026-11-11', \Carbon\CarbonImmutable::parse($this->storedCarePlanResource($draft->id)['period']['end'])->setTimezone(config('app.timezone'))->toDateString());
     }
 }

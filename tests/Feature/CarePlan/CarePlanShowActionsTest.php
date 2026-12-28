@@ -42,7 +42,6 @@ use App\Models\Person\Person;
 use App\Models\Relations\Party;
 use App\Models\Role as RoleModel;
 use App\Models\User;
-use App\Repositories\CarePlanRepository;
 use App\Services\Dictionary\Dictionaries\MedicalProgramDictionary;
 use App\Services\Dictionary\DictionaryManager;
 use App\Services\MedicalEvents\PatientApprovalService;
@@ -474,16 +473,44 @@ class CarePlanShowActionsTest extends TestCase
             'author_id' => $this->employee->id,
             'supporting_info' => ['episodes' => [['uuid' => $episode->uuid]]],
         ]);
-        $repository = app(CarePlanRepository::class);
-        $before = $repository->getResource($plan->id)['supportingInfo'];
-        $presented = $repository->findById($plan->id);
-        $this->assertSame('Контроль лікування', $presented->supportingInfo['episodes'][0]['name']);
-        $this->assertSame('26.10.2026', $presented->supportingInfo['episodes'][0]['date']);
-        $this->assertSame($before, $repository->getResource($plan->id)['supportingInfo']);
-        $foreign = Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'FEMALE']);
-        $rows = $repository->resolveEpisodeLabels([['uuid' => $episode->uuid]], $foreign->id);
-        $this->assertSame($episode->uuid, $rows[0]['name']);
-        $this->assertSame('—', $rows[0]['date']);
+        $before = $this->storedCarePlanResource($plan->id)['supportingInfo'];
+        $this->actingAs($this->user);
+
+        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->assertSee('Контроль лікування');
+        $this->assertSame([['date' => '26.10.2026', 'name' => 'Контроль лікування']], $component->instance()->episodes);
+        $this->assertSame($before, $this->storedCarePlanResource($plan->id)['supportingInfo']);
+
+        $episode->update(['person_id' => Person::create(['uuid' => (string) Str::uuid(), 'gender' => 'FEMALE'])->id]);
+        $this->assertSame(
+            [['date' => '-', 'name' => __('care-plan.reference_unavailable')]],
+            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->instance()->episodes,
+        );
+    }
+
+    public function test_plan_details_render_local_references_and_status_reason_without_a_remote_read(): void
+    {
+        $this->actingAs($this->user);
+        $this->mock(CarePlanApi::class)->shouldNotReceive('getDetails');
+        $plan = $this->createFhirCarePlan([
+            'person_id' => $this->person->id, 'legal_entity_id' => $this->legalEntity->id, 'author_id' => $this->employee->id,
+            'title' => '<script>unsafe</script>', 'supporting_info' => ['episodes' => [['uuid' => (string) Str::uuid()]]],
+        ]);
+        $reason = CodeableConcept::create(['text' => 'Confirmed reason']);
+        $reason->coding()->create(['system' => 'eHealth/care_plan_cancel_reasons', 'code' => 'synthetic_reason']);
+        $plan->statusReasonConcept()->associate($reason);
+        $plan->fill(['status' => 'cancelled', 'requisition' => 'PLAN-1234'])->save();
+
+        $component = Livewire::test(CarePlanShow::class, ['carePlan' => $plan])
+            ->assertSee('PLAN-1234')->assertSee('Confirmed reason')
+            ->assertSeeHtml('&lt;script&gt;unsafe')->assertDontSeeHtml('<script>unsafe');
+
+        $this->assertSame([__('care-plan.reference_unavailable')], $component->instance()->remoteDetails['supporting_info']);
+
+        $plan->supportingInfoReferences()->first()->update(['display_value' => 'Епізод з ЕСОЗ']);
+        $this->assertSame(
+            ['Епізод з ЕСОЗ'],
+            Livewire::test(CarePlanShow::class, ['carePlan' => $plan])->instance()->remoteDetails['supporting_info'],
+        );
     }
 
     public function test_queued_plan_offers_the_access_only_after_confirmed_creation(): void

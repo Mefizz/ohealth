@@ -88,7 +88,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
         $this->assertNotSame(1, $legacy->fresh()->detailsSyncedAt);
         Http::assertNothingSent();
         $this->expectException(InvalidArgumentException::class);
-        $repository->getResource($legacy->id);
+        $this->storedCarePlanResource($legacy->id);
     }
 
     public function test_canonical_plan_with_legacy_activity_offers_read_only_details(): void
@@ -108,7 +108,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
             ->assertSee(__('care-plan.registry_incomplete'))
             ->assertSee(route('care-plans.show', [$legalEntity, $plan->id]), false);
 
-        $this->assertTrue($repository->findById($plan->id)->requiresFhirImport());
+        $this->assertTrue(CarePlan::with('activities')->find($plan->id)->requiresFhirImport());
         $this->assertNull(CarePlanActivity::whereCarePlanId($plan->id)->firstOrFail()->detailsSyncedAt);
     }
 
@@ -125,7 +125,7 @@ class PatientCarePlanRegistryUatTest extends TestCase
 
         $this->assertSame($legacy->id, $imported->id);
         $this->assertSame(1, CarePlan::wherePersonId($person->id)->whereLegalEntityId($legalEntity->id)->count());
-        $this->assertFalse($repository->findById($imported->id)->requiresFhirImport());
+        $this->assertFalse(CarePlan::with('activities')->find($imported->id)->requiresFhirImport());
 
         Livewire::test(PatientCarePlans::class, ['legalEntity' => $legalEntity, 'personId' => $person->id])
             ->assertOk()->assertDontSee(__('care-plan.registry_incomplete'))

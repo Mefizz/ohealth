@@ -40,26 +40,26 @@ class Card
     #[Map(source: '[id]', transform: [self::class, 'productCode'])]
     public ?string $productCode = null;
 
-    #[Map(source: '[id]', transform: [self::class, 'programUuid'])]
-    public ?string $programUuid = null;
+    #[Map(source: '[id]', transform: [self::class, 'programName'])]
+    public ?string $programName = null;
 
     #[Map(source: '[id]', transform: [self::class, 'quantity'])]
     public ?float $quantity = null;
 
-    #[Map(source: '[id]', transform: [self::class, 'quantityCode'])]
-    public ?string $quantityCode = null;
+    #[Map(source: '[id]', transform: [self::class, 'quantityUnit'])]
+    public ?string $quantityUnit = null;
 
     #[Map(source: '[id]', transform: [self::class, 'remainingQuantity'])]
     public ?float $remainingQuantity = null;
 
-    #[Map(source: '[id]', transform: [self::class, 'remainingQuantityCode'])]
-    public ?string $remainingQuantityCode = null;
+    #[Map(source: '[id]', transform: [self::class, 'remainingQuantityUnit'])]
+    public ?string $remainingQuantityUnit = null;
 
     #[Map(source: '[id]', transform: [self::class, 'dailyAmount'])]
     public ?float $dailyAmount = null;
 
-    #[Map(source: '[id]', transform: [self::class, 'dailyAmountCode'])]
-    public ?string $dailyAmountCode = null;
+    #[Map(source: '[id]', transform: [self::class, 'dailyAmountUnit'])]
+    public ?string $dailyAmountUnit = null;
 
     #[Map(source: '[id]', transform: [self::class, 'reasonCode'])]
     public ?string $reasonCode = null;
@@ -141,15 +141,19 @@ class Card
     }
 
     /**
-     * UUID of the medical program.
+     * Name of the medical program, its UUID when the dictionary has no such program.
      *
      * @param  int  $id
      * @param  CarePlanActivity  $activity
      * @return string|null
      */
-    public static function programUuid(int $id, CarePlanActivity $activity): ?string
+    public static function programName(int $id, CarePlanActivity $activity): ?string
     {
-        return $activity->programUuid();
+        $programUuid = $activity->programUuid();
+
+        return $programUuid === null
+            ? null
+            : (dictionary()->medicalPrograms()->firstWhere('id', $programUuid)['name'] ?? $programUuid);
     }
 
     /**
@@ -171,9 +175,12 @@ class Card
      * @param  CarePlanActivity  $activity
      * @return string|null
      */
-    public static function quantityCode(int $id, CarePlanActivity $activity): ?string
+    public static function quantityUnit(int $id, CarePlanActivity $activity): ?string
     {
-        return $activity->quantityQuantity?->code ?? $activity->quantityCode;
+        return self::unit(
+            $activity->quantityQuantity?->system ?? $activity->quantitySystem,
+            $activity->quantityQuantity?->code ?? $activity->quantityCode,
+        );
     }
 
     /**
@@ -195,9 +202,12 @@ class Card
      * @param  CarePlanActivity  $activity
      * @return string|null
      */
-    public static function remainingQuantityCode(int $id, CarePlanActivity $activity): ?string
+    public static function remainingQuantityUnit(int $id, CarePlanActivity $activity): ?string
     {
-        return $activity->remainingQuantityQuantity?->code ?? $activity->remainingQuantityCode;
+        return self::unit(
+            $activity->remainingQuantityQuantity?->system ?? $activity->remainingQuantitySystem,
+            $activity->remainingQuantityQuantity?->code ?? $activity->remainingQuantityCode,
+        );
     }
 
     /**
@@ -219,9 +229,12 @@ class Card
      * @param  CarePlanActivity  $activity
      * @return string|null
      */
-    public static function dailyAmountCode(int $id, CarePlanActivity $activity): ?string
+    public static function dailyAmountUnit(int $id, CarePlanActivity $activity): ?string
     {
-        return $activity->dailyAmountQuantity?->code ?? $activity->dailyAmountCode;
+        return self::unit(
+            $activity->dailyAmountQuantity?->system ?? $activity->dailyAmountSystem,
+            $activity->dailyAmountQuantity?->code ?? $activity->dailyAmountCode,
+        );
     }
 
     /**
@@ -301,6 +314,18 @@ class Card
     public static function statusReason(int $id, CarePlanActivity $activity): ?string
     {
         return self::code($activity->statusReasonConcept) ?? $activity->statusReason;
+    }
+
+    /**
+     * Name of the unit, its code when the dictionaries have no such unit.
+     *
+     * @param  string|null  $dictionary
+     * @param  string|null  $code
+     * @return string|null
+     */
+    public static function unit(?string $dictionary, ?string $code): ?string
+    {
+        return $dictionary === null ? $code : (dictionary()->basics()->descriptionAt($dictionary, $code, null) ?? $code);
     }
 
     /**

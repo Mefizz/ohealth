@@ -85,7 +85,7 @@ class CarePlanFhirPersistenceTest extends TestCase
 
         $this->storeCarePlan($planResource, 1, 1);
         $this->storeCarePlanActivity($activityResource, $plan);
-        $actualPlan = $plans->getResource($plan->id);
+        $actualPlan = $this->storedCarePlanResource($plan->id);
         $actualActivity = $this->storedActivityResource($activity->id);
 
         $this->assertSame($counts, $this->primitiveCounts());
@@ -113,7 +113,7 @@ class CarePlanFhirPersistenceTest extends TestCase
         $resource['supportingInfo'] = [];
         $this->storeCarePlan($resource, 1, 1);
 
-        $this->assertSame([], $repository->getResource($plan->id)['supportingInfo']);
+        $this->assertSame([], $this->storedCarePlanResource($plan->id)['supportingInfo']);
     }
 
     public function test_the_same_remote_plan_can_be_cached_separately_for_two_legal_entities(): void
@@ -125,7 +125,7 @@ class CarePlanFhirPersistenceTest extends TestCase
         $second = $this->storeCarePlan($resource, 1, 2);
 
         $this->assertNotSame($first->id, $second->id);
-        $this->assertSame($resource['id'], $repository->getResource($second->id)['id']);
+        $this->assertSame($resource['id'], $this->storedCarePlanResource($second->id)['id']);
         $this->assertSame(2, DB::table('care_plans')->count());
     }
 

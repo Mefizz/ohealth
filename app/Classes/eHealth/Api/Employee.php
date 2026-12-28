@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Classes\eHealth\Api;
 
 use App\Classes\eHealth\Api\Responses\Collections\EmployeeDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeeProfessionalDetails;
 use App\Classes\eHealth\EHealthRequest;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\Arr;
@@ -152,7 +154,9 @@ class Employee extends EHealthRequest
      * Validates the response for a single employee.
      *
      * start_date and end_date are returned as Y-m-d.
-     * Grouped result: a section absent in the response is null, an explicit null or empty list is [].
+     * Grouped result: employee (EmployeeDetails), party with documents and phones (EmployeePartyDetails),
+     * professional block (EmployeeProfessionalDetails) and division. A section absent in the response stays absent,
+     * an explicit null or empty list is [].
      *
      * @param  EHealthResponse  $response  The response from the eHealth API.
      * @return array The validated and transformed data.
@@ -264,25 +268,39 @@ class Employee extends EHealthRequest
         }
 
         $party = Arr::pull($validated, 'party', []);
-        $doctorData = Arr::pull($validated, $employeeTypeKey, []);
-        $receivedParty = $transformedData['party'] ?? [];
-        $receivedDoctorData = $transformedData[$employeeTypeKey] ?? [];
-
-        $section = static fn (?array $source, ?array $received, string $key): ?array => is_array($received) && array_key_exists($key, $received)
-            ? (($source ?? [])[$key] ?? [])
-            : null;
+        $professional = Arr::pull($validated, $employeeTypeKey, []);
 
         return [
             'employee' => new EmployeeDetails($validated),
-            'party' => Arr::except($party, ['documents', 'phones']),
-            'documents' => $section($party, $receivedParty, 'documents'),
-            'phones' => $section($party, $receivedParty, 'phones'),
-            'educations' => $section($doctorData, $receivedDoctorData, 'educations'),
-            'specialities' => $section($doctorData, $receivedDoctorData, 'specialities'),
-            'qualifications' => $section($doctorData, $receivedDoctorData, 'qualifications'),
-            'scienceDegree' => $section($doctorData, $receivedDoctorData, 'science_degree'),
+            'party' => new EmployeePartyDetails(
+                $this->withReceivedSections($party, $transformedData['party'] ?? [], ['documents', 'phones'])
+            ),
+            'professional' => new EmployeeProfessionalDetails($this->withReceivedSections(
+                $professional ?? [],
+                $transformedData[$employeeTypeKey] ?? [],
+                ['educations', 'specialities', 'qualifications', 'science_degree']
+            )),
             'division' => $validated['division'] ?? null,
         ];
+    }
+
+    /**
+     * Restores the sections that the response contains as null or an empty list: the validator leaves them out.
+     *
+     * @param  array  $validated  Validated block of the response.
+     * @param  array|null  $received  The same block before validation.
+     * @param  list<string>  $sections  Keys of the block.
+     * @return array
+     */
+    protected function withReceivedSections(array $validated, ?array $received, array $sections): array
+    {
+        foreach ($sections as $section) {
+            if (array_key_exists($section, $received ?? [])) {
+                $validated[$section] ??= [];
+            }
+        }
+
+        return $validated;
     }
 
     /**

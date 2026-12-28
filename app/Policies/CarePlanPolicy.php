@@ -97,11 +97,26 @@ class CarePlanPolicy
             $patient === null
             || $encounter->status !== EncounterStatus::FINISHED
             || $user->cannot('view', [$encounter, $patient])
+            || !$this->isBasisForCarePlan($encounter, $patient)
         )) {
             return Response::denyWithStatus(404);
         }
 
         return Response::allow();
+    }
+
+    /**
+     * Whether a care plan of the patient can be based on the encounter. An encounter of a person or preperson merged
+     * into the patient needs an active episode managed by the current legal entity.
+     *
+     * @param  Encounter  $encounter
+     * @param  Person  $patient
+     * @return bool
+     */
+    protected function isBasisForCarePlan(Encounter $encounter, Person $patient): bool
+    {
+        return (int) $encounter->getAttribute('person_id') === $patient->id
+            || Encounter::whereKey($encounter->id)->basisForCarePlan($patient)->exists();
     }
 
     /**

@@ -19,14 +19,10 @@ use App\Models\CarePlan;
 use App\Repositories\MedicalEvents\Repository as MedicalEventsRepository;
 use Illuminate\Database\Eloquent\Collection;
 use App\Models\Employee\Employee;
-use App\Enums\Person\EncounterStatus;
 use App\Models\MedicalEvents\Sql\Encounter;
 use App\Models\MedicalEvents\Sql\Episode;
 use App\Models\MedicalEvents\Sql\Condition;
-use App\Models\Person\Person;
-use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
-use Illuminate\Support\Str;
 use Throwable;
 use Carbon\CarbonImmutable;
 use App\Repositories\MedicalEvents\BaseRepository as MedicalEventsBaseRepository;
@@ -369,86 +365,6 @@ class CarePlanRepository extends MedicalEventsBaseRepository
         return compact('conditions', 'reports', 'observations');
     }
 
-    public function findEncounter(int|string $key, ?int $personId = null): ?Encounter
-    {
-        $query = Encounter::with(['period', 'episode', 'diagnoses.condition']);
-        $person = $personId !== null ? Person::find($personId) : null;
-        if ($personId !== null) {
-            if ($person === null) {
-                return null;
-            }
-            $person->filterRecordsWithMerged($query);
-        }
-
-        $encounter = Str::isUuid((string) $key) ? $query->whereUuid($key)->first() : $query->find((int) $key);
-        if ($encounter !== null && $person !== null && (int) $encounter->getAttribute('person_id') !== $person->id) {
-            // Merging preserves the original owner. Resolve the same eligible, readable record as the selector.
-            if (Auth::user() === null || Auth::user()->cannot('view', [$encounter, $person])
-                || !$this->mergedEncounterIsEligible($encounter, $person)) {
-                return null;
-            }
-        }
-
-        return $encounter;
-    }
-
-    private function mergedEncounterIsEligible(Encounter $encounter, Person $person): bool
-    {
-        return legalEntity()?->uuid !== null
-            && $encounter->status === EncounterStatus::FINISHED
-            && $person->filterRecordsWithMerged(Episode::query())
-                ->whereUuid($encounter->episode?->value)
-                ->whereStatus('active')
-                ->whereHas('managingOrganization', static fn ($query) => $query->whereValue(legalEntity()->uuid))
-                ->exists();
-    }
-
-    /**
-     * Exact diagnosis allowlists from the official Care Plan configuration, version 3 (2026-05-27).
-     * https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19626885125
-     *
-     * @return list<string>
-     */
-    public function categoryCodesForEncounter(string $uuid, int $personId): array
-    {
-        $addresses = $this->encounterData($uuid, $personId)['addresses'];
-        $rules = json_decode(file_get_contents(resource_path('care-plan-category-conditions.json')), true, 512, JSON_THROW_ON_ERROR);
-        $categories = [];
-        foreach ($addresses as $address) {
-            foreach ($address['coding'] ?? [] as $coding) {
-                foreach ($rules[$coding['system'] ?? ''] ?? [] as $category => $codes) {
-                    if (in_array($coding['code'] ?? null, $codes, true)) {
-                        $categories[] = $category;
-                    }
-                }
-            }
-        }
-
-        return array_values(array_unique($categories));
-    }
-
-    public function encounterData(string $uuid, int $personId, ?string $conditionUuid = null): array
-    {
-        $encounter = $this->findEncounter($uuid, $personId);
-        $data = ['id' => $encounter?->id, 'addresses' => [], 'period_start' => $encounter?->period?->getRawOriginal('start')];
-        $conditions = $encounter ? MedicalEventsRepository::encounter()->primaryDiagnosisConditions($encounter) : collect();
-        foreach ($conditions as $condition) {
-            // A merged preperson's diagnosis must retain the same original owner as its encounter.
-            if ((int) $condition->prepersonId !== (int) $encounter->getAttribute('preperson_id')) {
-                continue;
-            }
-            if ($conditionUuid && $conditionUuid !== $condition->uuid) {
-                continue;
-            }
-            $concept = $condition?->code ? MedicalEventsRepository::codeableConcept()->toResource($condition->code) : null;
-            if ($concept && !in_array($concept, $data['addresses'], true)) {
-                $data['addresses'][] = $concept;
-            }
-        }
-
-        return $data;
-    }
-
     public function displayedDetails(CarePlan $plan, array $dictionaries): array
     {
         $resource = $this->getResource($plan);
@@ -469,7 +385,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             return CarbonImmutable::parse($date, 'UTC')->setTimezone(config('app.timezone'))->format($format);
         };
         $encounterUuid = data_get($resource, 'encounter.identifier.value');
-        $encounter = $encounterUuid ? $this->findEncounter($encounterUuid, $plan->personId) : null;
+        $encounterId = $plan->encounterId ?? ($encounterUuid ? Encounter::whereUuid($encounterUuid)->value('id') : null);
         $references = collect($resource['supportingInfo'] ?? []);
         $episodeUuids = $references->pluck('identifier.value')->filter()->all();
         $episodes = Episode::wherePersonId($plan->personId)->whereIn('uuid', $episodeUuids)->pluck('name', 'uuid');
@@ -498,7 +414,7 @@ class CarePlanRepository extends MedicalEventsBaseRepository
             'category' => $conceptLabel($resource['category'] ?? null, 'care_plan_categories'),
             'title' => $resource['title'] ?? '—',
             'period' => $formatDate(data_get($resource, 'period.start')).' — '.$formatDate(data_get($resource, 'period.end')),
-            'encounter' => $encounter ? __('care-plan.encounter').' №'.$encounter->id : __('care-plan.reference_unavailable'),
+            'encounter' => $encounterId ? __('care-plan.encounter').' №'.$encounterId : __('care-plan.reference_unavailable'),
             'supporting_info' => $references->map(fn (array $reference): string => $episodes->get(data_get($reference, 'identifier.value')) ?: $reference['displayValue'] ?? __('care-plan.reference_unavailable'))->all(),
             'addresses' => array_values(array_unique($diagnoses)),
             'description' => $resource['description'] ?? '—',

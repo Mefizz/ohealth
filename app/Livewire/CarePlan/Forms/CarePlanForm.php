@@ -9,6 +9,7 @@ use App\Enums\CarePlanTermsOfService;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\File;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 
@@ -105,6 +106,32 @@ class CarePlanForm extends BaseForm
      */
     #[Locked]
     public array $allowedCategories = [];
+
+    /**
+     * Set the conditions the care plan addresses and the categories eHealth allows for them.
+     *
+     * @param  list<array{coding: list<array{system: string, code: string}>, text?: string}>  $addresses
+     * @return void
+     *
+     * @see https://e-health-ua.atlassian.net/wiki/spaces/ESOZ/pages/19626885125
+     */
+    public function fillAddresses(array $addresses): void
+    {
+        $this->addresses = $addresses;
+        $this->allowedCategories = [];
+
+        $codesByCategory = File::json(resource_path('care-plan-category-conditions.json'), JSON_THROW_ON_ERROR);
+
+        foreach (array_merge(...array_column($addresses, 'coding')) as $coding) {
+            foreach ($codesByCategory[$coding['system']] ?? [] as $category => $codes) {
+                if (in_array($coding['code'], $codes, true)) {
+                    $this->allowedCategories[] = $category;
+                }
+            }
+        }
+
+        $this->allowedCategories = array_values(array_unique($this->allowedCategories));
+    }
 
     /**
      * Rules for a care plan based on an encounter, both a new one and a draft being edited.

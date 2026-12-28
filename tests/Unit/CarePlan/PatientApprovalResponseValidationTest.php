@@ -33,7 +33,7 @@ class PatientApprovalResponseValidationTest extends TestCase
         foreach (['validateCreate' => 201, 'validateApproval' => 200, 'validateCancellation' => 201] as $method => $status) {
             $resource = $this->resource();
             $result = (new ReflectionMethod(Approval::class, $method))->invoke(new Approval(), new EHealthResponse(new Response($status, [], json_encode(['data' => $resource]))));
-            $this->assertEquals($resource, $result);
+            $this->assertEquals($resource, $result->all());
         }
     }
 

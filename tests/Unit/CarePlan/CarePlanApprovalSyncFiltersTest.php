@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Unit\CarePlan;
 
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Models\CarePlan;
 use App\Models\Employee\Employee;
@@ -223,7 +225,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
         $plan = $this->makeCarePlan();
         $employeeUuid = (string) Str::uuid();
         $approval = $this->localGrant($plan, $employeeUuid);
-        $data = $this->remoteGrant($plan, $employeeUuid, $approval->uuid, 'terminated');
+        $data = new ApprovalDetails($this->remoteGrant($plan, $employeeUuid, $approval->uuid, 'terminated'));
         Repository::approval()->sync($data, $plan, $approval);
         $this->assertSame('terminated', $approval->fresh()->status);
         $approval->update(['status' => 'active']);
@@ -268,7 +270,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
     {
         return new EHealthResponse(
             new Response(200, [], json_encode((object) $body, JSON_THROW_ON_ERROR)),
-            static fn(EHealthResponse $response): array => new ReflectionMethod(ApprovalApi::class, 'validateApprovalList')
+            static fn(EHealthResponse $response): ApprovalGetMany => new ReflectionMethod(ApprovalApi::class, 'validateApprovalList')
                 ->invoke(new ApprovalApi(), $response),
         );
     }
@@ -277,7 +279,7 @@ class CarePlanApprovalSyncFiltersTest extends TestCase
     {
         return new EHealthResponse(new Response(200, [], json_encode([
             'data' => $data, 'paging' => ['page_number' => $page, 'total_pages' => $totalPages],
-        ], JSON_THROW_ON_ERROR)), fn (EHealthResponse $response): array => $response->getData());
+        ], JSON_THROW_ON_ERROR)), static fn(EHealthResponse $response): ApprovalGetMany => new ApprovalGetMany($response->getData()));
     }
 
     private function makeCarePlan(): CarePlan

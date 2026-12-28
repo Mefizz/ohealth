@@ -100,10 +100,10 @@ class ApprovalResponseContractTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('completeApprovalPages')]
     public function test_complete_empty_approval_snapshots_are_accepted(array $paging): void
     {
-        $this->assertSame([], (new \ReflectionMethod(Approval::class, 'validateApprovalList'))->invoke(
+        $this->assertTrue((new \ReflectionMethod(Approval::class, 'validateApprovalList'))->invoke(
             new Approval(),
             new EHealthResponse(new Response(200, [], json_encode(['data' => [], 'paging' => $paging], JSON_THROW_ON_ERROR))),
-        ));
+        )->isEmpty());
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('verificationAcknowledgements')]
@@ -113,7 +113,7 @@ class ApprovalResponseContractTest extends TestCase
         $response = new EHealthResponse(new Response($status, [], $body));
         $method = new \ReflectionMethod(Approval::class, 'validateVerification');
 
-        $this->assertSame([], $method->invoke($api, $response));
+        $this->assertTrue($method->invoke($api, $response)->isEmpty());
     }
 
     public function test_verification_rejects_a_malformed_acknowledgement(): void

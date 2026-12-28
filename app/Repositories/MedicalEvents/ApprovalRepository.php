@@ -6,6 +6,8 @@ namespace App\Repositories\MedicalEvents;
 
 use Throwable;
 use Carbon\Carbon;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Models\User;
 use App\Models\CarePlan;
 use App\Enums\JobStatus;
@@ -109,14 +111,15 @@ class ApprovalRepository extends BaseRepository
      * record is replaced by the synchronized one. A creation finished after the approval was confirmed does not take the access back.
      *
      * @param  EhealthLink  $link
-     * @param  array  $data  Validated approval
+     * @param  ApprovalDetails  $data
      * @return Approval
      * @throws InvalidArgumentException  When eHealth returned an approval of another record
      * @throws Throwable
      */
-    public function saveCreated(EhealthLink $link, array $data): Approval
+    public function saveCreated(EhealthLink $link, ApprovalDetails $data): Approval
     {
         return $this->storageTransaction(function () use ($link, $data): Approval {
+            $data = new ApprovalDetails($data);
             $approval = $link->linkable;
             $synced = Approval::whereUuid($data['id'])->whereKeyNot($approval->id)->first();
 
@@ -140,7 +143,7 @@ class ApprovalRepository extends BaseRepository
             }
 
             $this->sync($data, $approval->approvable, $approval);
-            $link->processingData()->create(['response_data' => $data]);
+            $link->processingData()->create(['response_data' => $data->all()]);
 
             return $approval->refresh();
         });
@@ -309,15 +312,15 @@ class ApprovalRepository extends BaseRepository
      * eHealth is still processing. An approval of several records stays with the patient it belongs to.
      *
      * @param  CarePlan  $carePlan
-     * @param  list<array>  $approvals  Validated approvals from every page of the list
+     * @param  ApprovalGetMany  $approvals  Approvals from every page of the list
      * @return void
      * @throws InvalidArgumentException  When an approval is stored for another patient
      * @throws Throwable
      */
-    public function saveCarePlanApprovals(CarePlan $carePlan, array $approvals): void
+    public function saveCarePlanApprovals(CarePlan $carePlan, ApprovalGetMany $approvals): void
     {
         $this->storageTransaction(function () use ($carePlan, $approvals): void {
-            $uuids = array_column($approvals, 'id');
+            $uuids = $approvals->toBase()->pluck('id');
             $storedApprovals = Approval::whereIn('uuid', $uuids)->with('approvable')->get()->keyBy('uuid');
 
             foreach ($approvals as $data) {
@@ -526,11 +529,11 @@ class ApprovalRepository extends BaseRepository
      * Sync approval data and related data by updating or creating.
      *
      * @param  Model  $approvalModel
-     * @param  array  $modelData
+     * @param  ApprovalDetails  $modelData
      * @return void
      * @throws Throwable
      */
-    public function sync(array $modelData, Model $approvableModel, ?Approval $approvalModel = null): void
+    public function sync(ApprovalDetails $modelData, Model $approvableModel, ?Approval $approvalModel = null): void
     {
         DB::transaction(function () use ($approvalModel, $modelData, $approvableModel) {
             $approvalModelUuid = $modelData['uuid'] ?? ($modelData['id'] ?? null);
@@ -613,15 +616,16 @@ class ApprovalRepository extends BaseRepository
      * Sync approvals data and related data by updating or creating.
      *
      * @param  Person  $patient
-     * @param  array  $approvals
+     * @param  ApprovalGetMany  $approvals
      * @return void
+     * @throws Throwable
      */
-    public function syncMany(Person $patient, array $approvals): void
+    public function syncMany(Person $patient, ApprovalGetMany $approvals): void
     {
         DB::transaction(function () use ($patient, $approvals): void {
             $existing = Approval::query()
                 ->with('approvable')
-                ->whereIn('uuid', array_column($approvals, 'id'))
+                ->whereIn('uuid', $approvals->toBase()->pluck('id'))
                 ->get()
                 ->keyBy('uuid');
 

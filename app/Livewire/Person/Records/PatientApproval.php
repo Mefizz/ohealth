@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Livewire\Person\Records;
 
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealth;
 use App\Enums\CarePlanCompletenessFilter;
 use App\Enums\JobStatus;
@@ -1275,7 +1276,7 @@ class PatientApproval extends Component
             foreach ($candidates as $approval) {
                 try {
                     $details = app(PatientApprovalService::class)->details($person, $approval->uuid);
-                    $repository->sync($details, $person, $approval);
+                    $repository->sync(new ApprovalDetails($details), $person, $approval);
                 } catch (EHealthResponseException $exception) {
                     if ($exception->response->status() !== 404) {
                         throw $exception;

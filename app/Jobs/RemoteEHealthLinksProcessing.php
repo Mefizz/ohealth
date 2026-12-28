@@ -625,7 +625,7 @@ class RemoteEHealthLinksProcessing extends EHealthJob
             $this->stillPending = true;
             $this->release(self::TIME_TO_RETRY);
         } else {
-            $this->finishApprovalOperation($data);
+            $this->finishApprovalOperation($data->all());
         }
     }
 
@@ -650,8 +650,9 @@ class RemoteEHealthLinksProcessing extends EHealthJob
 
             Repository::approval()->markAsVerified($link->linkable);
         } elseif ($operation !== ApprovalOperation::RESEND_SMS) {
-            $data = ApprovalApi::validateResourceData($data);
-            $approval = Repository::approval()->saveCreated($link, $data);
+            $details = ApprovalApi::validateResourceData($data);
+            $approval = Repository::approval()->saveCreated($link, $details);
+            $data = $details->all();
 
             if ($operation === ApprovalOperation::INPATIENT_ACCESS && !$approval->grantsAccess()) {
                 $link->job->update(['request_data' => ['operation' => ApprovalOperation::INPATIENT_CONFIRMATION->value]]);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Classes\eHealth\Api;
 
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\EHealthRequest as Request;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\ValidationRuleBuilder;
@@ -14,6 +16,7 @@ use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class Approval extends Request
 {
@@ -224,7 +227,14 @@ class Approval extends Request
         return $payload;
     }
 
-    protected function validateCancellation(EHealthResponse $response): array
+    /**
+     * Validate the response to a cancellation: the approval, or the job that cancels it (202).
+     *
+     * @param  EHealthResponse  $response
+     * @return ApprovalDetails|array
+     * @throws EHealthResponseException|ValidationException
+     */
+    protected function validateCancellation(EHealthResponse $response): ApprovalDetails|array
     {
         if (!in_array($response->status(), [201, 202], true)) {
             throw new EHealthResponseException($response);
@@ -245,7 +255,14 @@ class Approval extends Request
         return $data;
     }
 
-    protected function validateApprovalList(EHealthResponse $response): array
+    /**
+     * Validate a page of the list of approvals.
+     *
+     * @param  EHealthResponse  $response
+     * @return ApprovalGetMany
+     * @throws ValidationException
+     */
+    protected function validateApprovalList(EHealthResponse $response): ApprovalGetMany
     {
         $data = $response->json() ?? [];
 
@@ -262,15 +279,30 @@ class Approval extends Request
             'paging.total_pages' => ['required', 'integer', 'min:0'],
         ])->validate();
 
-        return $data['data'];
+        return new ApprovalGetMany($data['data']);
     }
 
-    protected function validateApproval(EHealthResponse $response): array
+    /**
+     * Validate the whole approval, which eHealth returns by id.
+     *
+     * @param  EHealthResponse  $response
+     * @return ApprovalDetails
+     * @throws ValidationException
+     */
+    protected function validateApproval(EHealthResponse $response): ApprovalDetails
     {
         return $this->validatePatientResource($response, withCreator: true);
     }
 
-    private function validatePatientResource(EHealthResponse $response, bool $withCreator): array
+    /**
+     * Validate the whole approval of a patient.
+     *
+     * @param  EHealthResponse  $response
+     * @param  bool  $withCreator  Whether eHealth has to return who requested the approval
+     * @return ApprovalDetails
+     * @throws ValidationException
+     */
+    protected function validatePatientResource(EHealthResponse $response, bool $withCreator): ApprovalDetails
     {
         $data = self::validateResourceData($response->json() ?? []);
         $rules = [
@@ -285,19 +317,33 @@ class Approval extends Request
         if ($withCreator) {
             $rules['created_by'] = ['required', 'array'];
         }
-        Validator::make($data, $rules)->validate();
+        Validator::make($data->all(), $rules)->validate();
 
         return $data;
     }
 
-    protected function validateCreate(EHealthResponse $response): array
+    /**
+     * Validate the response to a request for an approval or for its code: the approval, or the job that processes the request (202).
+     *
+     * @param  EHealthResponse  $response
+     * @return ApprovalDetails|array
+     * @throws ValidationException
+     */
+    protected function validateCreate(EHealthResponse $response): ApprovalDetails|array
     {
         return $response->status() === 202
             ? $this->validatePendingRequest($response)
             : $this->validatePatientResource($response, withCreator: false);
     }
 
-    protected function validateVerification(EHealthResponse $response): array
+    /**
+     * Validate the response to a confirmation: the approval, nothing, or the job that processes the confirmation (202).
+     *
+     * @param  EHealthResponse  $response
+     * @return ApprovalDetails|array
+     * @throws ValidationException
+     */
+    protected function validateVerification(EHealthResponse $response): ApprovalDetails|array
     {
         if ($response->status() === 202) {
             return $this->validatePendingRequest($response);
@@ -308,7 +354,7 @@ class Approval extends Request
             'status' => ['required', Rule::in([200, 204])],
         ])->validate();
         if (trim($response->body()) === '') {
-            return [];
+            return new ApprovalDetails();
         }
         $body = Validator::make(['body' => $response->json()], [
             'body' => ['present', 'array'],
@@ -326,7 +372,7 @@ class Approval extends Request
             $body = $body['data'] ?? [];
         }
         if ($body === []) {
-            return [];
+            return new ApprovalDetails();
         }
         Validator::make($body, [
             'id' => ['required_without:is_verified', 'uuid'],
@@ -335,8 +381,15 @@ class Approval extends Request
         return self::validateResourceData($body, complete: false);
     }
 
-    /** Unwrap documented job envelopes and validate the approval before consumers can persist it. */
-    public static function validateResourceData(array $data, bool $complete = true): array
+    /**
+     * Validate the approval, taking it out of the envelope of the job when there is one.
+     *
+     * @param  array  $data
+     * @param  bool  $complete  Whether the ID and the confirmation state are required
+     * @return ApprovalDetails
+     * @throws ValidationException
+     */
+    public static function validateResourceData(array $data, bool $complete = true): ApprovalDetails
     {
         $urgent = null;
         for ($depth = 0; $depth < 6; $depth++) {
@@ -384,7 +437,7 @@ class Approval extends Request
             ];
         }
 
-        return Validator::make($data, $rules)->validate();
+        return new ApprovalDetails(Validator::make($data, $rules)->validate());
     }
 
     /**

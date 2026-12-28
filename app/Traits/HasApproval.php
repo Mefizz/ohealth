@@ -16,6 +16,7 @@ use App\Models\EhealthJob;
 use App\Models\EhealthLink;
 use App\Enums\ResponseStatus;
 use App\Traits\LogsExceptions;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
 use App\Classes\eHealth\EHealth;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Log;
@@ -120,7 +121,7 @@ trait HasApproval
 
                 $resourceModel = $model->where('uuid', $value)->first();
 
-                Repository::approval()->sync(modelData: $responseData, approvableModel: $resourceModel, approvalModel: $approval);
+                Repository::approval()->sync(modelData: new ApprovalDetails($responseData), approvableModel: $resourceModel, approvalModel: $approval);
             }
         } elseif ($responseStatus === ResponseStatus::ASYNC) {
             $jobData = [];
@@ -267,7 +268,7 @@ trait HasApproval
                 $response = EHealth::approval()->getApprovalDetails($approvable?->uuid, $approval->uuid);
                 $responseData = $response->getData();
 
-                Repository::approval()->sync(modelData: $responseData, approvableModel: $approvable, approvalModel: $approval);
+                Repository::approval()->sync(modelData: new ApprovalDetails($responseData), approvableModel: $approvable, approvalModel: $approval);
             } catch (EHealthException|EHealthConnectionException $exception) {
                 $exception->handle(__('Error occurred while trying to get Approval details: ' . $approval->uuid));
 

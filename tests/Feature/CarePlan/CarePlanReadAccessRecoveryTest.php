@@ -6,6 +6,8 @@ namespace Tests\Feature\CarePlan;
 
 use App\Classes\eHealth\Api\Approval as ApprovalApi;
 use App\Classes\eHealth\Api\CarePlan as CarePlanApi;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalDetails;
+use App\Classes\eHealth\Api\Responses\Collections\ApprovalGetMany;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -121,7 +123,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $verification->update(['status' => JobStatus::PROCESSED->value]);
         $verification->job->update(['status' => JobStatus::PROCESSED->value]);
         $remote = $this->remote($approval, $payload);
-        Repository::approval()->sync($remote, $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($remote), $context['person'], $approval);
         $calls = 0;
         $service = $this->mock(PatientApprovalService::class)->makePartial();
         $service->shouldReceive('details')->once()->withArgs(fn (Person $person, string $uuid): bool => $person->is($context['person']) && $uuid === $approval->uuid)->andReturn($remote);
@@ -146,7 +148,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         foreach (array_slice($plans, 0, 2) as $plan) {
             ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan]);
             $remote = $this->remote($approval, $payload);
-            Repository::approval()->sync($remote, $context['person'], $approval);
+            Repository::approval()->sync(new ApprovalDetails($remote), $context['person'], $approval);
             $service->shouldReceive('details')->once()->withArgs(fn (Person $person, string $uuid): bool => $person->is($context['person']) && $uuid === $remote['id'])->andReturn($remote);
         }
         $authUuid = (string) Str::uuid();
@@ -168,7 +170,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $plan = $this->plan($context);
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan]);
         $remote = $this->remote($approval, $payload);
-        Repository::approval()->sync($remote, $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($remote), $context['person'], $approval);
         $this->mock(PatientApprovalService::class)->makePartial()->shouldReceive('details')->once()->andReturn(array_replace($remote, $changes));
 
         Livewire::test(PatientApproval::class, ['personId' => $context['person']->id, 'carePlansOnly' => true])
@@ -191,7 +193,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $context = $this->context();
         $plan = $this->plan($context);
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan]);
-        Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($this->remote($approval, $payload)), $context['person'], $approval);
         $service = $this->mock(PatientApprovalService::class)->makePartial();
         $service->shouldReceive('details')->once()->andThrow(new EHealthResponseException(new HttpResponse(new Response($status, [], '{"error":{"message":"Synthetic failure"}}'))));
         $service->shouldNotReceive('create');
@@ -217,7 +219,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $context = $this->context();
         $plan = $this->plan($context);
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan]);
-        Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($this->remote($approval, $payload)), $context['person'], $approval);
         $repository = Repository::approval();
         $this->assertCount(1, $repository->verifiedCarePlanReadRequests($context['person'], $context['employee']->uuid, [$plan->uuid]));
         $this->assertCount(0, $repository->verifiedCarePlanReadRequests($context['person'], (string) Str::uuid(), [$plan->uuid]));
@@ -235,7 +237,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
             'expires_at' => now()->addHour()->toIso8601String(), 'created_by' => $payload['created_by'],
             'granted_to' => $payload['granted_to'], 'granted_resources' => $resources];
         $page = Mockery::mock(EHealthResponse::class);
-        $page->shouldReceive('validate')->once()->andReturn([$remote]);
+        $page->shouldReceive('validate')->once()->andReturn(new ApprovalGetMany([$remote]));
         $page->shouldReceive('getPaging')->once()->andReturn(['page_number' => 1, 'total_pages' => 1]);
         $api = $this->mock(ApprovalApi::class);
         $api->shouldReceive('withToken')->once()->andReturnSelf();
@@ -324,7 +326,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $context = $this->context();
         $context['user']->givePermissionToParent('approval:cancel');
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$this->plan($context)]);
-        Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($this->remote($approval, $payload)), $context['person'], $approval);
         $plan = CarePlan::whereUuid($payload['resources'][0]['identifier']['value'])->firstOrFail();
         $this->assertSame([$approval->id], Approval::openingCarePlan($plan)->reusable()->pluck('id')->all());
         $this->assertFalse($plan->approvals()->exists());
@@ -344,7 +346,7 @@ class CarePlanReadAccessRecoveryTest extends TestCase
         $context['user']->givePermissionToParent('approval:cancel');
         $plan = $this->plan($context);
         ['approval' => $approval, 'payload' => $payload] = $this->request($context, [$plan, $this->plan($context)]);
-        Repository::approval()->sync($this->remote($approval, $payload), $context['person'], $approval);
+        Repository::approval()->sync(new ApprovalDetails($this->remote($approval, $payload)), $context['person'], $approval);
         $response = Mockery::mock(EHealthResponse::class);
         $response->shouldReceive('validate')->andReturn(['id' => $approval->uuid]);
         $response->shouldReceive('getStatusCode')->andReturn(201);

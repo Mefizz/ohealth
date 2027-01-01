@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Livewire\Employee;
 
+use App\Dto\Employee\Qualification\Ehealth as QualificationEhealthData;
+use App\Dto\Employee\Speciality\Ehealth as SpecialityEhealthData;
 use App\Livewire\Employee\EmployeeCreate;
 use PHPUnit\Framework\Attributes\Test;
 use ReflectionMethod;
@@ -14,10 +16,10 @@ class EmployeeEhealthProfessionalPayloadSanitizeTest extends TestCase
     #[Test]
     public function speciality_payload_drops_camel_case_aliases(): void
     {
-        $method = new ReflectionMethod(EmployeeCreate::class, 'sanitizeSpecialityForEhealth');
+        $method = new ReflectionMethod(EmployeeCreate::class, 'mapProfessionalItems');
         $method->setAccessible(true);
 
-        $sanitized = $method->invoke(new EmployeeCreate(), [
+        $sanitized = $method->invoke(new EmployeeCreate(), [[
             'speciality' => 'FAMILY_DOCTOR',
             'specialityOfficio' => true,
             'speciality_officio' => true,
@@ -28,7 +30,7 @@ class EmployeeEhealthProfessionalPayloadSanitizeTest extends TestCase
             'qualificationType' => 'AWARDING',
             'level' => 'FIRST',
             'extra' => 'nope',
-        ]);
+        ]], SpecialityEhealthData::class)[0];
 
         $this->assertSame('FAMILY_DOCTOR', $sanitized['speciality']);
         $this->assertTrue($sanitized['speciality_officio']);
@@ -45,10 +47,10 @@ class EmployeeEhealthProfessionalPayloadSanitizeTest extends TestCase
     #[Test]
     public function qualification_payload_keeps_optional_tv_fields_in_snake_case(): void
     {
-        $method = new ReflectionMethod(EmployeeCreate::class, 'sanitizeQualificationForEhealth');
+        $method = new ReflectionMethod(EmployeeCreate::class, 'mapProfessionalItems');
         $method->setAccessible(true);
 
-        $sanitized = $method->invoke(new EmployeeCreate(), [
+        $sanitized = $method->invoke(new EmployeeCreate(), [[
             'type' => 'INTERNSHIP',
             'institutionName' => 'НМУ',
             'speciality' => 'FAMILY_DOCTOR',
@@ -56,7 +58,7 @@ class EmployeeEhealthProfessionalPayloadSanitizeTest extends TestCase
             'certificateNumber' => '312321',
             'validTo' => '2027-03-04',
             'additionalInfo' => 'note',
-        ]);
+        ]], QualificationEhealthData::class)[0];
 
         $this->assertSame([
             'type' => 'INTERNSHIP',

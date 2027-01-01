@@ -19,7 +19,6 @@ use App\Models\LegalEntity;
 use App\Models\LegalEntityType;
 use App\Models\Relations\Party;
 use App\Models\User;
-use App\Services\Employee\EmployeeRequestProcessor;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
@@ -145,16 +144,15 @@ class EmployeeSequentialRequestsTest extends TestCase
     {
         $earlier = $this->sentRequest(['THERAPIST', 'SURGERY'], '2026-12-20 10:00:00');
         $later = $this->sentRequest(['THERAPIST', 'SURGERY', 'NEUROLOGY'], '2026-12-21 10:00:00');
-        $processor = app(EmployeeRequestProcessor::class);
         $this->fakeApprovedDetails();
 
-        $processor->syncSinglePendingRequest($later->fresh(), $this->legalEntity);
+        $this->syncPendingRequest($later->fresh());
         $this->assertSame(RequestStatus::APPROVED, $later->fresh()->status);
         $this->assertSame(RequestStatus::NEW, $earlier->fresh()->status);
 
-        $result = $processor->syncSinglePendingRequest($earlier->fresh(), $this->legalEntity);
+        $result = $this->syncPendingRequest($earlier->fresh());
 
-        $this->assertSame(EmployeeRequestProcessor::OUTCOME_APPROVED, $result['outcome']);
+        $this->assertSame(EmployeeRequest::SYNC_APPROVED, $result['outcome']);
         $this->assertSame(RequestStatus::APPROVED, $earlier->fresh()->status);
         $this->assertSame(RevisionStatus::OUTDATED, $earlier->fresh()->revision->status);
         $this->assertEqualsCanonicalizing(
@@ -168,12 +166,11 @@ class EmployeeSequentialRequestsTest extends TestCase
     {
         $earlier = $this->sentRequest(['THERAPIST', 'SURGERY'], '2026-12-20 10:00:00');
         $later = $this->sentRequest(['THERAPIST', 'SURGERY', 'NEUROLOGY'], '2026-12-21 10:00:00');
-        $processor = app(EmployeeRequestProcessor::class);
         $this->fakeApprovedDetails();
 
-        $processor->syncSinglePendingRequest($later, $this->legalEntity);
+        $this->syncPendingRequest($later);
         $this->assertSame(RevisionStatus::SENT, $earlier->revision->status);
-        $processor->syncSinglePendingRequest($earlier, $this->legalEntity);
+        $this->syncPendingRequest($earlier);
 
         $this->assertSame(RequestStatus::APPROVED, $earlier->fresh()->status);
         $this->assertSame(RevisionStatus::OUTDATED, $earlier->fresh()->revision->status);
@@ -234,6 +231,17 @@ class EmployeeSequentialRequestsTest extends TestCase
     protected function hasSpecialities(array $codes): callable
     {
         return fn(array $rows): bool => array_column($rows, 'speciality') === $codes;
+    }
+
+    /**
+     * Calls the protected single-request sync of the employee request index component.
+     *
+     * @return array{outcome: string, message: string}
+     */
+    protected function syncPendingRequest(EmployeeRequest $request): array
+    {
+        return new ReflectionMethod(EmployeeRequestIndex::class, 'syncPendingRequest')
+            ->invoke(new EmployeeRequestIndex(), $request, $this->legalEntity);
     }
 
     protected function fakeApprovedDetails(): void

@@ -7,12 +7,18 @@ namespace App\Jobs;
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\EHealthJob;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
+use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\Repository;
 use App\Traits\BatchLegalEntityQueries;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Queue\Middleware\RateLimited;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 class EmployeeRequestsSyncAll extends EHealthJob
 {
@@ -44,11 +50,63 @@ class EmployeeRequestsSyncAll extends EHealthJob
     {
         Log::info('[EmployeeRequestsSyncAll] Processing page ' . $this->page);
 
-        $validatedData = $response?->validate() ?? [];
+        $this->syncRequestsPage($response?->validate() ?? []);
+    }
 
-        // Use the service to process the data
-        $processor = app(EmployeeRequestProcessor::class);
-        $processor->processBatch($validatedData, $this->legalEntity, $this->token);
+    /**
+     * Stores a validated page of Get Employee Requests: closes the rejected and expired requests, applies the latest
+     * approved request of every employee and inserts the unknown requests.
+     *
+     * @param  array  $eHealthData  Validated eHealth employee requests.
+     * @return void
+     */
+    protected function syncRequestsPage(array $eHealthData): void
+    {
+        $remoteRequests = collect($eHealthData)->keyBy('uuid');
+
+        if ($remoteRequests->isEmpty()) {
+            return;
+        }
+
+        $approvedRequests = Repository::employee()->updatePendingRequestStatuses($remoteRequests, $this->legalEntity);
+
+        $remoteEmployees = $approvedRequests['apply']
+            ->filter(fn (EmployeeRequest $request): bool => $request->needsEmployeeSearch($remoteRequests->get($request->uuid)))
+            ->mapWithKeys(fn (EmployeeRequest $request): array => [
+                $request->uuid => $this->approvedEmployee($request),
+            ]);
+
+        Repository::employee()->applyApprovedRequests($approvedRequests, $remoteRequests, $remoteEmployees);
+        Repository::employee()->insertMissingRequests($remoteRequests, $this->legalEntity);
+    }
+
+    /**
+     * Searches Get Employees with the batch access token by the tax ID of the request for its approved eHealth employee.
+     *
+     * @param  EmployeeRequest  $request  Request with its revision, employee and division.
+     * @return array|null Validated eHealth employee; null when there is no single match or the search fails.
+     */
+    protected function approvedEmployee(EmployeeRequest $request): ?array
+    {
+        if (blank($request->revisionTaxId())) {
+            return null;
+        }
+
+        try {
+            $employees = EHealth::employee()
+                ->withToken($this->token)
+                ->getMany($request->approvedEmployeeFilters($this->legalEntity), withIdentity: true)
+                ->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException|RuntimeException $e) {
+            Log::error('[EmployeeRequestsSyncAll] Approved employee search failed.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        return $request->pickApprovedEmployee($employees);
     }
 
     protected function getAdditionalMiddleware(): array

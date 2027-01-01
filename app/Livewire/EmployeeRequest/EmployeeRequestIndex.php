@@ -26,15 +26,13 @@ use Illuminate\Support\Facades\Session;
 use App\Traits\BatchLegalEntityQueries;
 use App\Traits\WatchesEntitySync;
 use App\Models\Employee\EmployeeRequest;
-use App\Livewire\Employee\EmployeeComponent;
 use App\Livewire\Employee\Concerns\DeletesEmployeeRequestDraft;
 use Illuminate\Pagination\LengthAwarePaginator;
 use App\Notifications\EmployeeRequestSyncCompleted;
-use App\Services\Employee\EmployeeRequestProcessor;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Notifications\SyncNotification;
 
-class EmployeeRequestIndex extends EmployeeComponent
+class EmployeeRequestIndex extends EmployeeRequestComponent
 {
     use WithPagination;
     use BatchLegalEntityQueries;
@@ -143,7 +141,7 @@ class EmployeeRequestIndex extends EmployeeComponent
         $this->resetPage();
     }
 
-    public function syncOne(int $requestId, EmployeeRequestProcessor $processor): void
+    public function syncOne(int $requestId): void
     {
         Log::info("[SyncOne] Started for Request ID: {$requestId}");
 
@@ -179,13 +177,13 @@ class EmployeeRequestIndex extends EmployeeComponent
         }
 
         try {
-            $result = $processor->syncSinglePendingRequest($localRequest, legalEntity());
+            $result = $this->syncPendingRequest($localRequest, legalEntity());
 
             $type = match ($result['outcome']) {
-                EmployeeRequestProcessor::OUTCOME_APPROVED => 'success',
-                EmployeeRequestProcessor::OUTCOME_PENDING,
-                EmployeeRequestProcessor::OUTCOME_REJECTED,
-                EmployeeRequestProcessor::OUTCOME_EXPIRED => 'info',
+                EmployeeRequest::SYNC_APPROVED => 'success',
+                EmployeeRequest::SYNC_PENDING,
+                EmployeeRequest::SYNC_REJECTED,
+                EmployeeRequest::SYNC_EXPIRED => 'info',
                 default => 'error',
             };
 
@@ -195,7 +193,7 @@ class EmployeeRequestIndex extends EmployeeComponent
             ]);
 
             $appliedEmployee = $localRequest->refresh()->employee;
-            if ($result['outcome'] === EmployeeRequestProcessor::OUTCOME_APPROVED && $appliedEmployee) {
+            if ($result['outcome'] === EmployeeRequest::SYNC_APPROVED && $appliedEmployee) {
                 $this->syncEmployeeData($appliedEmployee);
             }
 
@@ -213,7 +211,7 @@ class EmployeeRequestIndex extends EmployeeComponent
      * Mass synchronization.
      * Process 1st page synchronously, dispatch Job for the rest.
      */
-    public function sync(EmployeeRequestProcessor $processor): void
+    public function sync(): void
     {
         if (Auth::user()->cannot('viewAny', EmployeeRequest::class)) {
             session()->flash('error', __('У вас немає дозволу на синхронізацію заявок'));
@@ -278,7 +276,7 @@ class EmployeeRequestIndex extends EmployeeComponent
 
         // 2. Process Page 1 immediately
         $validatedData = $response->validate();
-        $processor->processBatch($validatedData, legalEntity());
+        $this->syncRequestsPage($validatedData, legalEntity());
 
         if ($response->isNotLast()) {
             $job = new EmployeeRequestsSyncAll(legalEntity: $this->legalEntity, page: 2);

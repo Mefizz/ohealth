@@ -9,6 +9,8 @@ use App\Models\Revision;
 use App\Casts\EHealthDateCast;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
+use App\Enums\Status;
+use App\Models\LegalEntity;
 use App\Models\Relations\ScienceDegree;
 use App\Models\Relations\Education;
 use App\Models\Relations\Qualification;
@@ -17,7 +19,10 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Represents a request to create or modify an employee.
@@ -25,6 +30,16 @@ use Illuminate\Support\Facades\DB;
  */
 class EmployeeRequest extends BaseEmployee
 {
+    /**
+     * Outcomes of the synchronization of one pending request with eHealth.
+     */
+    public const string SYNC_APPROVED = 'approved';
+    public const string SYNC_REJECTED = 'rejected';
+    public const string SYNC_EXPIRED = 'expired';
+    public const string SYNC_PENDING = 'pending';
+    public const string SYNC_FAILED = 'failed';
+    public const string SYNC_EMPLOYEE_NOT_FOUND = 'employee_not_found';
+
     protected $table = 'employee_requests';
 
     /**
@@ -129,6 +144,127 @@ class EmployeeRequest extends BaseEmployee
         }
 
         return $this->status === RequestStatus::NEW && filled($this->uuid);
+    }
+
+    /**
+     * Compares the request start date with an eHealth start date by calendar day.
+     *
+     * @param  mixed  $remoteDate  Start date of the eHealth employee.
+     * @return bool False when either date is empty or cannot be parsed.
+     */
+    public function startsOnSameDay(mixed $remoteDate): bool
+    {
+        $localDate = $this->startDate;
+
+        if ($localDate === null || $localDate === '' || $remoteDate === null || $remoteDate === '') {
+            return false;
+        }
+
+        try {
+            return Carbon::parse($localDate)->isSameDay(Carbon::parse($remoteDate));
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Compares the request division with the division of an eHealth employee.
+     *
+     * @param  array<string, mixed>  $employee  eHealth employee with a nested division or division_id.
+     * @return bool
+     */
+    public function matchesRemoteDivision(array $employee): bool
+    {
+        return ($employee['division']['uuid'] ?? ($employee['division_id'] ?? null))
+            === ($this->division?->uuid ?? $this->divisionUuid);
+    }
+
+    /**
+     * Returns the tax ID of the party stored in the request revision.
+     *
+     * @return string|null
+     */
+    public function revisionTaxId(): ?string
+    {
+        return data_get($this->revision?->data, 'party.tax_id');
+    }
+
+    /**
+     * Determines whether the eHealth employee of an approved request has to be searched before its content is applied.
+     * The content of a request superseded by a newer applied one is not applied.
+     *
+     * @param  array  $remoteRequest  Validated eHealth employee request.
+     * @return bool
+     */
+    public function needsEmployeeSearch(array $remoteRequest): bool
+    {
+        return blank($remoteRequest['employee_id'] ?? null)
+            && $this->revision?->status !== RevisionStatus::OUTDATED;
+    }
+
+    /**
+     * Builds the Get Employees filters for the approved employees of this request.
+     *
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @return array<string, mixed>
+     */
+    public function approvedEmployeeFilters(LegalEntity $legalEntity): array
+    {
+        return array_filter([
+            'tax_id' => $this->revisionTaxId(),
+            'status' => Status::APPROVED->value,
+            'legal_entity_id' => $legalEntity->uuid,
+            'page_size' => 50,
+            'division_id' => $this->division?->uuid ?? $this->divisionUuid,
+            'employee_type' => $this->employeeType,
+        ]);
+    }
+
+    /**
+     * Selects the only eHealth employee matching the position, employee type, start date (same day when both are set)
+     * and division of the request; a linked employee UUID replaces the division match.
+     *
+     * @param  list<array<string, mixed>>  $employeesList  Validated eHealth employees.
+     * @return array<string, mixed>|null Null when there is no match or more than one match.
+     */
+    public function pickApprovedEmployee(array $employeesList): ?array
+    {
+        if ($employeesList === []) {
+            Log::warning('[EmployeeRequest] No approved employees found in eHealth.', ['employee_request_id' => $this->id]);
+
+            return null;
+        }
+
+        $employeeUuid = $this->employee?->uuid ?? data_get($this->revision?->data, 'employee_uuid');
+        $matches = [];
+
+        foreach ($employeesList as $remoteEmployee) {
+            if (!isset($remoteEmployee['uuid'])) {
+                Log::warning('[EmployeeRequest] Skipping remote employee record without uuid.');
+
+                continue;
+            }
+
+            if (filled($employeeUuid) && $remoteEmployee['uuid'] !== $employeeUuid) {
+                continue;
+            }
+
+            $positionMatch = ($remoteEmployee['position'] ?? '') === $this->position;
+            $typeMatch = ($remoteEmployee['employee_type'] ?? '') === $this->employeeType;
+
+            $dateMatch = true;
+            if ($this->startDate && !empty($remoteEmployee['start_date'])) {
+                $dateMatch = $this->startsOnSameDay($remoteEmployee['start_date']);
+            }
+
+            $divisionMatch = filled($employeeUuid) || $this->matchesRemoteDivision($remoteEmployee);
+
+            if ($positionMatch && $typeMatch && $dateMatch && $divisionMatch) {
+                $matches[] = $remoteEmployee;
+            }
+        }
+
+        return count($matches) === 1 ? $matches[0] : null;
     }
 
     /**

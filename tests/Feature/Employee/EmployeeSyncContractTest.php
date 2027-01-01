@@ -19,7 +19,6 @@ use App\Models\LegalEntity;
 use App\Models\LegalEntityType;
 use App\Models\Relations\Party;
 use App\Repositories\Repository;
-use App\Services\Employee\EmployeeRequestProcessor;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -209,7 +208,7 @@ class EmployeeSyncContractTest extends TestCase
         $employee->scienceDegree()->create($this->scienceDegree('OLD-DIPLOMA'));
         $request = $this->approvedRequest($employee, ['science_degree' => $this->scienceDegree('NEW-DIPLOMA')]);
 
-        app(EmployeeRequestProcessor::class)->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
+        Repository::employee()->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
 
         $this->assertSame('NEW-DIPLOMA', $employee->fresh()->scienceDegree?->diplomaNumber);
     }
@@ -221,7 +220,7 @@ class EmployeeSyncContractTest extends TestCase
         $employee->scienceDegree()->create($this->scienceDegree('OLD-DIPLOMA'));
         $request = $this->approvedRequest($employee, []);
 
-        app(EmployeeRequestProcessor::class)->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
+        Repository::employee()->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
 
         $this->assertNull($employee->fresh()->scienceDegree);
     }

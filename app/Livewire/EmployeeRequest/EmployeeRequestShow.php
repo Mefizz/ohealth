@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace App\Livewire\EmployeeRequest;
 
-use App\Livewire\Employee\EmployeeComponent;
 use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use Illuminate\Support\Collection;
 use Illuminate\View\View;
 use Livewire\Attributes\Locked;
 
-class EmployeeRequestShow extends EmployeeComponent
+class EmployeeRequestShow extends EmployeeRequestComponent
 {
     protected EmployeeRequest $employee;
 

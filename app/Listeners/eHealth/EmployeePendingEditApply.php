@@ -46,6 +46,11 @@ class EmployeePendingEditApply implements ShouldQueue
     private const string REQUIRED_SCOPE = 'employee_request:read';
 
     /**
+     * Scope of Get Employee details. Without it the revision is applied.
+     */
+    protected const string DETAILS_SCOPE = 'employee:details';
+
+    /**
      * Same queue as other eHealth login sync listeners.
      *
      * @var string|null
@@ -95,9 +100,11 @@ class EmployeePendingEditApply implements ShouldQueue
             return;
         }
 
+        $withDetails = in_array(self::DETAILS_SCOPE, $event->scopes, true);
+
         foreach ($pendingEdits as $request) {
             try {
-                if ($this->syncPendingRequest($request, $event->legalEntity) === EmployeeRequest::SYNC_APPROVED) {
+                if ($this->syncPendingRequest($request, $event->legalEntity, $withDetails) === EmployeeRequest::SYNC_APPROVED) {
                     Repository::employee()->markOlderPendingEditsSuperseded($request);
                 }
             } catch (Throwable $e) {
@@ -124,18 +131,46 @@ class EmployeePendingEditApply implements ShouldQueue
      *
      * @param  EmployeeRequest  $request  Pending edit with its revision, employee and division.
      * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @param  bool  $withDetails  Whether the token allows Get Employee details.
      * @return string One of the EmployeeRequest::SYNC_* outcomes.
      * @throws Throwable
      */
-    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity): string
+    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity, bool $withDetails = false): string
     {
         $remoteData = EHealth::employeeRequest()->getDetails($request->uuid)->validate();
+        $isApproved = $remoteData['status'] === RequestStatus::APPROVED->value;
 
-        $remoteEmployee = $remoteData['status'] === RequestStatus::APPROVED->value && blank($request->employee?->uuid)
+        $remoteEmployee = $isApproved && blank($request->employee?->uuid)
             ? $this->approvedEmployee($request, $legalEntity)
             : null;
 
-        return Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee);
+        $employeeUuid = $request->employee?->uuid ?? ($remoteEmployee['uuid'] ?? null);
+        $employeeDetails = $isApproved && $withDetails && filled($employeeUuid)
+            ? $this->employeeDetails($request, $employeeUuid)
+            : null;
+
+        return Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee, $employeeDetails);
+    }
+
+    /**
+     * Returns validated Get Employee details of the approved employee grouped by entities.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  string  $employeeUuid
+     * @return array<string, mixed>|null Null when the details are unavailable; the revision is applied then.
+     */
+    protected function employeeDetails(EmployeeRequest $request, string $employeeUuid): ?array
+    {
+        try {
+            return EHealth::employee()->getDetails($employeeUuid, groupByEntities: true)->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException $e) {
+            Log::warning('[EmployeePendingEditApply] Employee details are unavailable.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
     }
 
     /**

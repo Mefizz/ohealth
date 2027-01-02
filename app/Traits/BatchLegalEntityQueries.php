@@ -401,7 +401,7 @@ trait BatchLegalEntityQueries
      *
      * Jobs are created in reverse order, each next job receives the previous one as nextEntity.
      * Returns the first job in the chain (or null if there are no employee_requests).
-     * So the jobs will be executed in the original order one by one.
+     * The newest request is executed first: applying it marks the older pending requests of the employee OUTDATED.
      *
      * @param  LegalEntity  $legalEntity
      * @param  EHealthJob|null  $nextEntity  The job to be executed after the chain completes (or null)
@@ -416,6 +416,8 @@ trait BatchLegalEntityQueries
 
         $models = EmployeeRequest::filterByLegalEntityId($legalEntity->id)
             ->filterBySyncStatus(JobStatus::PARTIAL)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->get();
 
         foreach ($models->reverse() as $index => $model) {

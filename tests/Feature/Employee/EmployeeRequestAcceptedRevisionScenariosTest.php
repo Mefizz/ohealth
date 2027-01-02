@@ -12,9 +12,8 @@ use App\Enums\JobStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Events\EHealthUserLogin;
-use App\Jobs\EmployeeRequestsSyncAll;
+use App\Jobs\EmployeeRequestDetailsUpsert;
 use App\Listeners\eHealth\EmployeePendingEditApply;
-use App\Livewire\EmployeeRequest\EmployeeRequestIndex;
 use App\Models\Employee\Employee;
 use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
@@ -174,7 +173,6 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         LegalEntity $legalEntity,
         ?callable $applyAssertion = null,
         int $expectedApplyCount = 1,
-        bool $viaComponent = false,
     ): void {
         $applied = 0;
         $this->fakeEmployeeRepository(
@@ -190,23 +188,41 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             }
         );
 
-        $this->syncRequestsPage($remoteBatch, $legalEntity, $viaComponent);
+        $this->syncRequestsPage($remoteBatch, $legalEntity);
 
         $this->assertSame($expectedApplyCount, $applied);
     }
 
     /**
-     * Processes a page of eHealth employee requests by the sync job or, when requested, by the request index component.
+     * Stores a page of eHealth employee requests and runs the details job for its pending PARTIAL requests, newest first.
+     * The job applies the revision: the employee is taken from the page and Get Employee details are unavailable.
      */
-    private function syncRequestsPage(array $remoteBatch, LegalEntity $legalEntity, bool $viaComponent = false): void
+    private function syncRequestsPage(array $remoteBatch, LegalEntity $legalEntity): void
     {
-        if ($viaComponent) {
-            (fn () => $this->syncRequestsPage($remoteBatch, $legalEntity))->call(new EmployeeRequestIndex());
+        Repository::employee()->updateRequestsFromList($remoteBatch, $legalEntity);
 
-            return;
+        $remoteRequests = collect($remoteBatch)->keyBy('uuid');
+        $requests = EmployeeRequest::query()
+            ->whereIn('uuid', $remoteRequests->keys())
+            ->filterBySyncStatus(JobStatus::PARTIAL)
+            ->pendingEhealth()
+            ->with(['revision', 'employee', 'division'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($requests as $request) {
+            $remoteRequest = $remoteRequests->get($request->uuid);
+            $job = Mockery::mock(EmployeeRequestDetailsUpsert::class)
+                ->makePartial()
+                ->shouldAllowMockingProtectedMethods();
+            $job->employeeRequest = $request;
+            $job->legalEntity = $legalEntity;
+            $job->shouldReceive('remoteEmployee')->andReturn(['uuid' => $remoteRequest['employee_id']]);
+            $job->shouldReceive('employeeDetails')->andReturnNull();
+
+            (fn () => $this->applyDecision($remoteRequest))->call($job);
         }
-
-        (fn () => $this->syncRequestsPage($remoteBatch))->call(new EmployeeRequestsSyncAll(legalEntity: $legalEntity));
     }
 
     /**
@@ -236,10 +252,10 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             {
             }
 
-            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $remoteEmployee = null): void
+            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $employeeDetails = null): void
             {
                 if ($this->onApply === null) {
-                    parent::applyApprovedRequest($request, $eHealthData, $remoteEmployee);
+                    parent::applyApprovedRequest($request, $eHealthData, $employeeDetails);
 
                     return;
                 }
@@ -325,7 +341,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
     }
 
     #[Test]
-    public function failedLatestApplyLeavesBothEditsPendingForRetry(): void
+    public function failedLatestApplyLeavesTheLatestEditPendingForRetry(): void
     {
         [$legalEntity, $employee, $older, $newer] = $this->makeBatchEditPair();
         $validRevision = $newer->revision->data;
@@ -347,11 +363,11 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         ];
         $this->syncRequestsPage($batch, $legalEntity);
 
-        foreach ([$older, $newer] as $request) {
-            $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
-            $this->assertNull($request->fresh()->appliedAt);
-            $this->assertSame(RevisionStatus::PENDING, $request->revision->fresh()->status);
-        }
+        $this->assertSame(RequestStatus::NEW, $newer->fresh()->status);
+        $this->assertNull($newer->fresh()->appliedAt);
+        $this->assertSame(JobStatus::PARTIAL->value, $newer->fresh()->syncStatus);
+        $this->assertSame(RevisionStatus::PENDING, $newer->revision->fresh()->status);
+        $this->assertSame(RevisionStatus::OUTDATED, $older->revision->fresh()->status);
         $this->assertSame('Іван', $employee->party->fresh()->firstName);
         $this->assertSame('Інший', $otherParty->fresh()->firstName);
         $this->assertSame(RequestStatus::APPROVED, $otherRequest->fresh()->status);
@@ -368,17 +384,17 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
     }
 
     #[Test]
-    public function supersededCloseFailureRollsBackAppliedContentAndBothRequests(): void
+    public function supersededCloseFailureDoesNotStopTheLatestEdit(): void
     {
         [$legalEntity, $employee, $older, $newer] = $this->makeBatchEditPair();
         $dispatcher = EmployeeRequest::getEventDispatcher();
         EmployeeRequest::setEventDispatcher(clone $dispatcher);
-        $closeAttemptedAfterApply = false;
+        $closeAttempted = false;
 
         try {
-            EmployeeRequest::updating(function (EmployeeRequest $request) use ($older, $newer, &$closeAttemptedAfterApply): void {
+            EmployeeRequest::updating(function (EmployeeRequest $request) use ($older, &$closeAttempted): void {
                 if ($request->id === $older->id && $request->status === RequestStatus::APPROVED) {
-                    $closeAttemptedAfterApply = $newer->fresh()->status === RequestStatus::APPROVED;
+                    $closeAttempted = true;
 
                     throw new \RuntimeException('Simulated superseded request write failure.');
                 }
@@ -392,15 +408,13 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             EmployeeRequest::setEventDispatcher($dispatcher);
         }
 
-        $this->assertTrue($closeAttemptedAfterApply);
-        $this->assertSame('Іван', $employee->party->fresh()->firstName);
-        $this->assertSame([], $employee->party->phones()->pluck('number')->all());
-        $this->assertSame([], $employee->party->documents()->pluck('number')->all());
-        foreach ([$older, $newer] as $request) {
-            $this->assertSame(RequestStatus::NEW, $request->fresh()->status);
-            $this->assertNull($request->fresh()->appliedAt);
-            $this->assertSame(RevisionStatus::PENDING, $request->revision->fresh()->status);
-        }
+        $this->assertTrue($closeAttempted);
+        $this->assertSame('Новий', $employee->party->fresh()->firstName);
+        $this->assertSame(RequestStatus::APPROVED, $newer->fresh()->status);
+        $this->assertSame(RevisionStatus::APPLIED, $newer->revision->fresh()->status);
+        $this->assertSame(RequestStatus::NEW, $older->fresh()->status);
+        $this->assertNull($older->fresh()->appliedAt);
+        $this->assertSame(RevisionStatus::OUTDATED, $older->revision->fresh()->status);
     }
 
     #[Test]
@@ -649,7 +663,6 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             ],
             $legalEntity,
             applyAssertion: fn (EmployeeRequest $req): bool => $req->id === $accepted->id,
-            viaComponent: true,
         );
 
         $rejectedFresh = $rejected->fresh(['revision']);
@@ -805,7 +818,6 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             ],
             $legalEntity,
             expectedApplyCount: 0,
-            viaComponent: true,
         );
 
         $imported = EmployeeRequest::query()->where('uuid', $foreignUuid)->first();

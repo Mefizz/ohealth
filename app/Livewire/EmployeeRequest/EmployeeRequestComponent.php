@@ -7,6 +7,7 @@ namespace App\Livewire\EmployeeRequest;
 use App\Classes\eHealth\EHealth;
 use App\Enums\Employee\RequestStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Livewire\Employee\EmployeeComponent;
@@ -49,10 +50,11 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
         $remoteData = EHealth::employeeRequest()->getDetails($request->uuid)->validate();
 
         $remoteEmployee = $remoteData['status'] === RequestStatus::APPROVED->value && blank($request->employee?->uuid)
-            ? $this->approvedEmployee($request, $legalEntity)
+            ? $this->remoteEmployee($request, $legalEntity)
             : null;
+        $employeeDetails = $remoteEmployee === null ? null : $this->employeeDetails($request, $remoteEmployee['uuid']);
 
-        $outcome = Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee);
+        $outcome = Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee, $employeeDetails);
 
         return [
             'outcome' => $outcome,
@@ -66,31 +68,59 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
     }
 
     /**
-     * Stores a validated page of Get Employee Requests: closes the rejected and expired requests, applies the latest
-     * approved request of every employee and inserts the unknown requests.
+     * Returns the eHealth employee of an approved request without a local position: the position returned
+     * by Get Employee ID by Employee Request ID, then the only match of the tax ID search.
      *
-     * @param  array  $eHealthData  Validated eHealth employee requests.
-     * @param  LegalEntity  $legalEntity
-     * @return void
+     * @param  EmployeeRequest  $request  Request with its revision, employee and division.
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @return array<string, mixed>|null Employee with its uuid.
      */
-    protected function syncRequestsPage(array $eHealthData, LegalEntity $legalEntity): void
+    protected function remoteEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
     {
-        $remoteRequests = collect($eHealthData)->keyBy('uuid');
+        $employeeUuid = $this->employeeUuidByRequest($request);
 
-        if ($remoteRequests->isEmpty()) {
-            return;
-        }
+        return $employeeUuid === null ? $this->approvedEmployee($request, $legalEntity) : ['uuid' => $employeeUuid];
+    }
 
-        $approvedRequests = Repository::employee()->updatePendingRequestStatuses($remoteRequests, $legalEntity);
-
-        $remoteEmployees = $approvedRequests['apply']
-            ->filter(fn (EmployeeRequest $request): bool => $request->needsEmployeeSearch($remoteRequests->get($request->uuid)))
-            ->mapWithKeys(fn (EmployeeRequest $request): array => [
-                $request->uuid => $this->approvedEmployee($request, $legalEntity),
+    /**
+     * Returns employee_id of the approved request from Get Employee ID by Employee Request ID with the MIS token.
+     *
+     * @param  EmployeeRequest  $request
+     * @return string|null Null when the lookup fails or eHealth returns no employee.
+     */
+    protected function employeeUuidByRequest(EmployeeRequest $request): ?string
+    {
+        try {
+            return EHealth::employeeRequest()->getEmployeeIdWithMisToken($request->uuid)->validate()['employee_id'] ?? null;
+        } catch (EHealthConnectionException|EHealthMisTokenException|EHealthResponseException|EHealthValidationException|ValidationException|RuntimeException $e) {
+            Log::warning('[EmployeeRequestComponent] Employee id lookup failed.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
             ]);
 
-        Repository::employee()->applyApprovedRequests($approvedRequests, $remoteRequests, $remoteEmployees);
-        Repository::employee()->insertMissingRequests($remoteRequests, $legalEntity);
+            return null;
+        }
+    }
+
+    /**
+     * Returns validated Get Employee details of the approved employee grouped by entities.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  string  $employeeUuid
+     * @return array<string, mixed>|null Null when the details are unavailable; the revision is applied then.
+     */
+    protected function employeeDetails(EmployeeRequest $request, string $employeeUuid): ?array
+    {
+        try {
+            return EHealth::employee()->getDetails($employeeUuid, groupByEntities: true)->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException $e) {
+            Log::warning('[EmployeeRequestComponent] Employee details are unavailable.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
     }
 
     /**

@@ -111,7 +111,7 @@ class EmployeeRequestSyncOneTest extends TestCase
             {
             }
 
-            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $remoteEmployee = null): void
+            public function applyApprovedRequest(EmployeeRequest $request, array $eHealthData, ?array $employeeDetails = null): void
             {
                 ($this->onApply)($request, $eHealthData);
             }
@@ -301,10 +301,12 @@ class EmployeeRequestSyncOneTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $component = $this->componentMock();
+        $component->shouldReceive('employeeUuidByRequest')->once()->andReturnNull();
         $component->shouldReceive('approvedEmployee')->once()->andReturn([
             'uuid' => $employeeUuid,
             'status' => 'APPROVED',
         ]);
+        $component->shouldReceive('employeeDetails')->once()->andReturnNull();
         $applied = 0;
         $this->fakeApplyApprovedRequest(
             function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid, $updatedAt, &$applied): void {
@@ -344,7 +346,9 @@ class EmployeeRequestSyncOneTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $component = $this->componentMock();
+        $component->shouldReceive('employeeUuidByRequest')->once()->andReturnNull();
         $component->shouldReceive('approvedEmployee')->once()->andReturn(null);
+        $component->shouldNotReceive('employeeDetails');
         $applied = 0;
         $this->fakeApplyApprovedRequest(function () use (&$applied): void {
             $applied++;

@@ -190,19 +190,6 @@ class EmployeeRequest extends BaseEmployee
     }
 
     /**
-     * Determines whether the eHealth employee of an approved request has to be searched before its content is applied.
-     * The content of a request superseded by a newer applied one is not applied.
-     *
-     * @param  array  $remoteRequest  Validated eHealth employee request.
-     * @return bool
-     */
-    public function needsEmployeeSearch(array $remoteRequest): bool
-    {
-        return blank($remoteRequest['employee_id'] ?? null)
-            && $this->revision?->status !== RevisionStatus::OUTDATED;
-    }
-
-    /**
      * Builds the Get Employees filters for the approved employees of this request.
      *
      * @param  LegalEntity  $legalEntity  Legal entity of the request.

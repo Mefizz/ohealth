@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Enums\JobStatus;
 use Illuminate\Bus\Batch;
 use App\Models\LegalEntity;
+use App\Repositories\Repository;
 use Livewire\WithPagination;
 use App\Classes\eHealth\EHealth;
 use Livewire\Attributes\Computed;
@@ -193,7 +194,9 @@ class EmployeeRequestIndex extends EmployeeRequestComponent
             ]);
 
             $appliedEmployee = $localRequest->refresh()->employee;
-            if ($result['outcome'] === EmployeeRequest::SYNC_APPROVED && $appliedEmployee) {
+            if ($result['outcome'] === EmployeeRequest::SYNC_APPROVED
+                && $appliedEmployee
+                && $appliedEmployee->syncStatus !== JobStatus::COMPLETED->value) {
                 $this->syncEmployeeData($appliedEmployee);
             }
 
@@ -276,7 +279,7 @@ class EmployeeRequestIndex extends EmployeeRequestComponent
 
         // 2. Process Page 1 immediately
         $validatedData = $response->validate();
-        $this->syncRequestsPage($validatedData, legalEntity());
+        Repository::employee()->updateRequestsFromList($validatedData, legalEntity());
 
         if ($response->isNotLast()) {
             $job = new EmployeeRequestsSyncAll(legalEntity: $this->legalEntity, page: 2);

@@ -44,7 +44,7 @@ class AuthorizeMis extends Command
     public function handle(): int
     {
         if (!$this->hasConfiguration(['mis_id' => 'EHEALTH_MIS_ID', 'mis_api_key' => 'EHEALTH_MIS_API_KEY'])) {
-            return self::INVALID;
+            return $this->option('check') ? self::SUCCESS : self::INVALID;
         }
 
         if ($this->option('status')) {
@@ -130,6 +130,7 @@ class AuthorizeMis extends Command
 
     /**
      * Renew the access token when its renewal is due and log a warning when the MIS user has to sign in again.
+     * Without a stored token there is nothing to renew, so the scheduled check succeeds.
      *
      * @return int
      * @throws EHealthException|EHealthConnectionException
@@ -139,7 +140,9 @@ class AuthorizeMis extends Command
         $token = Repository::misToken()->findByMisId(config('ehealth.api.mis_id'));
 
         if ($token === null) {
-            return $this->showStatus();
+            $this->showStatus();
+
+            return self::SUCCESS;
         }
 
         EHealth::auth()->misAccessToken();

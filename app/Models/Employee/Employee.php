@@ -153,7 +153,8 @@ class Employee extends BaseEmployee
      *
      * These are the positions of the approved requests sent to this email: linked by employee_id or, for a request
      * without employee_id, with the same legal entity, type, position and start date. The positions without approved
-     * requests, created in another MIS, are also included except the owners.
+     * requests, created in another MIS, are also included except the owners and except the positions whose
+     * approved request without employee_id was sent to another email of the same party.
      *
      * @param  Builder  $query
      * @param  string  $email
@@ -162,23 +163,26 @@ class Employee extends BaseEmployee
     #[Scope]
     protected function availableForEmail(Builder $query, string $email): Builder
     {
+        $unlinkedRequests = EmployeeRequest::query()
+            ->whereNull('employee_requests.employee_id')
+            ->where('employee_requests.status', RequestStatus::APPROVED)
+            ->whereColumn('employee_requests.legal_entity_id', 'employees.legal_entity_id')
+            ->whereColumn('employee_requests.employee_type', 'employees.employee_type')
+            ->whereColumn('employee_requests.position', 'employees.position')
+            ->whereColumn('employee_requests.start_date', 'employees.start_date');
+
         return $query->where('employees.status', Status::APPROVED)
             ->where(static fn (Builder $positions): Builder => $positions
                 ->whereHas('employeeRequests', static fn (Builder $requests): Builder => $requests
                     ->where('status', RequestStatus::APPROVED)
                     ->where('email', $email))
-                ->orWhereExists(EmployeeRequest::query()
-                    ->whereNull('employee_requests.employee_id')
-                    ->where('employee_requests.status', RequestStatus::APPROVED)
-                    ->where('employee_requests.email', $email)
-                    ->whereColumn('employee_requests.legal_entity_id', 'employees.legal_entity_id')
-                    ->whereColumn('employee_requests.employee_type', 'employees.employee_type')
-                    ->whereColumn('employee_requests.position', 'employees.position')
-                    ->whereColumn('employee_requests.start_date', 'employees.start_date'))
+                ->orWhereExists((clone $unlinkedRequests)->where('employee_requests.email', $email))
                 ->orWhere(static fn (Builder $foreign): Builder => $foreign
                     ->whereNotIn('employees.employee_type', [Role::OWNER, Role::PHARMACY_OWNER])
                     ->whereDoesntHave('employeeRequests', static fn (Builder $requests): Builder => $requests
-                        ->where('status', RequestStatus::APPROVED))));
+                        ->where('status', RequestStatus::APPROVED))
+                    ->whereNotExists((clone $unlinkedRequests)
+                        ->whereColumn('employee_requests.party_id', 'employees.party_id'))));
     }
 
     #[Scope]

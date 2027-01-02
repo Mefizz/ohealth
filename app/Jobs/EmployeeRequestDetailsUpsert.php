@@ -12,6 +12,7 @@ use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\Employee\Employee;
@@ -95,7 +96,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
                 $employeeUuid = EHealth::employeeRequest()
                     ->getEmployeeIdWithMisToken($this->employeeRequest->uuid)
                     ->validate()['employee_id'] ?? null;
-            } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $err) {
+            } catch (EHealthConnectionException|EHealthMisTokenException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $err) {
                 if ($err instanceof EHealthResponseException && $err->isCloudflareBlock()) {
                     throw $err;
                 }

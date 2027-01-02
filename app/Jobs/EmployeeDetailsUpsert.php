@@ -60,7 +60,8 @@ class EmployeeDetailsUpsert extends EHealthJob
     // Store or update data in the database
 
     /**
-     * Stores Get Employee details and links the employee request found by requestForEmployeeDetails().
+     * Stores Get Employee details, links the imported requests of the position by its eHealth UUID
+     * and the employee request found by requestForEmployeeDetails().
      * An empty party_id of the request is filled from the employee.
      *
      * @throws Throwable
@@ -99,6 +100,8 @@ class EmployeeDetailsUpsert extends EHealthJob
         setPermissionsTeamId($legalEntityId);
 
         $startDate = $validatedData['employee']['start_date'] ?? null;
+
+        Repository::employee()->linkImportedRequests($this->employee);
 
         $employeeRequest = Repository::employee()->requestForEmployeeDetails($this->employee, $divisionUuid, $startDate);
 

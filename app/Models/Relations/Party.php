@@ -9,6 +9,8 @@ use App\Casts\EHealthDateCast;
 use App\Models\Employee\Employee;
 use App\Traits\SyncsMorphManyRelations;
 use Database\Factories\Relations\PartyFactory;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -66,6 +68,22 @@ class Party extends Model
 
                 return $fullName;
             }
+        );
+    }
+
+    /**
+     * Parties with the given full name; the case and the spaces around the name parts are ignored.
+     *
+     * @param  Builder  $query
+     * @param  string  $fullName  Lowercase last name, first name and, when the person has it, second name.
+     * @return Builder
+     */
+    #[Scope]
+    protected function matchingFullName(Builder $query, string $fullName): Builder
+    {
+        return $query->whereRaw(
+            "LOWER(CONCAT_WS(' ', TRIM(last_name), TRIM(first_name), NULLIF(TRIM(second_name), ''))) = ?",
+            [$fullName]
         );
     }
 

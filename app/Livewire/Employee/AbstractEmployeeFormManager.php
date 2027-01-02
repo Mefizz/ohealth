@@ -7,6 +7,11 @@ namespace App\Livewire\Employee;
 use AllowDynamicProperties;
 use App\Classes\eHealth\EHealth;
 use App\Core\Arr;
+use App\Dto\Employee\Education\Ehealth as EducationEhealthData;
+use App\Dto\Employee\Qualification\Ehealth as QualificationEhealthData;
+use App\Dto\Employee\ScienceDegree\Ehealth as ScienceDegreeEhealthData;
+use App\Dto\Employee\Speciality\Ehealth as SpecialityEhealthData;
+use App\Dto\Input\FormCollection;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\JobStatus;
@@ -362,21 +367,13 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
             $edu = $rawProfessionalData['educations'] ?? $rawProfessionalData['education'] ?? [];
 
             $professionalChunk = [
-                'specialities' => array_values(array_map(
-                    fn (array $item): array => $this->sanitizeSpecialityForEhealth($item),
-                    array_filter($rawProfessionalData['specialities'] ?? [], 'is_array')
-                )),
-                'qualifications' => array_values(array_map(
-                    fn (array $item): array => $this->sanitizeQualificationForEhealth($item),
-                    array_filter($rawProfessionalData['qualifications'] ?? [], 'is_array')
-                )),
-                'educations' => array_values(array_map(
-                    fn (array $item): array => $this->sanitizeEducationForEhealth($item),
-                    array_filter($edu, 'is_array')
-                )),
-                'science_degree' => is_array($rawProfessionalData['science_degree'] ?? null)
-                    ? $this->sanitizeScienceDegreeForEhealth($rawProfessionalData['science_degree'])
-                    : null,
+                'specialities' => $this->mapProfessionalItems($rawProfessionalData['specialities'] ?? [], SpecialityEhealthData::class),
+                'qualifications' => $this->mapProfessionalItems($rawProfessionalData['qualifications'] ?? [], QualificationEhealthData::class),
+                'educations' => $this->mapProfessionalItems($edu, EducationEhealthData::class),
+                'science_degree' => $this->mapProfessionalItems(
+                    [$rawProfessionalData['science_degree'] ?? null],
+                    ScienceDegreeEhealthData::class
+                )[0] ?? null,
             ];
         }
 
@@ -422,97 +419,18 @@ abstract class AbstractEmployeeFormManager extends EmployeeComponent
     }
 
     /**
-     * Keep only snake_case keys allowed by Create Employee Request v2 speciality schema.
+     * Maps rows of a professional section to the keys allowed by Create Employee Request v2. Empty rows are left out.
      *
-     * @param  array<string, mixed>  $item
-     * @return array<string, mixed>
+     * @param  array<int, mixed>  $items
+     * @param  class-string  $dtoClass
+     * @return list<array<string, mixed>>
      */
-    protected function sanitizeSpecialityForEhealth(array $item): array
+    protected function mapProfessionalItems(array $items, string $dtoClass): array
     {
-        return $this->onlyEhealthKeys(Arr::toSnakeCase($item), [
-            'speciality',
-            'speciality_officio',
-            'level',
-            'qualification_type',
-            'attestation_name',
-            'attestation_date',
-            'valid_to_date',
-            'certificate_number',
-        ]);
-    }
-
-    /**
-     * Keep only snake_case keys allowed by Create Employee Request v2 qualification schema.
-     *
-     * @param  array<string, mixed>  $item
-     * @return array<string, mixed>
-     */
-    protected function sanitizeQualificationForEhealth(array $item): array
-    {
-        return $this->onlyEhealthKeys(Arr::toSnakeCase($item), [
-            'type',
-            'institution_name',
-            'speciality',
-            'issued_date',
-            'certificate_number',
-            'valid_to',
-            'additional_info',
-        ]);
-    }
-
-    /**
-     * @param  array<string, mixed>  $item
-     * @return array<string, mixed>
-     */
-    protected function sanitizeEducationForEhealth(array $item): array
-    {
-        return $this->onlyEhealthKeys(Arr::toSnakeCase($item), [
-            'country',
-            'city',
-            'institution_name',
-            'issued_date',
-            'diploma_number',
-            'degree',
-            'speciality',
-        ]);
-    }
-
-    /**
-     * @param  array<string, mixed>|null  $item
-     * @return array<string, mixed>|null
-     */
-    protected function sanitizeScienceDegreeForEhealth(?array $item): ?array
-    {
-        if ($item === null || $item === []) {
-            return null;
-        }
-
-        $sanitized = $this->onlyEhealthKeys(Arr::toSnakeCase($item), [
-            'country',
-            'city',
-            'degree',
-            'institution_name',
-            'diploma_number',
-            'speciality',
-            'issued_date',
-        ]);
-
-        return $sanitized === [] ? null : $sanitized;
-    }
-
-    /**
-     * @param  array<string, mixed>  $item
-     * @param  list<string>  $allowedKeys
-     * @return array<string, mixed>
-     */
-    protected function onlyEhealthKeys(array $item, array $allowedKeys): array
-    {
-        $filtered = array_intersect_key($item, array_flip($allowedKeys));
-
-        return array_filter(
-            $filtered,
-            static fn ($value) => $value !== null && $value !== ''
-        );
+        return array_values(array_filter(array_map(
+            static fn (array $item): array => objectMapper()->map(new FormCollection(Arr::toCamelCase($item)), $dtoClass)->toArray(),
+            array_filter($items, 'is_array')
+        )));
     }
 
     /**

@@ -6,19 +6,16 @@ namespace App\Livewire\Auth;
 
 use App\Classes\Cipher\CipherSignatureProvider;
 use App\Core\BaseForm;
-use App\Enums\Employee\RequestStatus;
-use App\Enums\Status;
 use App\Events\EhealthUserVerified;
 use App\Exceptions\Cipher\CipherConnectionException;
 use App\Exceptions\Cipher\CipherException;
 use App\Livewire\Actions\Logout;
-use App\Models\Employee\EmployeeRequest;
 use App\Models\LegalEntity;
 use App\Models\Relations\Party;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\Features\SupportRedirects\Redirector;
@@ -45,28 +42,25 @@ class VerifyPersonality extends Component
             return;
         }
 
-        $ownerFullName = $response?->getOwnerFullName();
         $taxId = $response?->getTaxId();
-        [$lastName, $firstName, $secondName] = explode(' ', $ownerFullName);
+        $fullName = Str::lower(Str::squish((string) $response?->getOwnerFullName()));
 
         /*
          * Search for the Party (person) based on the e-signature data.
          * We no longer check for `whereNull('user_id')` as this column
          * was removed from the 'parties' table during refactoring.
          */
-        $party = Party::whereTaxId($taxId)
-            ->whereRaw('LOWER(TRIM(last_name)) = ?', [mb_strtolower($lastName)])
-            ->whereRaw('LOWER(TRIM(first_name)) = ?', [mb_strtolower($firstName)])
-            ->whereRaw('LOWER(TRIM(second_name)) = ?', [mb_strtolower($secondName)])
-            ->first();
+        $party = blank($taxId) || $fullName === ''
+            ? null
+            : Party::whereTaxId($taxId)->matchingFullName($fullName)->first();
 
-        if (!$party) {
+        $user = Auth::user();
+
+        if (!$party || ($user->partyId && (int) $user->partyId !== $party->id)) {
             Session::flash('error', 'Співпадінь не знайдено, зверніться до адміністратора');
 
             return;
         }
-
-        $user = Auth::user();
 
         /*
          * This check (`!$user->partyId`) is crucial for idempotency.
@@ -90,63 +84,14 @@ class VerifyPersonality extends Component
         $legalEntityUuid = Session::pull('selected_legal_entity_uuid');
         $legalEntity = LegalEntity::whereUuid($legalEntityUuid)->firstOrFail();
 
-        // Get all EmployeeRequests for the user's email that are APPROVED and have a start_date, ordered by most recent
-        $employeeRequests = EmployeeRequest::where('email', $user->email)
-            ->where(
-                fn(Builder $query)
-                => $query->where('status', RequestStatus::APPROVED)
-                    ->whereNotNull('start_date'),
-            )
-            ->latest('applied_at')
-            ->get();
+        $positions = $party->employees()->whereLegalEntityId($legalEntity->id)->availableForEmail($user->email);
 
-        if ($employeeRequests->isEmpty()) {
-            Session::flash('error', 'Для вашого профілю не знайдено записів про посади у цьому закладі. Зверніться до адміністратора.');
+        $linkedPositions = (clone $positions)->whereNull('user_id')->update(['user_id' => $user->id]);
+
+        if ($linkedPositions === 0 && (clone $positions)->whereUserId($user->id)->doesntExist()) {
+            Session::flash('error', __('auth.login.error.no_active_positions'));
 
             return;
-        }
-
-        // Update all employees of the user's party that match the legal entity
-        // and employee request criteria, setting their user_id to the current user's id
-        $affectedRows = $party->employees()
-            ->whereLegalEntityId($legalEntity->id)
-            ->where('status', Status::APPROVED)
-            ->whereNull('user_id')
-            ->where(function (Builder $query) use ($employeeRequests) {
-                foreach ($employeeRequests as $request) {
-                    $query->orWhere(
-                        fn(Builder $q) => $q
-                            ->where('employee_type', $request->employee_type)
-                            ->where('position', $request->position)
-                            ->where('start_date', $request->getRawOriginal('start_date')),
-                    );
-                }
-            })
-            ->update(['user_id' => $user->id]);
-
-        if ($affectedRows === 0) {
-            // If no employees were updated, it means there are no matching employee records for this user and legal entity
-            // Or the user is already linked to the party and has no new employee records to link
-            $isAlreadyVerified = $party->employees()
-                ->whereLegalEntityId($legalEntity->id)
-                ->whereUserId($user->id)
-                ->where(function ($query) use ($employeeRequests) {
-                    foreach ($employeeRequests as $request) {
-                        $query->orWhere(
-                            fn($q) => $q
-                                ->where('employee_type', $request->employee_type)
-                                ->where('position', $request->position)
-                                ->where('start_date', $request->getRawOriginal('start_date')),
-                        );
-                    }
-                })
-                ->exists();
-
-            if (!$isAlreadyVerified) {
-                Session::flash('error', __('auth.login.error.no_active_positions'));
-
-                return;
-            }
         }
 
         EhealthUserVerified::dispatch($user, $legalEntity->id);

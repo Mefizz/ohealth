@@ -7,6 +7,7 @@ namespace App\Classes\eHealth\Api;
 use App\Classes\eHealth\EHealthRequest;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Status;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use GuzzleHttp\Promise\PromiseInterface;
@@ -207,9 +208,9 @@ class EmployeeRequest extends EHealthRequest
      *
      * @param  string  $uuid  Employee request id in eHealth.
      * @return PromiseInterface|EHealthResponse Response with the validateEmployeeId() validator attached.
-     * @throws RuntimeException When the MIS token or MIS API key is not configured.
+     * @throws EHealthMisTokenException When the MIS API key or a valid MIS token is unavailable.
      * @throws EHealthConnectionException When eHealth is unreachable.
-     * @throws EHealthResponseException When eHealth rejects the MIS token or returns an error status.
+     * @throws EHealthResponseException When eHealth returns an error status.
      */
     public function getEmployeeIdWithMisToken(string $uuid): PromiseInterface|EHealthResponse
     {

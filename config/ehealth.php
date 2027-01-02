@@ -50,8 +50,13 @@ return [
         'token' => env('EHEALTH_X_CUSTOM_PSK', 'X-Custom-PSK'),
         'api_key' => env('EHEALTH_API_KEY', ''),
         'mis_api_key' => env('EHEALTH_MIS_API_KEY', ''),
+        // Used only until the MIS client is authorized with the ehealth:mis-token command.
         'mis_token' => env('EHEALTH_MIS_TOKEN'),
         'mis_id' => env('EHEALTH_MIS_ID'),
+        'mis_redirect_uri' => env('EHEALTH_MIS_REDIRECT_URI'),
+        'mis_scopes' => ['event:read', 'medical_program:read'],
+        // eHealth default lifetime of a refresh token, in seconds. The token response does not return it.
+        'mis_refresh_token_lifetime' => (int) env('EHEALTH_MIS_REFRESH_TOKEN_LIFETIME', 31556926),
         'mis_edrpou' => env('EHEALTH_MIS_EDRPOU'),
         'callback_prod' => env('EHEALTH_CALLBACK_PROD', true),
         'auth_host' => env('EHEALTH_AUTH_HOST', 'https://auth-preprod.ehealth.gov.ua'),

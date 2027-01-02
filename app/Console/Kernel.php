@@ -41,6 +41,7 @@ class Kernel extends ConsoleKernel
 
         $schedule->job(new ConfigurationMetadataSync())->twiceDaily()->withoutOverlapping();
         $schedule->job(new VaccineLotSync())->hourly()->withoutOverlapping();
+        $schedule->command('ehealth:mis-token --check')->daily()->withoutOverlapping();
         // Prune old queue batches older than a week
         $schedule->command('queue:prune-batches --hours=168')->daily();
     }

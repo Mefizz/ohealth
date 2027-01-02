@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Feature\Employee;
 
 use App\Classes\eHealth\Api\Responses\Collections\EmployeeDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
+use App\Classes\eHealth\Api\Responses\Collections\EmployeeProfessionalDetails;
 use App\Classes\eHealth\EHealthResponse;
 use App\Classes\eHealth\EHealth;
 use App\Enums\Employee\RequestStatus;
@@ -24,7 +26,6 @@ use App\Models\Relations\Party;
 use App\Models\User;
 use App\Repositories\EmployeeRepository;
 use App\Repositories\Repository;
-use App\Services\Employee\EmployeeRequestProcessor;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Cache;
@@ -297,7 +298,7 @@ class EmployeeSpecialityOwnershipTest extends TestCase
         $request = $this->request($assistant, ['NURSING']);
         $request->update(['uuid' => (string) Str::uuid()]);
         $newUuid = (string) Str::uuid();
-        app(EmployeeRequestProcessor::class)->applyApprovedRequest($request, ['employee_id' => $newUuid, 'status' => 'APPROVED']);
+        Repository::employee()->applyApprovedRequest($request, ['employee_id' => $newUuid, 'status' => 'APPROVED']);
         $assistant = Employee::whereUuid($newUuid)->sole();
         $this->assertNotSame($existing->id, $assistant->id);
         $this->assertSame($assistant->id, $request->fresh()->employeeId);
@@ -348,7 +349,7 @@ class EmployeeSpecialityOwnershipTest extends TestCase
         $this->assertSame($request->id, $saved->id);
         $this->assertSame($employee->uuid, $saved->fresh()->revision->data['employee_uuid']);
 
-        app(EmployeeRequestProcessor::class)->applyApprovedRequest($saved->fresh(), ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
+        Repository::employee()->applyApprovedRequest($saved->fresh(), ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
         $this->assertSame($position, $employee->fresh()->position);
         $this->assertSame($employeeType, $employee->fresh()->employeeType);
         $this->assertSame([$speciality], $employee->specialities()->pluck('speciality')->all());
@@ -417,7 +418,7 @@ class EmployeeSpecialityOwnershipTest extends TestCase
         $employee = $this->employee('SPECIALIST', ['THERAPIST']);
         $request = $this->request($this->employee('ASSISTANT', ['NURSING']), ['NURSING']);
         try {
-            app(EmployeeRequestProcessor::class)->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
+            Repository::employee()->applyApprovedRequest($request, ['employee_id' => $employee->uuid, 'status' => 'APPROVED']);
             $this->fail('A request for another position must not overwrite this employee.');
         } catch (\RuntimeException $exception) {
             $this->assertSame('Cannot apply employee request to a different employee or position.', $exception->getMessage());
@@ -495,8 +496,12 @@ class EmployeeSpecialityOwnershipTest extends TestCase
                 'position' => $employee->position, 'start_date' => '2024-01-01',
             ]),
             'division' => null,
-            'party' => ['uuid' => $this->party->uuid], 'documents' => [], 'phones' => [],
-            'specialities' => [$this->certificate('THERAPIST')],
+            'party' => new EmployeePartyDetails([
+                'uuid' => $this->party->uuid, 'first_name' => $this->party->firstName, 'last_name' => $this->party->lastName,
+                'second_name' => null, 'tax_id' => $this->party->taxId, 'birth_date' => '1990-01-01',
+                'verification_status' => 'VERIFIED', 'documents' => [], 'phones' => [],
+            ]),
+            'professional' => new EmployeeProfessionalDetails(['specialities' => [$this->certificate('THERAPIST')]]),
         ]);
         $job = new EmployeeDetailsUpsert($employee, $this->legalEntity);
         (new ReflectionMethod($job, 'processResponse'))->invoke($job, $response);

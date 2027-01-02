@@ -6,6 +6,12 @@ namespace App\Livewire\Employee\Forms;
 
 use App\Core\Arr;
 use App\Core\BaseForm;
+use App\Dto\Employee\Document\Form as DocumentFormData;
+use App\Dto\Employee\Education\Form as EducationFormData;
+use App\Dto\Employee\Qualification\Form as QualificationFormData;
+use App\Dto\Employee\ScienceDegree\Form as ScienceDegreeFormData;
+use App\Dto\Employee\Speciality\Form as SpecialityFormData;
+use App\Dto\Input\FormCollection;
 use App\Repositories\Repository;
 use App\Enums\Status;
 use App\Livewire\Employee\EmployeeCreate;
@@ -17,9 +23,7 @@ use App\Rules\DocumentNumber;
 use App\Rules\DocumentIssuedAfterBirthDate;
 use App\Rules\HasIdentityDocumentRule;
 use App\Rules\UniquePassportRule;
-use Carbon\Carbon;
 use Closure;
-use Exception;
 use Livewire\Component;
 use App\Rules\Name;
 use App\Rules\TaxId;
@@ -685,36 +689,56 @@ class EmployeeForm extends BaseForm
         $this->divisionId = $employee->divisionId !== null ? (string) $employee->divisionId : null;
         $this->syncPositionEntryMode();
 
-        $this->doctor['educations'] = $employee->educations->map(function ($edu) {
-            $data = Arr::toCamelCase($edu->toArray());
-            $data['issuedDate'] = convertToAppDateFormat($edu->issuedDate) ?: null;
+        $this->doctor = array_replace($this->doctor, $this->professionalFields(array_filter([
+            'educations' => $employee->educations->toArray(),
+            'specialities' => $employee->specialities->toArray(),
+            'qualifications' => $employee->qualifications->toArray(),
+            'science_degree' => $employee->scienceDegree?->toArray()
+        ], static fn (?array $section): bool => $section !== null)));
+    }
 
-            return $data;
-        })->toArray();
+    /**
+     * Maps the sections of a professional block to the form fields. An empty section is returned unchanged.
+     *
+     * @param  array<string, mixed>  $professional  Professional block of a position or a revision.
+     * @return array<string, mixed>
+     */
+    protected function professionalFields(array $professional): array
+    {
+        $fields = Arr::toCamelCase($professional);
 
-        $this->doctor['specialities'] = $employee->specialities->map(function ($spec) {
-            $data = Arr::toCamelCase($spec->toArray());
-            $data['attestationDate'] = convertToAppDateFormat($spec->attestationDate) ?: null;
-            $data['validToDate'] = convertToAppDateFormat($spec->validToDate) ?: null;
+        $sections = [
+            'educations' => EducationFormData::class,
+            'specialities' => SpecialityFormData::class,
+            'qualifications' => QualificationFormData::class
+        ];
 
-            return $data;
-        })->toArray();
-
-        $this->doctor['qualifications'] = $employee->qualifications->map(function ($qual) {
-            $data = Arr::toCamelCase($qual->toArray());
-            $data['issuedDate'] = convertToAppDateFormat($qual->issuedDate) ?: null;
-            $data['validTo'] = convertToAppDateFormat($qual->validTo) ?: null;
-
-            return $data;
-        })->toArray();
-
-        $scienceDegreeData = $employee->scienceDegree?->toArray() ?? [];
-        if (!empty($scienceDegreeData)) {
-            $this->doctor['scienceDegree'] = Arr::toCamelCase($scienceDegreeData);
-            if (isset($employee->scienceDegree->issuedDate)) {
-                $this->doctor['scienceDegree']['issuedDate'] = convertToAppDateFormat($employee->scienceDegree->issuedDate);
+        foreach ($sections as $section => $dtoClass) {
+            if (!empty($fields[$section])) {
+                $fields[$section] = $this->mapItems($fields[$section], $dtoClass);
             }
         }
+
+        if (!empty($fields['scienceDegree'])) {
+            $fields['scienceDegree'] = $this->mapItems([$fields['scienceDegree']], ScienceDegreeFormData::class)[0];
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Maps rows with camelCase keys to the form fields of the given DTO.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  class-string  $dtoClass
+     * @return list<array<string, mixed>>
+     */
+    protected function mapItems(array $items, string $dtoClass): array
+    {
+        return array_map(
+            static fn (array $item): array => get_object_vars(objectMapper()->map(new FormCollection($item), $dtoClass)),
+            array_values($items)
+        );
     }
 
     /**
@@ -765,61 +789,15 @@ class EmployeeForm extends BaseForm
 
         // --- documents ---
         if (!empty($revisionData['documents'])) {
-            $docs = Arr::toCamelCase($revisionData['documents']);
-
-            foreach ($docs as &$doc) {
-                if (isset($doc['issuedAt'])) {
-                    $doc['issuedAt'] = convertToAppDateFormat($doc['issuedAt']);
-                }
-            }
-            $this->documents = $docs;
+            $this->documents = $this->mapItems(Arr::toCamelCase($revisionData['documents']), DocumentFormData::class);
         }
 
         // --- doctor(specialist) data ---
         $professionalRevision = $revisionData['doctor'] ?? ($revisionData['med_admin'] ?? ($revisionData['pharmacist'] ?? []));
 
         if (!empty($professionalRevision)) {
-            $doctorDataFromRevision = Arr::toCamelCase($professionalRevision);
-
-            // Educations
-            if (!empty($doctorDataFromRevision['educations'])) {
-                foreach ($doctorDataFromRevision['educations'] as &$val) {
-                    if (isset($val['issuedDate'])) {
-                        $val['issuedDate'] = convertToAppDateFormat($val['issuedDate']);
-                    }
-                }
-            }
-            // Specialities
-            if (!empty($doctorDataFromRevision['specialities'])) {
-                foreach ($doctorDataFromRevision['specialities'] as &$val) {
-                    if (isset($val['attestationDate'])) {
-                        $val['attestationDate'] = convertToAppDateFormat($val['attestationDate']);
-                    }
-                    if (isset($val['validToDate'])) {
-                        $val['validToDate'] = convertToAppDateFormat($val['validToDate']);
-                    }
-                }
-            }
-            // Qualifications
-            if (!empty($doctorDataFromRevision['qualifications'])) {
-                foreach ($doctorDataFromRevision['qualifications'] as &$val) {
-                    if (isset($val['issuedDate'])) {
-                        $val['issuedDate'] = convertToAppDateFormat($val['issuedDate']);
-                    }
-                    if (isset($val['validTo'])) {
-                        $val['validTo'] = convertToAppDateFormat($val['validTo']);
-                    }
-                }
-            }
-            // Science Degree
-            if (!empty($doctorDataFromRevision['scienceDegree'])) {
-                if (isset($doctorDataFromRevision['scienceDegree']['issuedDate'])) {
-                    $doctorDataFromRevision['scienceDegree']['issuedDate'] = convertToAppDateFormat($doctorDataFromRevision['scienceDegree']['issuedDate']);
-                }
-            }
-
             // Professional lists are complete document snapshots, not index-based patches.
-            $this->doctor = array_replace($this->doctor, $doctorDataFromRevision);
+            $this->doctor = array_replace($this->doctor, $this->professionalFields($professionalRevision));
         }
 
         // --- Personal data (Party) ---
@@ -855,14 +833,7 @@ class EmployeeForm extends BaseForm
                 $revisionData = $latestRequest->revision->data;
 
                 if (empty($this->documents) && !empty($revisionData['documents'])) {
-                    $docs = Arr::toCamelCase($revisionData['documents']);
-
-                    foreach ($docs as &$doc) {
-                        if (isset($doc['issuedAt'])) {
-                            $doc['issuedAt'] = convertToAppDateFormat($doc['issuedAt']);
-                        }
-                    }
-                    $this->documents = $docs;
+                    $this->documents = $this->mapItems(Arr::toCamelCase($revisionData['documents']), DocumentFormData::class);
                 }
 
                 if (empty($this->party['phones'][0]['number']) && !empty($revisionData['phones'])) {
@@ -874,76 +845,34 @@ class EmployeeForm extends BaseForm
 
     /**
      * Prepares and returns a FLAT array of all form data for the repository.
+     * Dates of the professional block are converted by its eHealth DTOs in mapRevisionData().
      */
     public function getPreparedData(): array
     {
         $formData = $this->all();
 
-        // 1. Create a local formatter that does not touch the global helper
-        // It converts the date to the format 'YYYY-MM-DD' (without time T00:00:00Z)
-        $toApiDate = static function ($value) {
-            if (empty($value)) {
-                return null;
-            }
-            try {
-                return Carbon::parse($value)->format('Y-m-d');
-            } catch (Exception $e) {
-                return null;
-            }
-        };
-
         // --- 1. Root fields ---
-        $formData['startDate'] = $toApiDate($formData['startDate'] ?? null);
-        $formData['endDate'] = $toApiDate($formData['endDate'] ?? null);
+        $formData['startDate'] = toIsoDate($formData['startDate'] ?? null);
+        $formData['endDate'] = toIsoDate($formData['endDate'] ?? null);
         if (($formData['divisionId'] ?? null) === '') {
             $formData['divisionId'] = null;
         }
 
         // --- 2. Identity (Party) ---
         if (isset($formData['party']['birthDate'])) {
-            $formData['party']['birthDate'] = $toApiDate($formData['party']['birthDate']);
+            $formData['party']['birthDate'] = toIsoDate($formData['party']['birthDate']);
         }
 
         // --- 3. Documents ---
         if (!empty($formData['documents'])) {
             foreach ($formData['documents'] as $key => $doc) {
                 if (isset($doc['issuedAt'])) {
-                    $formData['documents'][$key]['issuedAt'] = $toApiDate($doc['issuedAt']);
+                    $formData['documents'][$key]['issuedAt'] = toIsoDate($doc['issuedAt']);
                 }
             }
         }
 
-        // --- 4. Doctor Data ---
-
-        // Educations
-        if (!empty($formData['doctor']['educations'])) {
-            foreach ($formData['doctor']['educations'] as $key => $edu) {
-                $formData['doctor']['educations'][$key]['issuedDate'] = $toApiDate($edu['issuedDate'] ?? null);
-            }
-        }
-
-        // Qualifications
-        if (!empty($formData['doctor']['qualifications'])) {
-            foreach ($formData['doctor']['qualifications'] as $key => $qual) {
-                $formData['doctor']['qualifications'][$key]['issuedDate'] = $toApiDate($qual['issuedDate'] ?? null);
-                $formData['doctor']['qualifications'][$key]['validTo'] = $toApiDate($qual['validTo'] ?? null);
-            }
-        }
-
-        // Science Degree
-        if (!empty($formData['doctor']['scienceDegree']['issuedDate'])) {
-            $formData['doctor']['scienceDegree']['issuedDate'] = $toApiDate($formData['doctor']['scienceDegree']['issuedDate']);
-        }
-
-        // Specialities
-        if (!empty($formData['doctor']['specialities'])) {
-            foreach ($formData['doctor']['specialities'] as $key => $spec) {
-                $formData['doctor']['specialities'][$key]['attestationDate'] = $toApiDate($spec['attestationDate'] ?? null);
-                $formData['doctor']['specialities'][$key]['validToDate'] = $toApiDate($spec['validToDate'] ?? null);
-            }
-        }
-
-        // --- 5. Formatting & Cleanup ---
+        // --- 4. Formatting & Cleanup ---
         $partyData = $formData['party'] ?? [];
         unset($formData['party']);
         $formData = array_merge($formData, $partyData);

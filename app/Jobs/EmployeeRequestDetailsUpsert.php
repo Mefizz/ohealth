@@ -6,12 +6,12 @@ namespace App\Jobs;
 
 use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
-use App\Core\Arr;
 use App\Core\EHealthJob;
 use App\Enums\Employee\RequestStatus;
 use App\Enums\Employee\RevisionStatus;
 use App\Enums\JobStatus;
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\Employee\Employee;
@@ -62,85 +62,238 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
     }
 
     /**
-     * Store or update data in the database
+     * Applies the eHealth decision to a request sent from this system or stores a request imported from the list.
      *
-     * For an APPROVED request, employee_id and party_id are taken from the position returned by
-     * Get Employee ID by Employee Request ID. On a failed lookup the stored link is kept.
-     * A returned position that is not stored yet clears the link and leaves the request PARTIAL for the next sync.
-     *
+     * @param  EHealthResponse|null  $response  Get Employee Request details.
+     * @return void
      * @throws Throwable
      */
     protected function processResponse(?EHealthResponse $response): void
     {
         $validatedData = $response->validate();
 
-        $validatedData['inserted_at'] = Carbon::parse($validatedData['inserted_at'])->setTimezone(config('app.timezone'))->format('Y-m-d H:i:s');
-
         Log::info('Processing EmployeeRequestDetailsUpsert for employee_request:' . $this->employeeRequest->id . ', LE:' . ($this->legalEntity->id ?? 'N/A'));
 
-        $this->employeeRequest->legalEntityUuid = $this->legalEntity?->uuid;
+        $this->employeeRequest->load(['revision', 'employee', 'division']);
 
-        $userEmail = Arr::get($validatedData, 'party.email');
+        if ($this->employeeRequest->isPendingEhealth() && $this->employeeRequest->revision !== null) {
+            $this->applyDecision($validatedData);
+        } else {
+            $this->saveImportedRequest($response, $validatedData);
+        }
+    }
 
-        $employeeRequestUser = User::where('email', $userEmail)->first();
+    /**
+     * Applies the decision on a pending request. The employee of an APPROVED request is stored from Get Employee details.
+     * A request without an eHealth employee or with a failed update stays PARTIAL and pending until the next sync.
+     *
+     * @param  array  $validatedData  Validated Get Employee Request details.
+     * @return void
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function applyDecision(array $validatedData): void
+    {
+        $remoteEmployee = null;
+        $employeeDetails = null;
 
-        $employeeRequestPartyId = $employeeRequestUser?->partyId;
-
-        $remoteStatus = RequestStatus::tryFrom((string) ($validatedData['status'] ?? ''));
-        $isTerminal = in_array($remoteStatus, [RequestStatus::APPROVED, RequestStatus::REJECTED, RequestStatus::EXPIRED], true);
-
-        $employeeUuid = null;
-        if ($remoteStatus === RequestStatus::APPROVED) {
-            try {
-                $employeeUuid = EHealth::employeeRequest()
-                    ->getEmployeeIdWithMisToken($this->employeeRequest->uuid)
-                    ->validate()['employee_id'] ?? null;
-            } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $err) {
-                if ($err instanceof EHealthResponseException && $err->isCloudflareBlock()) {
-                    throw $err;
-                }
-
-                Log::warning('[EmployeeRequestDetailsUpsert] Employee id lookup failed', [
-                    'employee_request_id' => $this->employeeRequest->id,
-                    'error' => $err->getMessage(),
-                ]);
-            }
+        if ($validatedData['status'] === RequestStatus::APPROVED->value
+            && $this->employeeRequest->revision->status !== RevisionStatus::OUTDATED) {
+            $remoteEmployee = $this->remoteEmployee();
+            $employeeDetails = $remoteEmployee === null ? null : $this->fetchEmployeeDetails($remoteEmployee['uuid']);
         }
 
-        $employee = $employeeUuid
-            ? Employee::whereUuid($employeeUuid)->whereLegalEntityId($this->legalEntity?->id)->first()
-            : null;
+        try {
+            $outcome = Repository::employee()->applyRequestDecision(
+                $this->employeeRequest,
+                $validatedData,
+                $remoteEmployee,
+                $employeeDetails
+            );
 
-        $fillData = array_merge(
-            $response->map(
+            Log::info('[EmployeeRequestDetailsUpsert] Decision processed', [
+                'employee_request_id' => $this->employeeRequest->id,
+                'outcome' => $outcome,
+            ]);
+        } catch (Throwable $err) {
+            Log::error('[EmployeeRequestDetailsUpsert] Failed to apply the decision', [
+                'employee_request_id' => $this->employeeRequest->id,
+                'error' => $err->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Stores the fields and the revision of a request imported from the list and links its employee.
+     * An APPROVED request without a stored employee stays PARTIAL; its revision keeps the eHealth employee UUID
+     * for EmployeeRepository::linkImportedRequests(). The other data of a stored revision is not replaced.
+     *
+     * @param  EHealthResponse  $response  Get Employee Request details.
+     * @param  array  $validatedData  Validated data of this response.
+     * @return void
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function saveImportedRequest(EHealthResponse $response, array $validatedData): void
+    {
+        $status = RequestStatus::from($validatedData['status']);
+        $validatedData['inserted_at'] = $this->toLocalTime($validatedData['inserted_at']);
+
+        $user = User::whereEmail($validatedData['email'])->first();
+
+        $employeeUuid = $status === RequestStatus::APPROVED ? $this->employeeUuidByRequest() : null;
+        $employee = $employeeUuid === null
+            ? $this->employeeRequest->employee
+            : Employee::whereUuid($employeeUuid)->whereLegalEntityId($this->legalEntity?->id)->first();
+
+        $this->employeeRequest->fill([
+            ...$response->map(
                 $validatedData,
                 $this->legalEntity,
-                $employeeRequestUser?->id ?? null,
-                ($employee?->partyId ?? $employeeRequestPartyId) ?? $this->employeeRequest->partyId,
+                $user?->id,
+                ($employee?->partyId ?? $user?->partyId) ?? $this->employeeRequest->partyId,
             ),
-            [
-                'employee_id' => $employeeUuid ? $employee?->id : $this->employeeRequest->employeeId,
-                'sync_status' => ($employeeUuid && !$employee) ? JobStatus::PARTIAL->value : JobStatus::COMPLETED->value,
-                'inserted_at' => Carbon::parse($validatedData['inserted_at'])->setTimezone(config('app.timezone'))->format('Y-m-d H:i:s') ?? Carbon::now(),
-            ],
-        );
+            'legal_entity_uuid' => $this->legalEntity?->uuid,
+            'employee_id' => $employee?->id,
+            'inserted_at' => $validatedData['inserted_at'],
+            'sync_status' => $status === RequestStatus::APPROVED && $employee === null
+                ? JobStatus::PARTIAL->value
+                : JobStatus::COMPLETED->value,
+        ]);
 
-        // Only terminal eHealth decisions get applied_at — not details refresh of still-NEW rows.
-        if ($isTerminal) {
-            $fillData['applied_at'] = Carbon::parse($validatedData['updated_at'] ?? now())
-                ->setTimezone(config('app.timezone'))
-                ->format('Y-m-d H:i:s');
+        if (in_array($status, [RequestStatus::APPROVED, RequestStatus::REJECTED, RequestStatus::EXPIRED], true)) {
+            $this->employeeRequest->appliedAt = $this->toLocalTime($validatedData['updated_at']);
         }
-
-        $this->employeeRequest->fill($fillData);
 
         $this->employeeRequest->save();
 
-        $revisionData['data'] = EHealth::employeeRequest()->mapRevisionData($response);
-        $revisionData['ehealth_response'] = [ 'data' => $response->getData()];
-        $revisionData['status'] = RevisionStatus::APPLIED->value;
+        if ($this->employeeRequest->revision === null) {
+            Repository::revision()->saveRevision($this->employeeRequest, [
+                'data' => [
+                    ...EHealth::employeeRequest()->mapRevisionData($response),
+                    ...($employeeUuid === null ? [] : ['employee_uuid' => $employeeUuid]),
+                ],
+                'ehealth_response' => ['data' => $response->getData()],
+                'status' => match ($status) {
+                    RequestStatus::APPROVED => RevisionStatus::APPLIED,
+                    RequestStatus::REJECTED, RequestStatus::EXPIRED => RevisionStatus::OUTDATED,
+                    default => RevisionStatus::SENT,
+                },
+            ]);
+        } elseif ($employeeUuid !== null && $employee === null) {
+            $this->employeeRequest->revision->update([
+                'data' => [...$this->employeeRequest->revision->data, 'employee_uuid' => $employeeUuid],
+            ]);
+        }
+    }
 
-        Repository::revision()->saveRevision($this->employeeRequest, $revisionData);
+    /**
+     * Returns the eHealth employee of the approved request: the linked position, then the position returned
+     * by Get Employee ID by Employee Request ID, then the only match of the tax ID search.
+     *
+     * @return array<string, mixed>|null Employee with its uuid.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function remoteEmployee(): ?array
+    {
+        $employeeUuid = $this->employeeRequest->employee?->uuid ?? $this->employeeUuidByRequest();
+
+        return $employeeUuid === null ? $this->fetchApprovedEmployee() : ['uuid' => $employeeUuid];
+    }
+
+    /**
+     * Returns employee_id of the approved request from Get Employee ID by Employee Request ID with the MIS token.
+     *
+     * @return string|null Null when the lookup fails or eHealth returns no employee.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function employeeUuidByRequest(): ?string
+    {
+        try {
+            return EHealth::employeeRequest()
+                ->getEmployeeIdWithMisToken($this->employeeRequest->uuid)
+                ->validate()['employee_id'] ?? null;
+        } catch (EHealthConnectionException|EHealthMisTokenException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $err) {
+            $this->reportFailedLookup('Employee id lookup failed', $err);
+
+            return null;
+        }
+    }
+
+    /**
+     * Searches Get Employees by the tax ID of the request for its approved employee.
+     *
+     * @return array<string, mixed>|null Validated eHealth employee; null when there is no single match or the search fails.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function fetchApprovedEmployee(): ?array
+    {
+        if (blank($this->employeeRequest->revisionTaxId())) {
+            return null;
+        }
+
+        try {
+            $employees = EHealth::employee()
+                ->withToken($this->token)
+                ->getMany($this->employeeRequest->approvedEmployeeFilters($this->legalEntity), withIdentity: true)
+                ->validate();
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|RuntimeException|ValidationException $err) {
+            $this->reportFailedLookup('Approved employee search failed', $err);
+
+            return null;
+        }
+
+        return $this->employeeRequest->pickApprovedEmployee($employees);
+    }
+
+    /**
+     * Returns validated Get Employee details grouped by entities.
+     *
+     * @param  string  $employeeUuid
+     * @return array<string, mixed>|null Null when the details are unavailable, for example without the employee:details scope.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function fetchEmployeeDetails(string $employeeUuid): ?array
+    {
+        try {
+            return EHealth::employee()
+                ->withToken($this->token)
+                ->getDetails($employeeUuid, groupByEntities: true)
+                ->validate();
+        } catch (EHealthConnectionException|EHealthValidationException|EHealthResponseException|ValidationException $err) {
+            $this->reportFailedLookup('Employee details are unavailable, the revision is applied', $err);
+
+            return null;
+        }
+    }
+
+    /**
+     * Logs a failed additional request to eHealth and rethrows a Cloudflare block.
+     *
+     * @param  string  $message
+     * @param  Throwable  $err
+     * @return void
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function reportFailedLookup(string $message, Throwable $err): void
+    {
+        if ($err instanceof EHealthResponseException && $err->isCloudflareBlock()) {
+            throw $err;
+        }
+
+        Log::warning('[EmployeeRequestDetailsUpsert] ' . $message, [
+            'employee_request_id' => $this->employeeRequest->id,
+            'error' => $err->getMessage(),
+        ]);
+    }
+
+    /**
+     * Converts an eHealth timestamp to the application timezone.
+     *
+     * @param  string  $timestamp
+     * @return string
+     */
+    protected function toLocalTime(string $timestamp): string
+    {
+        return Carbon::parse($timestamp)->setTimezone(config('app.timezone'))->format('Y-m-d H:i:s');
     }
 
     /**

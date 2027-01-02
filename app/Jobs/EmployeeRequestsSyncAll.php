@@ -8,7 +8,7 @@ use App\Classes\eHealth\EHealth;
 use App\Classes\eHealth\EHealthResponse;
 use App\Core\EHealthJob;
 use App\Models\LegalEntity;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Repositories\Repository;
 use App\Traits\BatchLegalEntityQueries;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Queue\Middleware\RateLimited;
@@ -44,11 +44,7 @@ class EmployeeRequestsSyncAll extends EHealthJob
     {
         Log::info('[EmployeeRequestsSyncAll] Processing page ' . $this->page);
 
-        $validatedData = $response?->validate() ?? [];
-
-        // Use the service to process the data
-        $processor = app(EmployeeRequestProcessor::class);
-        $processor->processBatch($validatedData, $this->legalEntity, $this->token);
+        Repository::employee()->updateRequestsFromList($response?->validate() ?? [], $this->legalEntity);
     }
 
     protected function getAdditionalMiddleware(): array
@@ -61,7 +57,7 @@ class EmployeeRequestsSyncAll extends EHealthJob
      *
      * If the job is standalone, returns a CompleteSync job for the current legal entity.
      * Otherwise, returns a chain of EmployeeRequestDetailsUpsert jobs for employee requests with PARTIAL sync status,
-     * followed by EmployeeDetailsUpsert jobs that store is_active of the positions created from applied requests.
+     * followed by EmployeeDetailsUpsert jobs for the positions with PARTIAL or no sync status.
      *
      * @return EHealthJob|null
      */

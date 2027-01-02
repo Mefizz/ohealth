@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Jobs;
 
 use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthMisTokenException;
 use App\Exceptions\EHealth\EHealthResponseException;
 use App\Exceptions\EHealth\EHealthValidationException;
 use App\Services\Dictionary\Dictionaries\BasicDictionary;
@@ -100,7 +101,7 @@ class UpdateDictionaryCache implements ShouldQueue
             ]);
 
             throw $e; // Will retry due to network issues
-        } catch (EHealthResponseException|EHealthValidationException $e) {
+        } catch (EHealthMisTokenException|EHealthResponseException|EHealthValidationException $e) {
             Log::error("Dictionary API error - will not retry", [
                 'dictionary' => $this->dictionaryKey,
                 'page' => $this->pageNumber,

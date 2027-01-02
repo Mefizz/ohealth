@@ -15,6 +15,8 @@ use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use Illuminate\Support\Facades\DB;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Classes\eHealth\EHealth;
 use App\Models\Employee\Employee;
 use Illuminate\Support\Facades\Log;
@@ -58,7 +60,8 @@ class EmployeeDetailsUpsert extends EHealthJob
     // Store or update data in the database
 
     /**
-     * Stores Get Employee details and links the employee request found by requestForEmployeeDetails().
+     * Stores Get Employee details, links the imported requests of the position by its eHealth UUID
+     * and the employee request found by requestForEmployeeDetails().
      * An empty party_id of the request is filled from the employee.
      *
      * @throws Throwable
@@ -82,15 +85,10 @@ class EmployeeDetailsUpsert extends EHealthJob
                 objectMapper()->map($validatedData['employee'], EmployeeData::class)
             );
 
-            Repository::employee()->updateDetails(
+            Repository::employee()->saveDetails(
                 $this->employee,
-                $validatedData['party'],
-                $validatedData['documents'],
-                $validatedData['phones'],
-                $validatedData['educations'] ?? null,
-                $validatedData['specialities'] ?? null,
-                $validatedData['qualifications'] ?? null,
-                $validatedData['scienceDegree'] ?? null
+                objectMapper()->map($validatedData['party'], PartyData::class),
+                objectMapper()->map($validatedData['professional'], ProfessionalData::class)
             );
         });
 
@@ -102,6 +100,8 @@ class EmployeeDetailsUpsert extends EHealthJob
         setPermissionsTeamId($legalEntityId);
 
         $startDate = $validatedData['employee']['start_date'] ?? null;
+
+        Repository::employee()->linkImportedRequests($this->employee);
 
         $employeeRequest = Repository::employee()->requestForEmployeeDetails($this->employee, $divisionUuid, $startDate);
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Employee;
 
+use App\Classes\eHealth\Api\Employee as EmployeeApi;
 use App\Classes\eHealth\Api\EmployeeRequest as EmployeeRequestApi;
 use App\Classes\eHealth\EHealthResponse;
 use App\Enums\Employee\RequestStatus;
@@ -12,6 +13,7 @@ use App\Enums\JobStatus;
 use App\Enums\Status;
 use App\Enums\User\Role;
 use App\Events\EHealthUserLogin;
+use App\Exceptions\EHealth\EHealthResponseException;
 use App\Jobs\EmployeeRequestDetailsUpsert;
 use App\Listeners\eHealth\EmployeePendingEditApply;
 use App\Models\Employee\Employee;
@@ -24,7 +26,9 @@ use App\Models\User;
 use App\Repositories\EmployeeRepository;
 use App\Repositories\Repository;
 use Closure;
+use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -32,6 +36,7 @@ use Mockery;
 use Mockery\MockInterface;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 /**
@@ -799,6 +804,98 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         ));
 
         $this->assertSame([$latestSameLe->id], $supersededIds);
+    }
+
+    /**
+     * A Cloudflare block of Get Employee details stops the login apply before the next edit,
+     * an ordinary eHealth denial applies the revision of every edit.
+     *
+     * @param  string  $body  Body of the 403 response.
+     * @param  int  $expectedRequests  Edits requested from eHealth.
+     * @param  int  $expectedApplied  Edits applied from their revisions.
+     * @return void
+     */
+    #[Test]
+    #[TestWith(['<html id="cf-error-details">Blocked</html>', 1, 0])]
+    #[TestWith(['{"error":{"message":"Access denied"}}', 2, 2])]
+    public function login_apply_stops_only_on_a_cloudflare_block(string $body, int $expectedRequests, int $expectedApplied): void
+    {
+        $legalEntity = $this->makeLegalEntity();
+        $party = $this->makeParty();
+        $user = $this->makeUser($party);
+        $requests = collect(['P1', 'P2'])->map(fn (string $position): EmployeeRequest => $this->makeRequestWithRevision(
+            $legalEntity,
+            requestOverrides: [
+                'employee_id' => $this->makeEmployee($legalEntity, $party, $user, ['position' => $position])->id,
+                'email' => $user->email,
+            ],
+        ));
+
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('validate')->andReturn(['status' => RequestStatus::APPROVED->value]);
+        $requestApi = Mockery::mock(EmployeeRequestApi::class);
+        $requestApi->shouldReceive('getDetails')->times($expectedRequests)->andReturn($response);
+        $this->instance(EmployeeRequestApi::class, $requestApi);
+
+        $employeeApi = Mockery::mock(EmployeeApi::class);
+        $employeeApi->shouldReceive('getDetails')
+            ->times($expectedRequests)
+            ->andThrow(new EHealthResponseException(new Response(new PsrResponse(403, [], $body))));
+        $this->instance(EmployeeApi::class, $employeeApi);
+
+        $applied = 0;
+        $this->fakeEmployeeRepository(onApply: function () use (&$applied): void {
+            $applied++;
+        });
+
+        session()->put(config('ehealth.api.oauth.bearer_token'), 'test-token');
+        (new EmployeePendingEditApply())->handle(new EHealthUserLogin(
+            $user,
+            $legalEntity,
+            (string) Str::uuid(),
+            ['employee_request:read', 'employee:details']
+        ));
+
+        $this->assertSame($expectedApplied, $applied);
+        $requests->each(fn (EmployeeRequest $request) => $this->assertSame(RequestStatus::NEW, $request->fresh()->status));
+    }
+
+    #[Test]
+    public function login_apply_closes_an_outdated_edit_without_employee_details(): void
+    {
+        $legalEntity = $this->makeLegalEntity();
+        $party = $this->makeParty();
+        $user = $this->makeUser($party);
+        $employee = $this->makeEmployee($legalEntity, $party, $user);
+        $request = $this->makeRequestWithRevision(
+            $legalEntity,
+            requestOverrides: ['employee_id' => $employee->id, 'email' => $user->email],
+        );
+        $request->revision->update(['status' => RevisionStatus::OUTDATED]);
+
+        $response = Mockery::mock(EHealthResponse::class);
+        $response->shouldReceive('validate')->once()->andReturn([
+            'status' => RequestStatus::APPROVED->value,
+            'updated_at' => '2024-06-15T12:00:00Z',
+        ]);
+        $requestApi = Mockery::mock(EmployeeRequestApi::class);
+        $requestApi->shouldReceive('getDetails')->once()->with($request->uuid)->andReturn($response);
+        $this->instance(EmployeeRequestApi::class, $requestApi);
+
+        $employeeApi = Mockery::mock(EmployeeApi::class);
+        $employeeApi->shouldNotReceive('getDetails');
+        $this->instance(EmployeeApi::class, $employeeApi);
+
+        session()->put(config('ehealth.api.oauth.bearer_token'), 'test-token');
+        (new EmployeePendingEditApply())->handle(new EHealthUserLogin(
+            $user,
+            $legalEntity,
+            (string) Str::uuid(),
+            ['employee_request:read', 'employee:details']
+        ));
+
+        $this->assertSame(RequestStatus::APPROVED, $request->fresh()->status);
+        $this->assertSame(RevisionStatus::OUTDATED, $request->revision->fresh()->status);
     }
 
     #[Test]

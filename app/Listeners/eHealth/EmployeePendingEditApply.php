@@ -65,6 +65,14 @@ class EmployeePendingEditApply implements ShouldQueue
 
     public int $tries = 2;
 
+    /**
+     * Synchronizes the newest pending edit of every position of the user after login.
+     * A failed edit is logged and waits for the next login or sync. A Cloudflare block stops the loop,
+     * so the remaining edits send no requests to eHealth.
+     *
+     * @param  EHealthUserLogin  $event
+     * @return void
+     */
     public function handle(EHealthUserLogin $event): void
     {
         // Login already merged OAuth + LE role scopes into $event->scopes — no Auth/Spatie team needed.
@@ -109,7 +117,6 @@ class EmployeePendingEditApply implements ShouldQueue
                     Repository::employee()->markOlderPendingEditsSuperseded($request);
                 }
             } catch (Throwable $e) {
-                // Every next request would be blocked too; the remaining edits wait for the next login/sync.
                 if ($e instanceof EHealthResponseException && $e->isCloudflareBlock()) {
                     Log::error('[EmployeePendingEditApply] Cloudflare blocked eHealth, the remaining edits are skipped.', [
                         'request_id' => $request->id,
@@ -139,6 +146,7 @@ class EmployeePendingEditApply implements ShouldQueue
 
     /**
      * Synchronizes one pending edit with Get Employee Request by ID and applies it when eHealth approved it.
+     * Get Employee details is not requested for an OUTDATED revision, because only its request status is updated.
      *
      * @param  EmployeeRequest  $request  Pending edit with its revision, employee and division.
      * @param  LegalEntity  $legalEntity  Legal entity of the request.
@@ -156,7 +164,6 @@ class EmployeePendingEditApply implements ShouldQueue
             ? $this->fetchApprovedEmployee($request, $legalEntity)
             : null;
 
-        // An OUTDATED revision only gets its status updated, so the details are not needed.
         $needsDetails = $isApproved && $withDetails
             && $request->revision?->status !== RevisionStatus::OUTDATED;
 

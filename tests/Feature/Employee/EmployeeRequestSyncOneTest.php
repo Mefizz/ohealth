@@ -207,7 +207,7 @@ class EmployeeRequestSyncOneTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $component = $this->componentMock();
-        $component->shouldNotReceive('approvedEmployee');
+        $component->shouldNotReceive('fetchApprovedEmployee');
 
         $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
@@ -235,7 +235,7 @@ class EmployeeRequestSyncOneTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $component = $this->componentMock();
-        $component->shouldNotReceive('approvedEmployee');
+        $component->shouldNotReceive('fetchApprovedEmployee');
         $applied = 0;
         $this->fakeApplyApprovedRequest(function () use (&$applied): void {
             $applied++;
@@ -267,7 +267,7 @@ class EmployeeRequestSyncOneTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $component = $this->componentMock();
-        $component->shouldNotReceive('approvedEmployee');
+        $component->shouldNotReceive('fetchApprovedEmployee');
 
         $result = $this->syncPendingRequest($request, $legalEntity, $component);
 
@@ -302,11 +302,11 @@ class EmployeeRequestSyncOneTest extends TestCase
 
         $component = $this->componentMock();
         $component->shouldReceive('employeeUuidByRequest')->once()->andReturnNull();
-        $component->shouldReceive('approvedEmployee')->once()->andReturn([
+        $component->shouldReceive('fetchApprovedEmployee')->once()->andReturn([
             'uuid' => $employeeUuid,
             'status' => 'APPROVED',
         ]);
-        $component->shouldReceive('employeeDetails')->once()->andReturnNull();
+        $component->shouldReceive('fetchEmployeeDetails')->once()->andReturnNull();
         $applied = 0;
         $this->fakeApplyApprovedRequest(
             function (EmployeeRequest $req, array $payload) use ($request, $employeeUuid, $updatedAt, &$applied): void {
@@ -347,8 +347,8 @@ class EmployeeRequestSyncOneTest extends TestCase
 
         $component = $this->componentMock();
         $component->shouldReceive('employeeUuidByRequest')->once()->andReturnNull();
-        $component->shouldReceive('approvedEmployee')->once()->andReturn(null);
-        $component->shouldNotReceive('employeeDetails');
+        $component->shouldReceive('fetchApprovedEmployee')->once()->andReturn(null);
+        $component->shouldNotReceive('fetchEmployeeDetails');
         $applied = 0;
         $this->fakeApplyApprovedRequest(function () use (&$applied): void {
             $applied++;

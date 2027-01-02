@@ -6,6 +6,7 @@ namespace App\Listeners\eHealth;
 
 use App\Classes\eHealth\EHealth;
 use App\Enums\Employee\RequestStatus;
+use App\Enums\Employee\RevisionStatus;
 use App\Events\EHealthUserLogin;
 use App\Exceptions\EHealth\EHealthConnectionException;
 use App\Exceptions\EHealth\EHealthResponseException;
@@ -46,6 +47,11 @@ class EmployeePendingEditApply implements ShouldQueue
     private const string REQUIRED_SCOPE = 'employee_request:read';
 
     /**
+     * Scope of Get Employee details. Without it the revision is applied.
+     */
+    protected const string DETAILS_SCOPE = 'employee:details';
+
+    /**
      * Same queue as other eHealth login sync listeners.
      *
      * @var string|null
@@ -59,6 +65,14 @@ class EmployeePendingEditApply implements ShouldQueue
 
     public int $tries = 2;
 
+    /**
+     * Synchronizes the newest pending edit of every position of the user after login.
+     * A failed edit is logged and waits for the next login or sync. A Cloudflare block stops the loop,
+     * so the remaining edits send no requests to eHealth.
+     *
+     * @param  EHealthUserLogin  $event
+     * @return void
+     */
     public function handle(EHealthUserLogin $event): void
     {
         // Login already merged OAuth + LE role scopes into $event->scopes — no Auth/Spatie team needed.
@@ -95,12 +109,23 @@ class EmployeePendingEditApply implements ShouldQueue
             return;
         }
 
+        $withDetails = in_array(self::DETAILS_SCOPE, $event->scopes, true);
+
         foreach ($pendingEdits as $request) {
             try {
-                if ($this->syncPendingRequest($request, $event->legalEntity) === EmployeeRequest::SYNC_APPROVED) {
+                if ($this->syncPendingRequest($request, $event->legalEntity, $withDetails) === EmployeeRequest::SYNC_APPROVED) {
                     Repository::employee()->markOlderPendingEditsSuperseded($request);
                 }
             } catch (Throwable $e) {
+                if ($e instanceof EHealthResponseException && $e->isCloudflareBlock()) {
+                    Log::error('[EmployeePendingEditApply] Cloudflare blocked eHealth, the remaining edits are skipped.', [
+                        'request_id' => $request->id,
+                        ...$e->responseLogContext(),
+                    ]);
+
+                    break;
+                }
+
                 // Do not fail the whole job if one request fails; remaining edits can retry on next login/sync.
                 Log::error('[EmployeePendingEditApply] Sync failed for request.', [
                     'request_id' => $request->id,
@@ -121,21 +146,57 @@ class EmployeePendingEditApply implements ShouldQueue
 
     /**
      * Synchronizes one pending edit with Get Employee Request by ID and applies it when eHealth approved it.
+     * Get Employee details is not requested for an OUTDATED revision, because only its request status is updated.
      *
      * @param  EmployeeRequest  $request  Pending edit with its revision, employee and division.
      * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @param  bool  $withDetails  Whether the token allows Get Employee details.
      * @return string One of the EmployeeRequest::SYNC_* outcomes.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
      * @throws Throwable
      */
-    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity): string
+    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity, bool $withDetails = false): string
     {
         $remoteData = EHealth::employeeRequest()->getDetails($request->uuid)->validate();
+        $isApproved = $remoteData['status'] === RequestStatus::APPROVED->value;
 
-        $remoteEmployee = $remoteData['status'] === RequestStatus::APPROVED->value && blank($request->employee?->uuid)
-            ? $this->approvedEmployee($request, $legalEntity)
+        $remoteEmployee = $isApproved && blank($request->employee?->uuid)
+            ? $this->fetchApprovedEmployee($request, $legalEntity)
             : null;
 
-        return Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee);
+        $needsDetails = $isApproved && $withDetails
+            && $request->revision?->status !== RevisionStatus::OUTDATED;
+
+        $employeeUuid = $request->employee?->uuid ?? ($remoteEmployee['uuid'] ?? null);
+        $employeeDetails = $needsDetails && filled($employeeUuid)
+            ? $this->fetchEmployeeDetails($request, $employeeUuid)
+            : null;
+
+        return Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee, $employeeDetails);
+    }
+
+    /**
+     * Returns validated Get Employee details of the approved employee grouped by entities.
+     *
+     * @param  EmployeeRequest  $request
+     * @param  string  $employeeUuid
+     * @return array<string, mixed>|null Null when the details are unavailable; the revision is applied then.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    protected function fetchEmployeeDetails(EmployeeRequest $request, string $employeeUuid): ?array
+    {
+        try {
+            return EHealth::employee()->getDetails($employeeUuid, groupByEntities: true)->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException $e) {
+            $this->rethrowCloudflareBlock($e);
+
+            Log::warning('[EmployeePendingEditApply] Employee details are unavailable.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
     }
 
     /**
@@ -144,8 +205,9 @@ class EmployeePendingEditApply implements ShouldQueue
      * @param  EmployeeRequest  $request  Request with its revision, employee and division.
      * @param  LegalEntity  $legalEntity  Legal entity of the request.
      * @return array|null Validated eHealth employee; null when there is no single match or the search fails.
+     * @throws EHealthResponseException When Cloudflare blocks the request.
      */
-    protected function approvedEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
+    protected function fetchApprovedEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
     {
         if (blank($request->revisionTaxId())) {
             return null;
@@ -156,6 +218,8 @@ class EmployeePendingEditApply implements ShouldQueue
                 ->getMany($request->approvedEmployeeFilters($legalEntity), withIdentity: true)
                 ->validate();
         } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException|RuntimeException $e) {
+            $this->rethrowCloudflareBlock($e);
+
             Log::error('[EmployeePendingEditApply] Approved employee search failed.', [
                 'employee_request_id' => $request->id,
                 'error' => $e->getMessage(),
@@ -165,6 +229,20 @@ class EmployeePendingEditApply implements ShouldQueue
         }
 
         return $request->pickApprovedEmployee($employees);
+    }
+
+    /**
+     * Rethrows a Cloudflare block so that handle() stops sending requests to eHealth.
+     *
+     * @param  Throwable  $e
+     * @return void
+     * @throws EHealthResponseException When Cloudflare blocks the request.
+     */
+    private function rethrowCloudflareBlock(Throwable $e): void
+    {
+        if ($e instanceof EHealthResponseException && $e->isCloudflareBlock()) {
+            throw $e;
+        }
     }
 
     /**

@@ -52,7 +52,7 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
         $remoteEmployee = $remoteData['status'] === RequestStatus::APPROVED->value && blank($request->employee?->uuid)
             ? $this->remoteEmployee($request, $legalEntity)
             : null;
-        $employeeDetails = $remoteEmployee === null ? null : $this->employeeDetails($request, $remoteEmployee['uuid']);
+        $employeeDetails = $remoteEmployee === null ? null : $this->fetchEmployeeDetails($request, $remoteEmployee['uuid']);
 
         $outcome = Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee, $employeeDetails);
 
@@ -79,7 +79,7 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
     {
         $employeeUuid = $this->employeeUuidByRequest($request);
 
-        return $employeeUuid === null ? $this->approvedEmployee($request, $legalEntity) : ['uuid' => $employeeUuid];
+        return $employeeUuid === null ? $this->fetchApprovedEmployee($request, $legalEntity) : ['uuid' => $employeeUuid];
     }
 
     /**
@@ -109,7 +109,7 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
      * @param  string  $employeeUuid
      * @return array<string, mixed>|null Null when the details are unavailable; the revision is applied then.
      */
-    protected function employeeDetails(EmployeeRequest $request, string $employeeUuid): ?array
+    protected function fetchEmployeeDetails(EmployeeRequest $request, string $employeeUuid): ?array
     {
         try {
             return EHealth::employee()->getDetails($employeeUuid, groupByEntities: true)->validate();
@@ -130,7 +130,7 @@ abstract class EmployeeRequestComponent extends EmployeeComponent
      * @param  LegalEntity  $legalEntity  Legal entity of the request.
      * @return array|null Validated eHealth employee; null when there is no single match or the search fails.
      */
-    protected function approvedEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
+    protected function fetchApprovedEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
     {
         if (blank($request->revisionTaxId())) {
             return null;

@@ -99,7 +99,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
         if ($validatedData['status'] === RequestStatus::APPROVED->value
             && $this->employeeRequest->revision->status !== RevisionStatus::OUTDATED) {
             $remoteEmployee = $this->remoteEmployee();
-            $employeeDetails = $remoteEmployee === null ? null : $this->employeeDetails($remoteEmployee['uuid']);
+            $employeeDetails = $remoteEmployee === null ? null : $this->fetchEmployeeDetails($remoteEmployee['uuid']);
         }
 
         try {
@@ -196,7 +196,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
     {
         $employeeUuid = $this->employeeRequest->employee?->uuid ?? $this->employeeUuidByRequest();
 
-        return $employeeUuid === null ? $this->approvedEmployee() : ['uuid' => $employeeUuid];
+        return $employeeUuid === null ? $this->fetchApprovedEmployee() : ['uuid' => $employeeUuid];
     }
 
     /**
@@ -224,7 +224,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
      * @return array<string, mixed>|null Validated eHealth employee; null when there is no single match or the search fails.
      * @throws EHealthResponseException When Cloudflare blocks the request.
      */
-    protected function approvedEmployee(): ?array
+    protected function fetchApprovedEmployee(): ?array
     {
         if (blank($this->employeeRequest->revisionTaxId())) {
             return null;
@@ -251,7 +251,7 @@ class EmployeeRequestDetailsUpsert extends EHealthJob
      * @return array<string, mixed>|null Null when the details are unavailable, for example without the employee:details scope.
      * @throws EHealthResponseException When Cloudflare blocks the request.
      */
-    protected function employeeDetails(string $employeeUuid): ?array
+    protected function fetchEmployeeDetails(string $employeeUuid): ?array
     {
         try {
             return EHealth::employee()

@@ -219,7 +219,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
             $job->employeeRequest = $request;
             $job->legalEntity = $legalEntity;
             $job->shouldReceive('remoteEmployee')->andReturn(['uuid' => $remoteRequest['employee_id']]);
-            $job->shouldReceive('employeeDetails')->andReturnNull();
+            $job->shouldReceive('fetchEmployeeDetails')->andReturnNull();
 
             (fn () => $this->applyDecision($remoteRequest))->call($job);
         }

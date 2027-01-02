@@ -83,7 +83,7 @@ Open the printed link, sign in as the user with the `MIS USER` role, then paste 
 
 The tokens are stored encrypted with `APP_KEY` in the `mis_tokens` table. The access token is renewed on use in the last 10% of its lifetime, or when eHealth rejects it. Failed renewals are written to the `e_health_errors` log channel. Repeat the command when the refresh token has expired or access was revoked.
 
-A refresh token lives about a year (eHealth default, `EHEALTH_MIS_REFRESH_TOKEN_LIFETIME` in seconds) and a renewal does not prolong it. The scheduler runs `php artisan ehealth:mis-token --check` daily: it renews the access token when it is due and logs a warning 30 days before the refresh token expires.
+A refresh token lives about a year (eHealth default, `EHEALTH_MIS_REFRESH_TOKEN_LIFETIME` in seconds) and a renewal does not prolong it. The scheduler runs `php artisan ehealth:mis-token --check` daily: it renews the access token when it is due and logs a warning 30 days before the refresh token expires. Until the MIS client is authorized the check does nothing.
 
 `php artisan ehealth:mis-token --status` shows the dates and scopes, `--refresh` renews the access token immediately.
 

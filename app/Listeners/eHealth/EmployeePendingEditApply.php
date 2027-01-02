@@ -4,23 +4,31 @@ declare(strict_types=1);
 
 namespace App\Listeners\eHealth;
 
+use App\Classes\eHealth\EHealth;
+use App\Enums\Employee\RequestStatus;
 use App\Events\EHealthUserLogin;
+use App\Exceptions\EHealth\EHealthConnectionException;
+use App\Exceptions\EHealth\EHealthResponseException;
+use App\Exceptions\EHealth\EHealthValidationException;
 use App\Models\Employee\EmployeeRequest;
-use App\Services\Employee\EmployeeRequestProcessor;
+use App\Models\LegalEntity;
+use App\Repositories\Repository;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Throwable;
 
 /**
  * After #802/#803, EmployeeCreate skips pending edits on login (no EmployeeRequest API there).
  * Roles with employee_request:read still need a safe apply path after email confirmation:
- * Get Employee Request by ID via syncSinglePendingRequest for this user's pending edits only.
+ * Get Employee Request by ID via syncPendingRequest for this user's pending edits only.
  *
  * Contract (team-lead aligned):
  * - Never call EmployeeRequest APIs from EmployeeCreate.
- * - Apply only when remote status is APPROVED (handled inside syncSinglePendingRequest).
+ * - Apply only when remote status is APPROVED (handled inside syncPendingRequest).
  * - Only the latest pending edit per employee_id is synced; older ones are superseded after apply.
  * - Scoped to the current legal entity (same email must not pull another LE's revisions).
  * - Do not gate on applied_at: Owner/party submit may set it while status stays NEW.
@@ -50,10 +58,6 @@ class EmployeePendingEditApply implements ShouldQueue
     public int $timeout = 90;
 
     public int $tries = 2;
-
-    public function __construct(private EmployeeRequestProcessor $processor)
-    {
-    }
 
     public function handle(EHealthUserLogin $event): void
     {
@@ -93,10 +97,8 @@ class EmployeePendingEditApply implements ShouldQueue
 
         foreach ($pendingEdits as $request) {
             try {
-                $result = $this->processor->syncSinglePendingRequest($request, $event->legalEntity);
-
-                if ($result['outcome'] === EmployeeRequestProcessor::OUTCOME_APPROVED) {
-                    $this->processor->markOlderPendingEditsSuperseded($request);
+                if ($this->syncPendingRequest($request, $event->legalEntity) === EmployeeRequest::SYNC_APPROVED) {
+                    Repository::employee()->markOlderPendingEditsSuperseded($request);
                 }
             } catch (Throwable $e) {
                 // Do not fail the whole job if one request fails; remaining edits can retry on next login/sync.
@@ -115,6 +117,54 @@ class EmployeePendingEditApply implements ShouldQueue
             'legal_entity_id' => $event->legalEntity->id,
             'error' => $exception->getMessage(),
         ]);
+    }
+
+    /**
+     * Synchronizes one pending edit with Get Employee Request by ID and applies it when eHealth approved it.
+     *
+     * @param  EmployeeRequest  $request  Pending edit with its revision, employee and division.
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @return string One of the EmployeeRequest::SYNC_* outcomes.
+     * @throws Throwable
+     */
+    protected function syncPendingRequest(EmployeeRequest $request, LegalEntity $legalEntity): string
+    {
+        $remoteData = EHealth::employeeRequest()->getDetails($request->uuid)->validate();
+
+        $remoteEmployee = $remoteData['status'] === RequestStatus::APPROVED->value && blank($request->employee?->uuid)
+            ? $this->approvedEmployee($request, $legalEntity)
+            : null;
+
+        return Repository::employee()->applyRequestDecision($request, $remoteData, $remoteEmployee);
+    }
+
+    /**
+     * Searches Get Employees by the tax ID of the request for its approved eHealth employee.
+     *
+     * @param  EmployeeRequest  $request  Request with its revision, employee and division.
+     * @param  LegalEntity  $legalEntity  Legal entity of the request.
+     * @return array|null Validated eHealth employee; null when there is no single match or the search fails.
+     */
+    protected function approvedEmployee(EmployeeRequest $request, LegalEntity $legalEntity): ?array
+    {
+        if (blank($request->revisionTaxId())) {
+            return null;
+        }
+
+        try {
+            $employees = EHealth::employee()
+                ->getMany($request->approvedEmployeeFilters($legalEntity), withIdentity: true)
+                ->validate();
+        } catch (EHealthConnectionException|EHealthResponseException|EHealthValidationException|ValidationException|RuntimeException $e) {
+            Log::error('[EmployeePendingEditApply] Approved employee search failed.', [
+                'employee_request_id' => $request->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        return $request->pickApprovedEmployee($employees);
     }
 
     /**

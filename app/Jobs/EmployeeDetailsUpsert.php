@@ -15,6 +15,8 @@ use App\Models\LegalEntity;
 use App\Repositories\Repository;
 use Illuminate\Support\Facades\DB;
 use App\Dto\Employee\Model as EmployeeData;
+use App\Dto\Employee\Professional\Model as ProfessionalData;
+use App\Dto\Party\Model as PartyData;
 use App\Classes\eHealth\EHealth;
 use App\Models\Employee\Employee;
 use Illuminate\Support\Facades\Log;
@@ -82,15 +84,10 @@ class EmployeeDetailsUpsert extends EHealthJob
                 objectMapper()->map($validatedData['employee'], EmployeeData::class)
             );
 
-            Repository::employee()->updateDetails(
+            Repository::employee()->saveDetails(
                 $this->employee,
-                $validatedData['party'],
-                $validatedData['documents'],
-                $validatedData['phones'],
-                $validatedData['educations'] ?? null,
-                $validatedData['specialities'] ?? null,
-                $validatedData['qualifications'] ?? null,
-                $validatedData['scienceDegree'] ?? null
+                objectMapper()->map($validatedData['party'], PartyData::class),
+                objectMapper()->map($validatedData['professional'], ProfessionalData::class)
             );
         });
 

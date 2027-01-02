@@ -442,7 +442,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $listener = $this->listenerMock();
-        $listener->shouldNotReceive('approvedEmployee');
+        $listener->shouldNotReceive('fetchApprovedEmployee');
         $applied = 0;
         $this->fakeEmployeeRepository(onApply: function () use (&$applied): void {
             $applied++;
@@ -481,7 +481,7 @@ class EmployeeRequestAcceptedRevisionScenariosTest extends TestCase
         $this->instance(EmployeeRequestApi::class, $api);
 
         $listener = $this->listenerMock();
-        $listener->shouldReceive('approvedEmployee')->once()->andReturn([
+        $listener->shouldReceive('fetchApprovedEmployee')->once()->andReturn([
             'uuid' => $employeeUuid,
             'status' => 'APPROVED',
         ]);

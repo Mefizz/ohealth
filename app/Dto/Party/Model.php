@@ -7,6 +7,7 @@ namespace App\Dto\Party;
 use App\Classes\eHealth\Api\Responses\Collections\EmployeePartyDetails;
 use App\Contracts\Dto\Model as ModelContract;
 use App\Core\Arr;
+use App\Dto\Condition\HasKey;
 use App\Dto\Employee\Document\Model as DocumentData;
 use App\Dto\Phone\Model as PhoneData;
 use App\Models\Relations\Party;
@@ -18,7 +19,8 @@ use Symfony\Component\ObjectMapper\Transform\MapCollection;
  * Party of validated Get Employee details mapped to party attributes and nested document and phone DTOs.
  * Gender, no_tax_id, declaration counters, documents and phones are mapped only when present and not null:
  * an uninitialized property is left out of the model attributes and keeps the stored value.
- * A missing second name, about_myself or working_experience clears the stored value.
+ * Second name, about_myself and working_experience are mapped when present: null clears the stored value,
+ * an absent key keeps it.
  */
 #[Map(source: EmployeePartyDetails::class)]
 class Model implements ModelContract
@@ -32,7 +34,7 @@ class Model implements ModelContract
     #[Map(source: '[first_name]')]
     public string $firstName;
 
-    #[Map(source: '[second_name]')]
+    #[Map(source: '[second_name]', if: new HasKey('second_name'))]
     public ?string $secondName;
 
     #[Map(source: '[birth_date]')]
@@ -47,10 +49,10 @@ class Model implements ModelContract
     #[Map(source: '[no_tax_id]', if: new IsNotNull())]
     public bool $noTaxId;
 
-    #[Map(source: '[about_myself]')]
+    #[Map(source: '[about_myself]', if: new HasKey('about_myself'))]
     public ?string $aboutMyself;
 
-    #[Map(source: '[working_experience]')]
+    #[Map(source: '[working_experience]', if: new HasKey('working_experience'))]
     public ?int $workingExperience;
 
     #[Map(source: '[verification_status]')]
